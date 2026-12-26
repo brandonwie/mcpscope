@@ -11,6 +11,7 @@ extension MCPScopeSmoke {
         try await checkStartingService()
         try await checkFileFindings()
         try await checkRewrite()
+        try await checkLostServers()
         try await checkUnreadableState()
         try await checkSupportReport()
     }
@@ -242,6 +243,48 @@ extension MCPScopeSmoke {
         await loadChecks(other)
         let first = other.healthSummary.findings[0]
         try expect(first.title == "Some config files are out of date" && first.detail == "a" && first.button == "Rewrite", "the words of the check: \(first)")
+    }
+
+    /// Git replaces or deletes a config file that MCPScope hides from it, and servers of the user are gone with it.
+    private static func checkLostServers() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        cli.state.signedOut = []
+        cli.state.revision += 1
+        await store.refresh().value
+        let text = "/tmp/web-app: these servers of yours are gone, because Git or somebody else replaced or deleted the file: figma and wiki in /tmp/web-app/.mcp.json."
+        cli.checks = [("render.lost", "warn", "x", text, "Put a copy into a backup with: mcpscope render --repo web-app")]
+        cli.conflicts = [("web-app", "lost_servers", "", "", text)]
+        cli.remedies["lost_servers"] = "Put a copy into a backup with: mcpscope render --repo web-app"
+        await loadChecks(store)
+        var found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone from web-app"] && found.map(\.button) == ["Rewrite"]
+            && found[0].detail?.hasPrefix("Git or somebody else replaced or deleted the file: figma and wiki in /tmp/web-app/.mcp.json.\n") == true,
+            "which servers are gone, told once: \(found)")
+
+        // The rewrite puts them into a backup, and then the page of that backup brings them back.
+        cli.remedies["lost_servers"] = "A backup has a copy: `mcpscope restore backup-9` puts it back, or says where it is. To go on without it: `mcpscope backups delete backup-9`."
+        await store.rewriteConfigFiles().value
+        try await eventually("a new look at the agents after a rewrite") { store.healthSummary.findings.map(\.repair) == [.open(.backups("backup-9"))] }
+        found = store.healthSummary.findings
+        try expect(found[0].detail?.hasSuffix("\nA backup has a copy.") == true, "no command for the terminal: \(found)")
+
+        cli.conflicts = []
+        await store.loadAudit().value
+        found = store.healthSummary.findings
+        try expect(found.map(\.title) == ["Servers of yours are gone"] && found[0].detail?.hasPrefix(text) == true, "the words of the check, when nothing else knows it: \(found)")
+
+        let item: [String: Any] = ["kind": "lost_servers", "vendor": "claude", "original_path": "/tmp/web-app/.mcp.json", "entry_type": "file"]
+        let lost: [String: Any] = ["id": "backup-9", "kind": "lost", "created_at": "2026-01-02T03:04:05Z", "completed_at": "2026-01-02T03:04:05Z",
+                                   "repo_slug": "web-app", "repo_path": "/tmp/web-app", "items": [item]]
+        cli.records = [lost.merging(["id": "backup-10", "kind": "restore"]) { $1 }, lost]
+        await store.loadBackups().value
+        let backups = store.backups.value ?? []
+        try expect(backups.map(\.changeTitle) == ["Put back lost servers of web-app", "Kept lost servers of web-app"]
+            && backups.map { $0.files.map(\.name) } == [[".mcp.json"], [".mcp.json"]], "the backup of these servers, and the one of its restore: \(backups)")
+        let question = RestoreQuestion(backups[1])
+        try expect(question.title.hasPrefix("Put back the lost servers of web-app (") && question.message.contains("What these files have now stays.")
+            && !question.message.contains("goes back") && question.done == "The lost servers of web-app are back.", "a restore only adds servers: \(question)")
+        try expect(RestoreQuestion(backups[0]).message.hasPrefix("The servers that the restore put back leave the config files of web-app again"), "and back")
     }
 
     private static func checkRewrite() async throws {

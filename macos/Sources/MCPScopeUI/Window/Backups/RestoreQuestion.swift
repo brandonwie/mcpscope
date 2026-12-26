@@ -25,7 +25,8 @@ extension RestoreQuestion {
         let words = Words(backup), time = isUndo ? nil : backup.date.map { " (\(DayWords.short($0, inSentence: true)))" }
         let last = [words.kept, "You can undo this."].compactMap { $0 }.joined(separator: " ")
         let isRestore = backup.kind == "restore"
-        title = (isRestore ? "Undo this restore" : isUndo ? "Undo \(backup.doing)" : "Take back “\(backup.change)”") + (time ?? "") + "?"
+        let change = words.title ?? "Take back “\(backup.change)”"
+        title = (isRestore ? "Undo this restore" : isUndo ? "Undo \(backup.doing)" : change) + (time ?? "") + "?"
         message = [words.effect, words.files, last].compactMap { $0 }.joined(separator: "\n\n")
         button = isRestore || isUndo ? "Undo" : "Restore"
         done = isRestore ? "The restore is undone." : words.done ?? "Took back “\(backup.change)”."
@@ -39,6 +40,8 @@ private struct Words {
     var kept: String? = "Other repositories, sign-ins and keys stay as they are now."
     /// What the notice says afterwards, when the name of the change would promise too much.
     var done: String?
+    /// The question, when there is no change to take back.
+    var title: String?
 
     init(_ backup: BackupRecord) {
         let agents = Set(backup.files.filter(\.isGlobal).compactMap(\.agent)).sorted().inWords
@@ -63,6 +66,16 @@ private struct Words {
                 + "also in other repositories, unless a newer repository needs it."
             // The backup can also have files of these other repositories, and they keep later edits.
             parts = ["The config files of \(slug) go back to how they were, and later edits go away."]
+            kept = "Everything else stays as it is now."
+        case let .lostServers(slug):
+            title = "Put back the lost servers of \(slug)"
+            effect = "Your servers come back into the files that Git or somebody else replaced or deleted. What these files have now stays."
+            parts = []
+            kept = "Everything else stays as it is now."
+            done = "The lost servers of \(slug) are back."
+        case let .foundServers(slug):
+            effect = "The servers that the restore put back leave the config files of \(slug) again, and later edits stay."
+            parts = []
             kept = "Everything else stays as it is now."
         case .importedServers:
             effect = "The servers and keys that this import added leave MCPScope, except servers that a repository uses now."

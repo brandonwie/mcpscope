@@ -100,6 +100,7 @@ extension AppStore {
     /// Empty when the check is fine, or when the status says that it is fine by now.
     private func findings(from check: DoctorCheck) -> [HealthFinding] {
         if check.name == "render.drift" { return fileFindings(check) }
+        if check.name == "render.lost" { return lostServers(check) }
         guard check.result != .ok, !(isServiceStarting && check.name == "broker.servers") else { return [] }
         if let server = check.server.flatMap(server) { return [finding(about: server, check)].compactMap { $0 } }
         switch check.name {

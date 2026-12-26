@@ -120,7 +120,7 @@ private struct BackupRow: View {
     private var title: some View { Text(backup.changeTitle).lineLimit(1).truncationMode(.middle) }
 
     private var files: String? {
-        let count = backup.configFiles.count
+        let count = backup.files.count
         return count == 0 ? nil : count == 1 ? "1 file" : "\(count) files"
     }
 

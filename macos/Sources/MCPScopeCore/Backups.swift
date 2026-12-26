@@ -10,6 +10,11 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case disconnectedRepo(String)
         /// Other agents get the servers of the repo since then.
         case changedAgents(String)
+        /// Git or somebody else replaced or deleted config files of the repo, and with them servers of the user. The backup has
+        /// only these servers.
+        case lostServers(String)
+        /// A restore put such servers back.
+        case foundServers(String)
         case importedServers
         case movedHome
         /// The server left the catalog and all repos.
@@ -50,6 +55,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "read_only": return .madeReadOnly(repoSlug)
         case "disconnect": return .disconnectedRepo(repoSlug)
         case "agents": return .changedAgents(repoSlug)
+        case "lost": return .lostServers(repoSlug)
+        case "restore" where items.contains(where: \.isLost): return .foundServers(repoSlug)
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason
@@ -89,6 +96,9 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct BackupItem: Codable, Equatable, Sendable {
+    /// The servers of the user in a file that Git or somebody else replaced or deleted.
+    public var isLost: Bool { kind == "lost_servers" }
+
     public let kind: String
     public let vendor: String?
     public let originalPath: String

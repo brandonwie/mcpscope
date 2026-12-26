@@ -46,6 +46,8 @@ extension AppStore {
     /// with an error.
     func recheckConfigFiles() {
         if health.hasEnded { loadHealth() } else if configFiles.hasEnded { loadConfigFiles() }
+        // It names wrong entries in these files, and servers that got lost with them.
+        if audit.hasEnded { loadAudit() }
     }
 
     /// Reads the versions of the app, the command line tool and the service. The result is in `versions`.

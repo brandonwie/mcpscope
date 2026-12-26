@@ -47,6 +47,30 @@ extension AppStore {
     }
 }
 
+// MARK: - Lost servers
+
+extension AppStore {
+    /// Git or somebody else replaced or deleted a config file, and with it servers of the user. The check has one text for
+    /// all repositories. The look at each of them says which backup has a copy.
+    func lostServers(_ check: DoctorCheck) -> [HealthFinding] {
+        guard check.result != .ok else { return [] }
+        let lost = (audit.value?.repos ?? []).flatMap { audit in
+            audit.conflicts.filter { $0.code == "lost_servers" }.map { lostServers(of: audit.slug, $0) }
+        }
+        let title = "Servers of yours are gone"
+        return lost.isEmpty ? [HealthFinding(id: check.name, glyph: .problem, title: title, detail: check.wholeText.withoutBackticks)] : lost
+    }
+
+    private func lostServers(of repo: String, _ conflict: ShadowConflict) -> HealthFinding {
+        // "~/dev/web-app: these servers of yours are gone, because Git or somebody else replaced or deleted the file: linear in …"
+        let reason = conflict.message.range(of: " because ").map { String(conflict.message[$0.upperBound...]) } ?? conflict.message
+        let backup = conflict.remediation?.firstMatch(of: #/`mcpscope restore ([^`]+)`/#).map { String($0.1) }
+        let copy = backup == nil ? "MCPScope keeps a copy in a backup when it writes the config files again." : "A backup has a copy."
+        return HealthFinding(id: "lost \(repo) \(backup ?? "")", glyph: .problem, title: "Servers of yours are gone from \(repo)",
+                             detail: "\(reason.asSentence)\n\(copy)", repair: backup.map { .open(.backups($0)) } ?? .rewriteConfigFiles)
+    }
+}
+
 // MARK: - Around MCPScope
 
 extension AppStore {
@@ -86,7 +110,7 @@ extension AppStore {
     }
 
     /// The checks of the config files and of Codex say the same already.
-    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config"]
+    private static let toldByChecks: Set = ["blocked_file", "codex_missing_trust_row", "foreign_managed_stub", "git_tracked_team_config", "lost_servers"]
 
     /// These entries stand in a file of MCPScope, so it repairs them when it writes the file again.
     private static let wrongAddresses: Set = ["wrong_broker_endpoint", "legacy_broker_endpoint"]

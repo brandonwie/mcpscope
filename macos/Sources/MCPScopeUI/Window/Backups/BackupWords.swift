@@ -34,6 +34,8 @@ extension BackupRecord {
         case let .madeReadOnly(slug): return ("Made \(slug) read only", "Making \(slug) read only")
         case let .disconnectedRepo(slug): return ("Disconnected \(slug)", "Disconnecting \(slug)")
         case let .changedAgents(slug): return ("Changed agents of \(slug)", "Changing agents of \(slug)")
+        case let .lostServers(slug): return ("Kept lost servers of \(slug)", "Keeping lost servers of \(slug)")
+        case let .foundServers(slug): return ("Put back lost servers of \(slug)", "Putting back lost servers of \(slug)")
         case .importedServers: return ("Imported servers", "Importing servers")
         case .movedHome: return ("Moved the old data folders", "Moving the old data folders")
         case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")
@@ -76,6 +78,8 @@ extension BackupRecord {
     /// What a restore does, for the page. The question before it says more.
     public func explanation(canRestore: Bool) -> String {
         switch (outcome, reason) {
+        case (.finished, .lostServers):
+            return "Git or somebody else replaced or deleted these files. A restore puts your servers back into them, and you can undo it."
         case (.finished, _): return "A restore takes back only this change, and you can undo it."
         case (.takenBack, _): return "This change failed, and MCPScope took it back. There is nothing to restore."
         case (.unfinished, _) where !canRestore: return "This change did not finish, and a later one worked. There is nothing to restore."
@@ -87,7 +91,7 @@ extension BackupRecord {
 
     public var files: [BackedUpFile] {
         let paths = Set(configFiles)
-        return items.filter { paths.contains($0.originalPath) }.map(BackedUpFile.init)
+        return items.filter { paths.contains($0.originalPath) || $0.isLost }.map(BackedUpFile.init)
     }
 }
 

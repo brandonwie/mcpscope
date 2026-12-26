@@ -20,6 +20,8 @@ final class PageBackend: PartialBackend {
     var problem: [String: String]?
     var readOnly: Set<String> = []
     var conflicts: [(repo: String, code: String, agent: String, server: String, message: String)] = []
+    /// What the user can do about a conflict, for each of these codes.
+    var remedies: [String: String] = [:]
     var auditError: String?
     var syncErrors: [String] = []
     var records: [[String: Any]] = []
@@ -106,6 +108,7 @@ final class PageBackend: PartialBackend {
                  "requires_takeover": false, "recommended_action": "verify", "explanation": "", "plan_sha256": "",
                  "conflicts": conflicts.filter { $0.repo == slug }.map {
                      ["severity": "warning", "code": $0.code, "vendor": $0.agent, "server": $0.server, "message": $0.message]
+                         .merging(remedies[$0.code].map { ["remediation": $0] } ?? [:]) { $1 }
                  }] as [String: Any]
             },
         ] as [String: Any])
