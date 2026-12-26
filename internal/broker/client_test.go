@@ -288,6 +288,18 @@ func TestTheCheckReadsEveryPageOfTools(t *testing.T) {
 	}
 }
 
+// Nobody can count these tools, so the server does not pass.
+func TestTheCheckOfAListWithoutEnd(t *testing.T) {
+	pages := 0
+	got := checkTools(t, "%s", func(string) string {
+		pages++
+		return fmt.Sprintf(`{"tools":[{"name":"get_page"}],"nextCursor":%d}`, pages)
+	})
+	if pages != 100 || !strings.Contains(got.Error, "more than 100 pages") {
+		t.Errorf("%d pages, %d tools, %q", pages, got.UpstreamToolCount, got.Error)
+	}
+}
+
 // The check stopped after 4 MB, while the service passes on 16 MB and agents read them. It also left out a tool with the
 // name of one that mcpproxy-go had, so a server with only that one had none.
 func TestTheCheckCountsWhatAnAgentGets(t *testing.T) {

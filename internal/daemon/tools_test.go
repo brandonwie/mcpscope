@@ -419,6 +419,20 @@ func TestGatewaySaysWhenMoreToolsMatch(t *testing.T) {
 	}
 }
 
+// verify said that a server works when the gateway had only a part of its tools, and it counted no more than 50.
+func TestTheCheckOfTheGatewaySeesAllTools(t *testing.T) {
+	check := func(pages map[string]string) *broker.MCPProbeResult {
+		d, _ := startGateway(t, startPages(t, pages), 0)
+		return broker.ProbeGatewayMCP(t.Context(), d.ListenURL()+"/mcp/r/web-app/gateway", d.ownToken(), "figma")
+	}
+	if got := check(manyTools()); got.Error != "" || got.UpstreamToolCount != 51 {
+		t.Errorf("%d of 51 tools, %q", got.UpstreamToolCount, got.Error)
+	}
+	if got := check(map[string]string{"": page(`"a"`, "get_page")}); !strings.Contains(got.Error, "unknown cursor") {
+		t.Errorf("only the first page came: %d tools, %q", got.UpstreamToolCount, got.Error)
+	}
+}
+
 // What can happen while the gateway reads page after page.
 func TestGatewayListIsInterrupted(t *testing.T) {
 	const refused = `"error":{"code":-32603,"message":"out of order"}`

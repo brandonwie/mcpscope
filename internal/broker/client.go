@@ -633,11 +633,11 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 	_, _, _ = postRPC(res.SessionID, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 
 	// 3. tools/list, with all its pages
-	params, asked := map[string]any{}, map[string]bool{}
+	params, asked := map[string]any{}, map[string]bool{"": true}
 	for more := true; more; {
 		listResp, listRaw, err := postRPC(res.SessionID, map[string]any{
 			"jsonrpc": "2.0",
-			"id":      2 + len(asked),
+			"id":      1 + len(asked),
 			"method":  "tools/list",
 			"params":  params,
 		})
@@ -680,7 +680,11 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		// Some servers write null or an empty text behind the last page, and one can go round in circles.
 		next := string(listDoc.Result.NextCursor)
-		more = next != "" && next != "null" && next != `""` && !asked[next] && len(asked) < 100
+		more = next != "null" && next != `""` && !asked[next]
+		if more && len(asked) == 100 { // the service reads no more either
+			res.Error = "the server has more than 100 pages of tools"
+			return res
+		}
 		asked[next], params = true, map[string]any{"cursor": listDoc.Result.NextCursor}
 	}
 	if server == "" {
@@ -746,6 +750,8 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 				Tools []struct {
 					Name string `json:"name"`
 				} `json:"tools"`
+				Matches       int               `json:"matches"`        // also the ones that found no place in Tools
+				SkippedErrors map[string]string `json:"skipped_errors"` // why tools of a server are missing
 			} `json:"structuredContent"`
 		} `json:"result"`
 		Error *struct {
@@ -768,8 +774,12 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		return res
 	}
-	res.UpstreamToolCount = len(searchDoc.Result.StructuredContent.Tools)
-	for _, t := range searchDoc.Result.StructuredContent.Tools {
+	found := searchDoc.Result.StructuredContent
+	res.UpstreamToolCount = max(found.Matches, len(found.Tools)) // an older service does not count them
+	if why := found.SkippedErrors[server]; why != "" {
+		res.Error = "MCPScope: " + why
+	}
+	for _, t := range found.Tools {
 		if len(res.SampleTools) < 6 {
 			res.SampleTools = append(res.SampleTools, t.Name)
 		}

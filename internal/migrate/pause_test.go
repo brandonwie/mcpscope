@@ -196,3 +196,17 @@ func TestVerifyKnowsBothNamesOfAServer(t *testing.T) {
 		}
 	}
 }
+
+// After the pause, the first page of a list can come while the next one still fails. The server is not back then.
+func TestAPartOfTheToolsIsNotBackAfterThePause(t *testing.T) {
+	probes := []*broker.MCPProbeResult{{UpstreamToolCount: 1, Error: "the session is gone"}, {UpstreamToolCount: 2}}
+	kt := &KillTestResult{}
+	back := pauseTest{}.toolsComeBack(t.Context(), kt, func(context.Context) *broker.MCPProbeResult {
+		next := probes[0]
+		probes = probes[1:]
+		return next
+	})
+	if !back || kt.ToolsAfterRestore != 2 {
+		t.Errorf("back %v with %d tools", back, kt.ToolsAfterRestore)
+	}
+}
