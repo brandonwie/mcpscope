@@ -68,13 +68,17 @@ func (r reply) forOthers() *reply {
 	return &r
 }
 
-// questionsTo needs Daemon.mu.
+// questionsTo returns the questions to server u. In a new worktree, the first agent does not wait for a server that was
+// too slow for the last one in the repository. It needs Daemon.mu.
 func (p *proxyMemory) questionsTo(u upstream) *toolQuestions {
-	st, repo := u.home()
-	if p.questions[st][repo] == nil {
-		p.questions = put(p.questions, u, new(toolQuestions))
+	st, home := u.home()
+	asked := p.questions[st][home]
+	if asked == nil {
+		last := p.questions[st][place{repo: home.repo}]
+		asked = &toolQuestions{slow: last != nil && last.inVain(p.agentLimit())}
 	}
-	return p.questions[st][repo]
+	p.questions = put(p.questions, u, func(*toolQuestions) *toolQuestions { return asked })
+	return asked
 }
 
 // askedLocked returns the last list of server u and the questions to it. One from before that list does
@@ -208,14 +212,12 @@ func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *toolQuestio
 	before, vain := asked.now, last != nil && asked.inVain(d.agentLimit())
 	q, mine = asked.begin(list)
 	until, quiet = late, reply{status: "MISS", err: context.DeadlineExceeded}
-	switch local := u.srv.Transport == "stdio"; {
+	switch {
 	case vain:
 		if until = time.Now(); !asked.hangs(d.agentLimit()) { // The last answer was only slow.
 			quiet = reply{status: "COALESCED"}
 		}
-	case local && !mine: // each worktree has a process of its own
-		q, mine = new(toolQuestion), true
-	case !local && last != nil && before != nil: // nobody knows yet whether the server hangs
+	case last != nil && before != nil: // nobody knows yet whether the server hangs
 		until, quiet = before.since.Add(moment), reply{status: "COALESCED"}
 	}
 	return q, mine, until, quiet

@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 // asksAndLeaves is an agent whose person closes the chat before the server answers. It returns when that is
@@ -41,13 +39,14 @@ func timePasses(d *Daemon, id string, by time.Duration) (u upstream, q *toolQues
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	st := d.states[id]
-	for repo, asked := range d.proxy.questions[st] {
-		if asked.now != nil {
-			u, q = upstream{key: scope{repo, id}, srv: st.srv, st: st}, asked.now
-			q.since = q.since.Add(-by)
-			if list := d.proxy.last(u).tools; list != nil {
-				list.at = list.at.Add(-by)
-			}
+	for at, asked := range d.proxy.questions[st] {
+		if asked.now == nil || st.srv.Transport == "stdio" && at.worktree == "" { // that one is also at its own place
+			continue
+		}
+		u, q = upstream{key: scope{at.repo, id}, worktree: at.worktree, srv: st.srv, st: st}, asked.now
+		q.since = q.since.Add(-by)
+		if list := d.proxy.last(u).tools; list != nil {
+			list.at = list.at.Add(-by)
 		}
 	}
 	return u, q
@@ -749,80 +748,79 @@ func TestAServerThatHangsAndTheCache(t *testing.T) {
 	}
 }
 
-// Each worktree has its own process of a local server. When one of them hangs, the next agents of the
-// repository get the last tools. But while it may still answer, an agent in another worktree asks its own.
+// Each worktree has its own process of a local server. When one of them hangs, the next agents there get the last
+// tools, and the ones in another worktree ask their own process. In a new worktree nobody knows better, and an agent
+// does not wait as long as the last one did.
 func TestALocalServerThatHangs(t *testing.T) {
-	const script = `
-while read -r line; do
-  id=${line#*\"id\":}
-  id=${id%%,*}
-  case "$line" in
-    *notifications/initialized*) continue;;
-    *initialize*) answer='"result":{}';;
-    *tools/call*) answer='` + refuses + `';;
-    *)
-      touch asked
-      while test -e hangs; do sleep 0.05; done
-      answer='"result":{"tools":[{"name":"'"${PWD##*/}"'"}]}';;
-  esac
-  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$answer"
-done
-`
-	folder, err := filepath.EvalSymlinks(t.TempDir())
-	noErr(t, err)
-	root, worktree := filepath.Join(folder, "web-app"), filepath.Join(folder, "fix-login")
-	initTestRepo(t, root)
-	runGitCmd(t, root, "worktree", "add", "--detach", worktree)
-	m := webApp(map[string]manifest.ServerConfig{"postgres-local": {
-		Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true,
-	}})
-	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}, Servers: m.Repos["web-app"].Servers}
-	d, client := startQuiet(t, time.Hour, m)
-	agent, other := openChat(t, d, "web-app", "postgres-local"), openChatIn(t, d, "web-app", worktree, "postgres-local")
-	if got := agent.tools(); got != "web-app" {
-		t.Fatalf("a local server that works: %q", got)
+	d, client, root, fixLogin, newPage := startInWorktrees(t)
+	agent, other := openChat(t, d, "web-app", "postgres-local"), openChatIn(t, d, "web-app", fixLogin, "postgres-local")
+	if a, b := agent.tools(), other.tools(); a != "web-app" || b != "fix-login" {
+		t.Fatalf("a local server that works: %q and %q", a, b)
 	}
 	asAgent(t, d, "postgres-local", "tools/call", `{"name":"web-app"}`)
 	if s := serverStatus(t, client, "postgres-local"); s.LastError == "" {
 		t.Fatalf("the status after the call: %+v", s)
 	}
-	asked, hangs := filepath.Join(root, "asked"), filepath.Join(root, "hangs")
-	byAgent := func(ctx context.Context) { agent.list(ctx, "tools/list", "{}") }
-	byCommand := func(ctx context.Context) { _, _ = agentAsks(ctx, d, "postgres-local", "tools/list", "{}") }
-	question := func(ask func(context.Context)) (answer func()) { // of the process in the main folder
-		t.Helper()
-		noErr(t, os.WriteFile(hangs, nil, 0o600))
-		noErr(t, os.Remove(asked))
+	hasAsked := func(folder string) bool { _, err := os.Stat(filepath.Join(folder, "asked")); return err == nil }
+	for name, ask := range map[string]func(context.Context){
+		"an agent":  func(ctx context.Context) { agent.list(ctx, "tools/list", "{}") },
+		"a command": func(ctx context.Context) { _, _ = agentAsks(ctx, d, "postgres-local", "tools/list", "{}") },
+	} {
+		putFile(t, root, "hangs", "")
+		takeFile(t, root, "asked")
+		takeFile(t, fixLogin, "asked")
 		d.cache.InvalidateServer("postgres-local")
 		done := make(chan struct{})
 		go func() { defer close(done); ask(t.Context()) }()
-		waitFor(t, "the question", func() bool { _, err := os.Stat(asked); return err == nil })
-		return func() { noErr(t, os.Remove(hangs)); <-done }
-	}
-	answer := question(byAgent)
-	waitInVain(d, "postgres-local")
-	for _, c := range []*chat{agent, other} {
-		if got := c.tools(); got != "web-app" {
-			t.Errorf("a local server that hangs: %q", got)
+		waitFor(t, "the question of "+name, func() bool { return hasAsked(root) })
+		waitInVain(d, "postgres-local")
+		if got := agent.tools(); got != "web-app" {
+			t.Errorf("%s waits for a local server that hangs, and the next agent gets %q", name, got)
 		}
-	}
-	if s := serverStatus(t, client, "postgres-local"); s.LastError != "context deadline exceeded" {
-		t.Errorf("the status hides the problem: %+v", s)
-	}
-	answer()
-	if s := serverStatus(t, client, "postgres-local"); s.LastError != "" {
-		t.Errorf("the answer leaves a trace in the status: %+v", s)
-	}
-	if got := other.tools(); got != "web-app" {
-		t.Errorf("after an answer that took too long: %q", got)
-	}
-	waitFor(t, "the notice", func() bool { return other.told.Load() == 1 })
-	for _, ask := range []func(context.Context){byAgent, byCommand} {
-		answer = question(ask)
-		timePasses(d, "postgres-local", moment)
+		if s := serverStatus(t, client, "postgres-local"); s.LastError != "context deadline exceeded" {
+			t.Errorf("the status hides the problem: %+v", s)
+		}
 		if got := other.tools(); got != "fix-login" {
-			t.Errorf("while another process may still answer: %q", got)
+			t.Errorf("the process in another worktree gives %q", got)
 		}
-		answer()
+		if !hasAsked(fixLogin) {
+			t.Error("nobody asks the process in another worktree")
+		}
+		if s := serverStatus(t, client, "postgres-local"); s.LastError != "context deadline exceeded" {
+			t.Errorf("the answer of another process hides the problem: %+v", s)
+		}
+		takeFile(t, root, "hangs")
+		<-done
+		noQuestion(t, d, "postgres-local")
+		if s := serverStatus(t, client, "postgres-local"); s.LastError != "" {
+			t.Errorf("the answer leaves a trace in the status: %+v", s)
+		}
+	}
+
+	putFile(t, root, "hangs", "")
+	putFile(t, newPage, "hangs", "")
+	d.cache.InvalidateServer("postgres-local")
+	takeFile(t, root, "asked")
+	go agent.tools()
+	waitFor(t, "the question", func() bool { return hasAsked(root) })
+	waitInVain(d, "postgres-local")
+	first := openChatIn(t, d, "web-app", newPage, "postgres-local")
+	if got := first.tools(); got != "web-app" && got != "fix-login" {
+		t.Errorf("the first agent in a new worktree gets %q", got)
+	}
+	takeFile(t, root, "hangs")
+	waitFor(t, "the answer in the main folder", func() bool {
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		return d.proxy.questions[d.states["postgres-local"]][place{"web-app", root}].now == nil
+	})
+	waitInVain(d, "postgres-local")
+	if s := serverStatus(t, client, "postgres-local"); s.LastError != "context deadline exceeded" {
+		t.Errorf("the answer in the main folder hides that the server hangs in the new worktree: %+v", s)
+	}
+	takeFile(t, newPage, "hangs")
+	waitFor(t, "the notice", func() bool { return first.told.Load() > 0 })
+	if got := first.tools(); got != "new-page" {
+		t.Errorf("the answer in the new worktree gives %q", got)
 	}
 }

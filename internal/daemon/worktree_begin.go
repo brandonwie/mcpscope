@@ -19,14 +19,21 @@ import (
 const beginsAtOnce = 8
 
 // compare finds the new worktrees that can get their files at once, and whether the folder of an old one stayed after
-// Git forgot it. After its start the daemon does not know which ones are new. In a repository that somebody connects
-// after that, this command writes all files.
+// Git forgot it. The local servers in a worktree end with it. After its start the daemon does not know which ones are
+// new. In a repository that somebody connects after that, this command writes all files.
 func (d *Daemon) compare(path string, f *repoFolder, now folderView) (fresh []string, left bool) {
 	d.folderMu.Lock()
 	before, begins := f.folderView, d.follows && (f.shown != "" || f.early)
 	d.folderMu.Unlock()
-	for folder := range before.worktrees {
-		if _, known := now.worktrees[folder]; !known && now.worktrees != nil {
+	for folder, was := range before.worktrees {
+		made, known := now.worktrees[folder]
+		if now.worktrees == nil || known && made == was {
+			continue
+		}
+		if madeAt(folder) != was { // else somebody only works there at the moment
+			d.leave(folder)
+		}
+		if !known {
 			_, err := os.Stat(folder)
 			left = left || err == nil
 		}

@@ -541,7 +541,7 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
-		d.proxy.forgetRepos(func(slug string) bool { return d.manifest.Repos[slug].Path != m.Repos[slug].Path })
+		d.proxy.forget(func(at place) bool { return d.manifest.Repos[at.repo].Path != m.Repos[at.repo].Path })
 		d.manifest, d.manifestErr = m, problem
 		maps.DeleteFunc(d.oldKeys, func(slug string, _ time.Time) bool { _, known := m.Repos[slug]; return !known })
 		d.syncStatesLocked(m)

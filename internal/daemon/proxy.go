@@ -3,7 +3,6 @@ package daemon
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,10 +40,10 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go. And
+	// whole has the last whole lists of each server, by the place where a local one runs, see quiet.go. And
 	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
-	whole     map[*serverState]map[string]wholeLists
-	questions map[*serverState]map[string]*toolQuestions
+	whole     map[*serverState]map[place]wholeLists
+	questions map[*serverState]map[place]*toolQuestions
 	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
 	listLimit, searchLimit, patience time.Duration
 }
@@ -162,8 +161,11 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if srv.UsesDaemonStdio() && !d.validWorktreeHeader(w, r, slug) {
-		return
+	target := upstream{key: key, srv: srv, st: st, g: g}
+	if srv.UsesDaemonStdio() {
+		if target.worktree, ok = d.worktreeOf(w, r, slug); !ok {
+			return
+		}
 	}
 	req, ok := d.readMCP(w, r, key)
 	if !ok {
@@ -180,7 +182,6 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	ctx, release := g.bind(ctx)
 	defer release()
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
-	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
 	target.account = d.account(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
@@ -313,17 +314,18 @@ func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc
 // upstream is a server as one request reaches it. The st of a local server ends with its process
 // child, and local is what stays.
 type upstream struct {
-	child   *stdio.Client
-	local   *serverState
-	key     scope
-	srv     manifest.ServerConfig
-	st      *serverState
-	g       grant
-	check   bool   // the service asks, and not an agent
-	listing bool   // the request is a part of a list that the service reads, see learnList
-	writes  bool   // the request can change something at the server
-	tool    string // that the request calls, or empty
-	account int64  // the one that was signed in when the request came, so nobody gets an answer for another one
+	child    *stdio.Client
+	local    *serverState
+	worktree string // the folder where it runs
+	key      scope
+	srv      manifest.ServerConfig
+	st       *serverState
+	g        grant
+	check    bool   // the service asks, and not an agent
+	listing  bool   // the request is a part of a list that the service reads, see learnList
+	writes   bool   // the request can change something at the server
+	tool     string // that the request calls, or empty
+	account  int64  // the one that was signed in when the request came, so nobody gets an answer for another one
 	// epoch is the one of the cache when the service asked for a tool list, see trust.
 	epoch *uint64
 }
@@ -386,15 +388,13 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 // works ends the problem of a server that answered. A check only asks for the tools, so it does not end
 // the problem of another request.
 func (d *Daemon) works(u upstream) {
-	st := cmp.Or(u.local, u.st)
+	st, home := u.home()
 	d.changeServer(u.key.server, st, func() {
 		if !u.check || !d.proxy.kept[st] {
 			st.lastError = ""
 		}
-		for _, asked := range d.proxy.questions[st] {
-			if asked.now != nil {
-				asked.now.late = false
-			}
+		if asked := d.proxy.questions[st][home]; asked != nil && asked.now != nil {
+			asked.now.late = false
 		}
 	})
 	d.proxy.retries.answered(u.key.server)
