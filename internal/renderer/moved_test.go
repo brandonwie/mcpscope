@@ -268,6 +268,7 @@ func TestTwoNamesForOneFile(t *testing.T) {
 				servers[more] = append(servers[more], "sentry")
 				off, repo := false, r.m.Repos["web-app"]
 				repo.Vendors, repo.Gateway = []string{"opencode"}, &off // nothing in the file shows who wrote it
+				saved := map[string]string{}
 				for _, slug := range []string{"shop", "web-app"} {
 					repo.Servers = map[string]manifest.ServerToggle{}
 					for _, server := range servers[slug] {
@@ -276,11 +277,14 @@ func TestTwoNamesForOneFile(t *testing.T) {
 					}
 					r.m.Repos = map[string]manifest.RepoConfig{slug: repo}
 					r.render(Options{})
-					if slug == "shop" {
-						r.must(os.Rename(receipts("shop"), receipts("shop")+"-away")) // so the next name does not look at it
-					}
+					raw, err := os.ReadFile(receipts(slug))
+					r.must(err)
+					saved[slug] = strings.ReplaceAll(string(raw), "from_sha256", "unknown") // version 0.3 did not note that
+					r.must(os.Remove(receipts(slug)))                                       // so the next name does not look at it
 				}
-				r.must(os.Rename(receipts("shop")+"-away", receipts("shop")))
+				for slug, text := range saved {
+					r.must(os.WriteFile(receipts(slug), []byte(text), 0o600))
+				}
 				if text := r.read(OpenCodeConfigRel); !strings.Contains(text, "playwright") {
 					t.Fatalf("the first name has no servers there: %s", text)
 				}
@@ -296,6 +300,36 @@ func TestTwoNamesForOneFile(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A worktree with an entry of its own knows its files better than its main folder, which has only older receipts of them.
+// There the owner can add a server that MCPScope took out, and it can be just as MCPScope had written it.
+func TestAServerOfTheOwnerThatIsLikeAnOldOne(t *testing.T) {
+	r := newSharedRepo(t)
+	login := filepath.Join(r.home, "web-app-login")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", login)
+	r.direct()
+	r.render(Options{})
+
+	file, state := "../web-app-login/"+OpenCodeConfigRel, Options{StateDir: manifest.DefaultStateDir()}
+	repo := r.m.Repos["web-app"]
+	repo.Path, repo.Worktrees, repo.Servers = login, "none", map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+	r.m.Repos["login"] = repo
+	r.must(TakeReceipts(r.m, "web-app", "login", state))
+	r.render(Options{})
+	if text := r.read(file); strings.Contains(text, "playwright") {
+		t.Fatalf("the server is still there: %s", text)
+	}
+	r.write(file, strings.Replace(r.read(file), `"servers": {`, `"servers": {"playwright": {"type": "local", "command": ["playwright"]},`, 1))
+	r.render(Options{})
+
+	delete(r.m.Repos, "login")
+	r.must(TakeReceipts(r.m, "login", "web-app", state))
+	r.render(Options{})
+	r.clean()
+	if text := r.read(file); !strings.Contains(text, "playwright") || strings.Contains(text, "postgres-local") {
+		t.Errorf("only the server of the owner should be there: %s", text)
 	}
 }
 
