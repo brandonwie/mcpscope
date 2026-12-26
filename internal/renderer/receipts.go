@@ -1252,17 +1252,45 @@ func LegacyFiles(root string) (map[string]string, error) {
 	return result, nil
 }
 
-// RemoveLegacy removes these files, unless somebody changed one of them since LegacyFiles found it.
+// RemoveLegacy removes these files, unless somebody changed one of them or Git started tracking
+// one since LegacyFiles found it.
 func (o Options) RemoveLegacy(root string, files map[string]string) error {
 	for _, p := range sortedKeys(files) {
-		data, err := os.ReadFile(p)
+		rel, relErr := filepath.Rel(root, p)
+		first := true
+		err := Again(func() error {
+			var lock string
+			if first {
+				lock = gitrepo.Settled(root, time.Second)
+			} else {
+				lock = gitrepo.WaitLock(root, time.Second)
+			}
+			first = false
+			if lock != "" {
+				return fmt.Errorf("Git is changing this folder at the moment. If no Git command runs here, delete %s", lock)
+			}
+			watch := gitrepo.WatchIndex(root)
+			if relErr == nil && IsGitTracked(root, filepath.ToSlash(rel)) {
+				return nil
+			}
+			data, err := os.ReadFile(p)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if digest(data) != files[p] {
+				return fmt.Errorf("legacy file changed: %s", p)
+			}
+			return o.writing(Write{Path: p}, func() error {
+				if watch.Changed() {
+					return ErrFileChanged
+				}
+				return os.Remove(p)
+			})
+		})
 		if err != nil {
-			return err
-		}
-		if digest(data) != files[p] {
-			return fmt.Errorf("legacy file changed: %s", p)
-		}
-		if err := o.writing(Write{Path: p}, func() error { return os.Remove(p) }); err != nil {
 			return err
 		}
 	}

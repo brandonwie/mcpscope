@@ -2,7 +2,9 @@ package migrate
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -665,5 +667,117 @@ func TestRestoreStoppedOnboardRemovesOrphanedKey(t *testing.T) {
 	again := s.restore(last.ID)
 	if again.UndoBackupID != "" || len(again.RestoredItems)+len(again.RemovedPaths) != 0 {
 		t.Errorf("expected second restore to do nothing, got %+v", again)
+	}
+}
+
+// Staging both .mcp.json and .codex/config.toml between the first and second file's obstacle
+// checks during a restore must not let the second check overwrite the first file's index watch.
+func TestRestoreTwoFilesStagedBetweenPlanChecksRefusesBoth(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not in PATH")
+	}
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	origClaude := `{"x":17,"mcpServers":{}}` + "\n"
+	origCodex := "# kept\nmodel = \"sample\"\n"
+	s.write(filepath.Join(web, ".mcp.json"), origClaude)
+	s.write(filepath.Join(web, ".codex/config.toml"), origCodex)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	disc := s.disconnect("web-app", true)
+
+	// Wrap git so the first ls-files check during restore stages both files right after returning
+	// its pre-stage result, reproducing the two-file watch-overwrite race deterministically.
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "staged")
+	script := fmt.Sprintf(`#!/bin/sh
+tmp="%s/out.$$"
+"%s" "$@" > "$tmp"
+rc=$?
+if [ ! -f "%s" ]; then
+  case "$*" in
+    *"ls-files -z -- :"*)
+      : > "%s"
+      "%s" -C "%s" add -f -- .mcp.json .codex/config.toml >/dev/null 2>&1
+      ;;
+  esac
+fi
+cat "$tmp"
+rm -f "$tmp"
+exit $rc
+`, bin, realGit, marker, marker, realGit, web)
+	s.write(filepath.Join(bin, "git"), script)
+	s.must(os.Chmod(filepath.Join(bin, "git"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	rep := s.restore(disc.BackupID)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("git wrapper did not trigger during restore")
+	}
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != origClaude || renderer.HasToken([]byte(got)) {
+		t.Fatalf("staged .mcp.json was modified during restore: %q", got)
+	}
+	if got := s.read(filepath.Join(web, ".codex/config.toml")); got != origCodex || renderer.HasToken([]byte(got)) {
+		t.Fatalf("staged .codex/config.toml was modified during restore: %q", got)
+	}
+	if len(rep.Skipped) == 0 {
+		t.Errorf("expected refusal notes in Skipped, got %+v", rep)
+	}
+}
+
+// A Git error during restore's obstacle check must fail closed rather than treating the file as untracked.
+func TestRestoreObstacleFailsClosedOnGitError(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	orig := `{"mcpServers":{}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), orig)
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	disc := s.disconnect("web-app", true)
+
+	// Corrupt the Git index so git ls-files returns an error while .git still exists.
+	s.write(filepath.Join(web, ".git", "index"), "corrupt-index-bytes")
+	rep := s.restore(disc.BackupID)
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != orig || renderer.HasToken([]byte(got)) {
+		t.Fatalf("restore wrote into repo despite Git error: %q", got)
+	}
+	if len(rep.Skipped) == 0 {
+		t.Errorf("expected fail-closed skip note on Git error, got %+v", rep)
+	}
+}
+
+// Restoring a disconnect backup into an inner repository whose file is tracked by an enclosing
+// repository must leave the tracked file unchanged.
+func TestRestoreRefusesEnclosingTrackedFile(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	outer := s.newRepo("outer")
+	web := filepath.Join(outer, "web-app")
+	s.must(os.MkdirAll(web, 0o755))
+	s.git(web, "init", "-q", "-b", "main")
+	s.git(web, "config", "user.name", "Test")
+	s.git(web, "config", "user.email", "test@example.com")
+	s.write(filepath.Join(web, "README.md"), "inner\n")
+	s.git(web, "add", "README.md")
+	s.git(web, "commit", "-q", "-m", "inner init")
+
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	disc := s.disconnect("web-app", true)
+
+	tracked := `{"mcpServers":{}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), tracked)
+	// Stage web-app/.mcp.json in outer's index (just as when outer versioned the folder before inner ran git init).
+	s.must(os.Rename(filepath.Join(web, ".git"), filepath.Join(outer, "inner-git-aside")))
+	s.git(outer, "add", "web-app/.mcp.json")
+	s.git(outer, "commit", "-q", "-m", "outer tracks web-app/.mcp.json")
+	s.must(os.Rename(filepath.Join(outer, "inner-git-aside"), filepath.Join(web, ".git")))
+
+	rep := s.restore(disc.BackupID)
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != tracked || renderer.HasToken([]byte(got)) {
+		t.Fatalf("restore wrote into file tracked by enclosing repo: %q", got)
+	}
+	if len(rep.Skipped) == 0 {
+		t.Errorf("expected refusal note in Skipped, got %+v", rep)
 	}
 }

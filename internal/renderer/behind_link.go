@@ -127,32 +127,46 @@ func (r *reconciler) cleanMoved(wt, v, path string) error {
 	rec := r.files[key]
 	rec.Link = "" // the link of today is another one
 	r.files[key] = rec
-	dir := filepath.Dir(path)
 	first := true
 	err := Again(func() error {
-		if !first {
-			if lock := gitrepo.WaitLock(dir, time.Second); lock != "" {
+		target := realFile(key)
+		if target == ConfigFile(realFile(wt), v) || filepath.Ext(target) != filepath.Ext(key) || r.oldFile(key, target) {
+			return errors.New("the link changed during cleanup")
+		}
+		dir := filepath.Dir(target)
+		if !r.DryRun && !r.CheckOnly {
+			var lock string
+			if first {
+				lock = gitrepo.Settled(dir, time.Second)
+			} else {
+				lock = gitrepo.WaitLock(dir, time.Second)
+			}
+			if lock != "" {
+				first = false
 				return fmt.Errorf("Git is changing this folder at the moment. If no Git command runs here, delete %s", lock)
 			}
 		}
 		watch := gitrepo.WatchIndex(dir)
-		if !first {
-			if why := WhyShared(path); why != "" && why != openReason {
-				return errors.New(why)
-			}
+		if why := WhyShared(target); why != "" && why != openReason {
+			first = false
+			return errors.New(why)
 		}
 		first = false
 		out := *r
+		prevReady := r.Ready
 		out.Ready = func() error {
 			if watch.Changed() {
 				return ErrFileChanged
 			}
+			if prevReady != nil {
+				return prevReady()
+			}
 			return nil
 		}
 		if v == "codex" {
-			return out.cleanMovedCodex(wt, v, key, path)
+			return out.cleanMovedCodex(wt, v, key, target)
 		}
-		return out.cleanMovedJSON(wt, v, key, path)
+		return out.cleanMovedJSON(wt, v, key, target)
 	})
 	if err != nil {
 		return r.leave(v, wt, key, "refused_foreign", err.Error(), "")

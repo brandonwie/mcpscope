@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
@@ -68,6 +69,8 @@ func (r *reconciler) attach(wt, v string) (err error) {
 			}
 			r.report.Actions = r.report.Actions[:before]
 			r.unlinked = false
+			r.settleRetry(wt)
+		} else if r.gitChanged(wt) {
 			r.settleRetry(wt)
 		}
 		first = false
@@ -334,24 +337,112 @@ func (r *reconciler) fallbackPaths(wt string, wanted bool) []string {
 func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
-		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := WhyShared(path); why == openReason {
-			return r.refuse("claude", path, "refused_tracked", why, hideCommand(filepath.Dir(path), ".gitignore", filepath.Base(path)))
-		} else if why != "" {
-			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
-		}
 		desired = r.servers(wt, "claude")
 	}
 	for _, path := range r.fallbackPaths(wt, wanted) {
-		err := r.reconcileShared(sharedJSON{
-			vendor: "claude", wt: wt, path: realFile(path), key: settingsKey(path, wt),
-			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
-		}, desired)
-		if err != nil {
+		if err := r.fallbackOne(wt, path, wanted, desired); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[string]any) error {
+	key := settingsKey(path, wt)
+	before := len(r.report.Actions)
+	first := true
+	return Again(func() error {
+		if !first {
+			r.report.Actions = r.report.Actions[:before]
+		}
+		target := realFile(path)
+		dir := filepath.Dir(target)
+		if !r.DryRun && !r.CheckOnly {
+			var lock string
+			if first {
+				lock = gitrepo.Settled(dir, time.Second)
+			} else {
+				lock = gitrepo.WaitLock(dir, time.Second)
+			}
+			if lock != "" {
+				first = false
+				if !wanted && !r.hasFallbackEntries(target, key, wt) {
+					delete(r.files, key)
+					return nil
+				}
+				reason := "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete " + lock
+				if !wanted {
+					reason += ", so the entries of MCPScope stay in it"
+				}
+				return r.refuse("claude", target, "refused_tracked", reason, "")
+			}
+		}
+		watch := gitrepo.WatchIndex(dir)
+		why := WhyShared(target)
+		first = false
+		if wanted {
+			if why == openReason {
+				return r.refuse("claude", target, "refused_tracked", why, hideCommand(dir, ".gitignore", filepath.Base(target)))
+			} else if why != "" {
+				return r.refuse("claude", target, "refused_tracked", why, r.withoutCommand("claude"))
+			}
+		} else if why != "" && why != openReason {
+			if !r.hasFallbackEntries(target, key, wt) {
+				if !r.DryRun && !r.CheckOnly {
+					delete(r.files, key)
+				}
+				return nil
+			}
+			reason := why + ", so the entries of MCPScope stay in it"
+			err := r.refuse("claude", target, "refused_tracked", reason, "")
+			if text, readErr := os.ReadFile(target); readErr == nil && HasToken(text) && why == trackedReason {
+				r.report.Actions[len(r.report.Actions)-1].Exposed = true
+			}
+			return err
+		}
+		out := *r
+		prevReady := r.Ready
+		out.Ready = func() error {
+			if watch.Changed() {
+				return ErrFileChanged
+			}
+			if prevReady != nil {
+				return prevReady()
+			}
+			return nil
+		}
+		return out.reconcileShared(sharedJSON{
+			vendor: "claude", wt: wt, path: target, key: key,
+			object: receipt{Vendor: "claude"}.object(wt), marker: "projects.mcpServers",
+		}, desired)
+	})
+}
+
+func (r *reconciler) hasFallbackEntries(target, key, wt string) bool {
+	raw, err := readFile(target)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	doc, err := ParseJSON(raw)
+	if err != nil {
+		_, wrote := r.files[key]
+		return wrote || ownText.Match(raw)
+	}
+	names, values, err := doc.Entries("projects", wt, "mcpServers")
+	if err != nil {
+		_, wrote := r.files[key]
+		return wrote || ownText.Match(raw)
+	}
+	if len(names) == 0 {
+		return false
+	}
+	rec := r.files[key]
+	for _, name := range names {
+		if _, known := rec.Servers[name]; known || ownText.Match(values[name]) || slices.Contains(rec.Had, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *reconciler) attachOpenCode(wt string) error {
@@ -432,7 +523,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	if at.link && r.clean { // an old version made it, and everything behind it
 		delete(r.files, config)
 		delete(r.files, meta)
-		return r.removeLink("agy", dir)
+		return r.removeLink("agy", wt, dir)
 	}
 	plugin, ok, err := r.lookAtPlugin(meta, at.link)
 	if err != nil || !ok {
@@ -640,7 +731,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.link {
 		if next == nil && r.clean {
 			delete(r.files, path)
-			return r.removeLink("codex", dir)
+			return r.removeLink("codex", wt, dir)
 		}
 		if ok, err := r.unlink("codex", wt, dir); !ok {
 			return err
@@ -730,7 +821,12 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		err = r.noted()
 	}
 	if err == nil {
-		err = r.writing(Write{Agent: v, Path: dir}, func() error { return os.Remove(dir) })
+		err = r.writing(Write{Agent: v, Path: dir}, func() error {
+			if r.gitChanged(wt) {
+				return ErrFileChanged
+			}
+			return os.Remove(dir)
+		})
 	}
 	if err != nil {
 		return false, err
@@ -771,6 +867,13 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		if err := r.stopped(); err != nil {
 			return "", err
 		}
+		if _, locErr := gitrepo.Locate(wt); !errors.Is(locErr, gitrepo.ErrNotGit) {
+			git := r.askGit(wt)
+			git.open.Wait()
+			if git.sharedErr != nil || git.shares(v) {
+				return "", nil
+			}
+		}
 		if err := r.relink(v, wt); err != nil {
 			return "", err
 		}
@@ -784,6 +887,9 @@ func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
 	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
+		if r.gitChanged(wt) {
+			return ErrFileChanged
+		}
 		_ = syscall.Rmdir(link)
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
@@ -799,11 +905,16 @@ func (r *reconciler) relink(v, wt string) error {
 }
 
 // removeLink removes a link that an old version made.
-func (r *reconciler) removeLink(v, path string) error {
+func (r *reconciler) removeLink(v, wt, path string) error {
 	if r.DryRun || r.CheckOnly {
 		return r.action(v, path, "would_update", "")
 	}
-	if err := r.writing(Write{Agent: v, Path: path}, func() error { return os.Remove(path) }); err != nil {
+	if err := r.writing(Write{Agent: v, Path: path}, func() error {
+		if r.gitChanged(wt) {
+			return ErrFileChanged
+		}
+		return os.Remove(path)
+	}); err != nil {
 		return err
 	}
 	return r.action(v, path, "removed", "")

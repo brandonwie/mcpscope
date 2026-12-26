@@ -200,3 +200,183 @@ func TestSettled(t *testing.T) {
 		t.Errorf("outside of Git: %q", got)
 	}
 }
+
+func TestSharedEnclosingRepoAndSubmodule(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	// Outer repo tracks web-app/.mcp.json, while inner web-app is a separate Git repo.
+	outer := filepath.Join(root, "outer")
+	inner := filepath.Join(outer, "web-app")
+	must(t, os.MkdirAll(inner, 0o755))
+	gitIn(t, root, "init", "-q", "-b", "main", "outer")
+	must(t, os.WriteFile(filepath.Join(inner, ".mcp.json"), []byte("{}\n"), 0o644))
+	gitIn(t, outer, "add", "web-app/.mcp.json")
+	gitIn(t, outer, "commit", "-q", "-m", "outer tracks inner config")
+
+	gitIn(t, inner, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(inner, "README.md"), []byte("hi\n"), 0o644))
+	gitIn(t, inner, "add", "README.md")
+	gitIn(t, inner, "commit", "-q", "-m", "inner init")
+
+	if got, err := Shared(inner, ".mcp.json", ".codex/config.toml"); err != nil || !slices.Equal(got, []string{".mcp.json"}) {
+		t.Fatalf("enclosing repo tracked file not detected: got %q, %v", got, err)
+	}
+
+	// WatchIndex and Settled/WaitLock must cover the enclosing repository too.
+	watch := WatchIndex(inner)
+	if watch.Changed() {
+		t.Fatal("fresh watch reported Changed")
+	}
+	outerLock := filepath.Join(outer, ".git", "index.lock")
+	must(t, os.WriteFile(outerLock, nil, 0o644))
+	if !watch.Changed() {
+		t.Error("WatchIndex did not detect enclosing repo index.lock")
+	}
+	if got := Settled(inner, 0); got != outerLock {
+		t.Errorf("Settled did not report enclosing repo lock: got %q, want %q", got, outerLock)
+	}
+	if got := WaitLock(inner, 0); got != outerLock {
+		t.Errorf("WaitLock did not report enclosing repo lock: got %q, want %q", got, outerLock)
+	}
+	must(t, os.Remove(outerLock))
+	must(t, os.WriteFile(filepath.Join(outer, "note.txt"), []byte("x\n"), 0o644))
+	gitIn(t, outer, "add", "note.txt")
+	if !watch.Changed() {
+		t.Error("WatchIndex did not detect enclosing repo index change")
+	}
+
+	// A real submodule (160000 gitlink in outer) must not mark inner untracked files as shared,
+	// both when outer has an index and when outer is an indexless checkout.
+	src := filepath.Join(root, "sub-src")
+	must(t, os.MkdirAll(src, 0o755))
+	gitIn(t, src, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(src, "README.md"), []byte("sub\n"), 0o644))
+	gitIn(t, src, "add", "README.md")
+	gitIn(t, src, "commit", "-q", "-m", "sub init")
+
+	parent := filepath.Join(root, "parent")
+	must(t, os.MkdirAll(parent, 0o755))
+	gitIn(t, parent, "init", "-q", "-b", "main")
+	gitIn(t, parent, "-c", "protocol.file.allow=always", "submodule", "-q", "add", src, "sub")
+	gitIn(t, parent, "commit", "-q", "-m", "add submodule")
+
+	sub := filepath.Join(parent, "sub")
+	if got, err := Shared(sub, ".mcp.json", ".codex/config.toml"); err != nil || len(got) != 0 {
+		t.Fatalf("submodule with gitlink falsely marked untracked files shared: %q, %v", got, err)
+	}
+	// Indexless outer worktree with the same submodule gitlink.
+	outerNoIdx := filepath.Join(root, "parent-noidx")
+	gitIn(t, parent, "worktree", "add", "-q", "--no-checkout", "-b", "noidx", outerNoIdx)
+	subInNoIdx := filepath.Join(outerNoIdx, "sub")
+	gitIn(t, root, "clone", "-q", src, subInNoIdx)
+	if got, err := Shared(subInNoIdx, ".mcp.json"); err != nil || len(got) != 0 {
+		t.Fatalf("indexless outer with gitlink falsely marked submodule file shared: %q, %v", got, err)
+	}
+}
+
+func TestSharedSplitIndexSparseCheckoutAndCallerEnv(t *testing.T) {
+	root := t.TempDir()
+	// Split index + WatchIndex
+	split := filepath.Join(root, "split")
+	must(t, os.MkdirAll(split, 0o755))
+	gitIn(t, split, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(split, "README.md"), []byte("a\n"), 0o644))
+	gitIn(t, split, "add", "README.md")
+	gitIn(t, split, "commit", "-q", "-m", "init")
+	gitIn(t, split, "update-index", "--split-index")
+	watch := WatchIndex(split)
+	must(t, os.WriteFile(filepath.Join(split, ".mcp.json"), []byte("{}\n"), 0o644))
+	gitIn(t, split, "add", ".mcp.json")
+	if !watch.Changed() {
+		t.Error("WatchIndex did not detect staging in split-index repo")
+	}
+	if got, err := Shared(split, ".mcp.json"); err != nil || !slices.Equal(got, []string{".mcp.json"}) {
+		t.Fatalf("split-index Shared failed: %q, %v", got, err)
+	}
+
+	// Caller env overrides (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, GIT_LITERAL_PATHSPECS, GIT_CEILING_DIRECTORIES)
+	t.Run("caller env ignored", func(t *testing.T) {
+		t.Setenv("GIT_DIR", filepath.Join(root, "elsewhere"))
+		t.Setenv("GIT_INDEX_FILE", filepath.Join(root, "empty-index"))
+		t.Setenv("GIT_WORK_TREE", filepath.Join(root, "other-wt"))
+		t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+		t.Setenv("GIT_CEILING_DIRECTORIES", root)
+		if got, err := Shared(split, ".mcp.json"); err != nil || !slices.Equal(got, []string{".mcp.json"}) {
+			t.Fatalf("Shared failed under caller git env: %q, %v", got, err)
+		}
+	})
+
+	// Sparse checkout: tracked .mcp.json outside sparse cone (skip-worktree, absent from disk)
+	for _, mode := range []string{"--cone", "--no-cone"} {
+		t.Run("sparse "+mode, func(t *testing.T) {
+			sparse := filepath.Join(root, "sparse-"+mode)
+			must(t, os.MkdirAll(filepath.Join(sparse, "app"), 0o755))
+			gitIn(t, sparse, "init", "-q", "-b", "main")
+			must(t, os.WriteFile(filepath.Join(sparse, "app", "a.txt"), []byte("a\n"), 0o644))
+			must(t, os.WriteFile(filepath.Join(sparse, ".codex-dir-placeholder"), []byte("x\n"), 0o644))
+			must(t, os.MkdirAll(filepath.Join(sparse, ".codex"), 0o755))
+			must(t, os.WriteFile(filepath.Join(sparse, ".codex", "config.toml"), []byte("model = \"x\"\n"), 0o644))
+			must(t, os.WriteFile(filepath.Join(sparse, ".mcp.json"), []byte("{}\n"), 0o644))
+			gitIn(t, sparse, "add", ".")
+			gitIn(t, sparse, "commit", "-q", "-m", "init")
+			gitIn(t, sparse, "sparse-checkout", "init", mode)
+			gitIn(t, sparse, "sparse-checkout", "set", "app")
+			if got, err := Shared(sparse, ".codex/config.toml"); err != nil || !slices.Equal(got, []string{".codex/config.toml"}) {
+				t.Fatalf("sparse %s missed tracked .codex/config.toml: %q, %v", mode, got, err)
+			}
+		})
+	}
+}
+
+func TestIndexWatchDetectsSameSecondSameSizeChange(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "same-sec")
+	must(t, os.MkdirAll(repo, 0o755))
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	must(t, os.WriteFile(filepath.Join(repo, "aaaa.txt"), []byte("1234\n"), 0o644))
+	gitIn(t, repo, "add", "aaaa.txt")
+	gitIn(t, repo, "commit", "-q", "-m", "init")
+
+	// First stage aaaa.txt over cccc.txt so both snapshots have identical index layout (no TREE cache),
+	// then replace aaaa.txt with bbbb.txt (same filename length -> exact same byte size) and overwrite
+	// the index file in place with the original mtime (same inode, same size, same mtime, different checksum).
+	gitIn(t, repo, "rm", "-q", "aaaa.txt")
+	must(t, os.WriteFile(filepath.Join(repo, "cccc.txt"), []byte("1234\n"), 0o644))
+	gitIn(t, repo, "add", "cccc.txt")
+	idx := IndexFile(repo)
+	beforeData, err := os.ReadFile(idx)
+	must(t, err)
+	fiBefore, err := os.Stat(idx)
+	must(t, err)
+	watch := WatchIndex(repo)
+
+	gitIn(t, repo, "rm", "-q", "-f", "cccc.txt")
+	must(t, os.WriteFile(filepath.Join(repo, "bbbb.txt"), []byte("5678\n"), 0o644))
+	gitIn(t, repo, "add", "bbbb.txt")
+	afterData, err := os.ReadFile(idx)
+	must(t, err)
+	if len(afterData) != len(beforeData) {
+		t.Fatalf("expected identical index size, got %d vs %d", len(afterData), len(beforeData))
+	}
+	// Restore beforeData in place to preserve inode, then overwrite in place with afterData + original mtime.
+	must(t, os.WriteFile(idx, afterData, 0o644))
+	must(t, os.Chtimes(idx, fiBefore.ModTime(), fiBefore.ModTime()))
+	if !watch.Changed() {
+		t.Fatalf("WatchIndex missed same-mtime same-size index change (len=%d)", len(afterData))
+	}
+
+	// Same-mtime same-size HEAD switch on an indexless worktree.
+	noidx := filepath.Join(root, "noidx")
+	gitIn(t, repo, "branch", "br-a")
+	gitIn(t, repo, "branch", "br-b")
+	gitIn(t, repo, "worktree", "add", "-q", "--no-checkout", noidx, "br-a")
+	head := filepath.Join(gitDir(noidx), "HEAD")
+	hBefore, err := os.Stat(head)
+	must(t, err)
+	wNoIdx := WatchIndex(noidx)
+	must(t, os.WriteFile(head, []byte("ref: refs/heads/br-b\n"), 0o644))
+	must(t, os.Chtimes(head, hBefore.ModTime(), hBefore.ModTime()))
+	if !wNoIdx.Changed() {
+		t.Fatal("WatchIndex missed same-mtime same-size HEAD change on indexless worktree")
+	}
+}

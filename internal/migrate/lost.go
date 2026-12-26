@@ -176,7 +176,7 @@ func (r *restoration) inTheWay(item *BackedUpItem) string {
 			return "there is something else in its place"
 		}
 	}
-	r.watchDir(dir)
+	r.watchPath(path, dir)
 	if _, err := gitrepo.Locate(dir); !errors.Is(err, gitrepo.ErrNotGit) && renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
 		return "Git shares that file"
 	}

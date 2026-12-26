@@ -352,12 +352,19 @@ func TestSettingsThatGitShares(t *testing.T) {
 			runGit(t, filepath.Dir(file), "add", "-f", filepath.Base(file))
 			reason, repair = trackedReason, tracked
 			stays("a server less", r.turn("notion", manifest.ServerToggle{}), written)
-			r.clean()
-			rest := r.read("../" + place)
-			if ownText.MatchString(rest) || !strings.Contains(rest, `"theme": "dark"`) {
-				t.Errorf("the settings after a disconnect: %s", rest)
+			// Cleaning leaves a tracked settings file untouched and reports that entries stayed.
+			rep, err := CleanAgents(r.m, "web-app", Agents, r.opts)
+			if err != nil || !rep.Refused {
+				t.Fatalf("clean of tracked settings: %+v %v", rep, err)
 			}
-			stays("a new connect", r.m, rest)
+			a := r.about(rep, file)
+			if a.Status != "refused_tracked" || a.Detail != trackedReason+", so the entries of MCPScope stay in it" || !a.Exposed {
+				t.Errorf("clean action for tracked settings: %+v", a)
+			}
+			if rest := r.read("../" + place); rest != written {
+				t.Errorf("clean changed a tracked settings file: %s", rest)
+			}
+			stays("a new connect", r.m, written)
 		})
 	}
 }
