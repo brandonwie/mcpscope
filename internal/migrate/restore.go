@@ -113,6 +113,7 @@ type restoration struct {
 	inPlace []string            // paths that have what the backup has
 	notes   map[string]string   // sentences for the report, by path
 	covered []string            // later work in a place that is a link again: only the undo has it
+	toMain  *handBack           // of a worktree whose entry goes away
 }
 
 // restoredRepo is a repository whose config files go back.
@@ -230,6 +231,9 @@ func (r *restoration) run() error {
 	r.planRepos()
 	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // else they look like files of the owner
 	r.planFiles()
+	if r.toMain = (&handBack{}); r.rec.RepoPath != "" && r.next != nil {
+		r.toMain = newHandBack(r.next, r.repos[0].slug, realPath(r.rec.RepoPath), r.repos[0].folders, renderer.Options{StateDir: r.state})
+	}
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, undo, r.capture, r.apply)
 	if err != nil {
@@ -240,11 +244,8 @@ func (r *restoration) run() error {
 	for _, where := range r.covered {
 		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
 	}
-	if r.rec.RepoPath != "" && r.next != nil {
-		keeper, blocked := handBack(r.next, realPath(r.rec.RepoPath), r.repos[0].slug, renderer.Options{StateDir: r.state})
-		for _, f := range blocked {
-			r.skip("%s", withRepair(fmt.Sprintf("%s does not have the servers of %s, because %s.", renderer.Tilde(f.Path), keeper, f.Reason), f.Repair))
-		}
+	for _, f := range r.toMain.blocked {
+		r.skip("%s", withRepair(fmt.Sprintf("%s does not have the servers of %s, because %s.", renderer.Tilde(f.Path), r.toMain.keeper, f.Reason), f.Repair))
 	}
 	r.rep.RemovedPaths = slices.DeleteFunc(r.rep.RemovedPaths, func(path string) bool {
 		_, err := os.Lstat(path)
@@ -319,16 +320,18 @@ func (r *restoration) capture(c *change) error {
 			}
 		}
 	}
+	r.toMain.save(c)
 	return nil
 }
 
 // apply makes the restore. The files can have the access token, so the lines that hide them from Git
 // come before them and go after them. The records of what MCPScope wrote change while its entries are out of
 // the files. So at each moment, all of its entries that are there are known.
-func (r *restoration) apply(*change) error {
+func (r *restoration) apply(c *change) error {
 	return inOrder(slices.Concat(
 		[]func() error{r.cleanRepos, r.hideFiles, r.putReceiptsBack}, r.fileSteps(),
 		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.cleanStray, r.showFiles},
+		[]func() error{func() error { r.toMain.write(c); return nil }},
 	)...)
 }
 
