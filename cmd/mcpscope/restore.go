@@ -13,7 +13,7 @@ import (
 
 func setupRestore(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
-	last := fs.Bool("last", false, "take back the newest change that has a backup")
+	last := fs.Bool("last", false, "choose the newest change with a backup, skipping restores and copies of lost servers")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		switch {
