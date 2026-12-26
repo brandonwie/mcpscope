@@ -86,7 +86,7 @@ func TestOldSettingsMoveOnlyOnce(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	succeeds(t, "backups delete "+restoreID(t, succeeds(t, "migrate-home", "Moved")), "Deleted 1 backup")
+	succeeds(t, "backups delete --confirm delete "+restoreID(t, succeeds(t, "migrate-home", "Moved")), "Deleted 1 backup")
 	if out := succeeds(t, "migrate-home"); out != "There is nothing to move. Everything is in ~.\n" {
 		t.Errorf("without the backup of the move:\n%s", out)
 	}

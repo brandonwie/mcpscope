@@ -77,9 +77,14 @@ func TestDeleteBackups(t *testing.T) {
 		t.Fatalf("the backups are %v, want %v", got, all)
 	}
 
-	succeeds(t, "backups delete "+second+" "+first, "Deleted 2 backups for good.")
+	succeeds(t, "backups delete "+first, "Would delete "+first, "mcpscope backups delete "+first+" --confirm delete")
+	succeeds(t, "backups delete --older-than 0h --json", "would_delete", "mcpscope backups delete --older-than 0h --confirm delete", first, second)
+	if got := backupIDs(t); !slices.Equal(got, all) {
+		t.Fatalf("a preview changed %v", got)
+	}
+	succeeds(t, "backups delete "+second+" "+first+" --confirm delete", "Deleted 2 backups for good.")
 	ageBackup(t, third, 31)
-	got := decode[struct{ Deleted []string }](t, succeeds(t, "backups delete --older-than 30d --json")).Deleted
+	got := decode[struct{ Deleted []string }](t, succeeds(t, "backups delete --older-than 30d --confirm delete --json")).Deleted
 	if !slices.Equal(got, []string{third}) || !slices.Equal(backupIDs(t), []string{last}) {
 		t.Errorf("deleted %v, left %v", got, backupIDs(t))
 	}
@@ -97,18 +102,18 @@ func TestDeleteBackupsNeedsTheLock(t *testing.T) {
 	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o700)); err != nil { // so nobody can get it
 		t.Fatal(err)
 	}
-	out, err := captureRun(t, "backups", "delete", id, "--json")
+	out, err := captureRun(t, "backups", "delete", "--confirm", "delete", id, "--json")
 	if got := decode[struct{ Deleted []string }](t, out).Deleted; err == nil || got == nil || len(got) != 0 {
 		t.Errorf("without the lock: deleted %v, %v", got, err)
 	}
-	if out, err := captureRun(t, "backups", "delete", id); err == nil || strings.Contains(out, "Deleted") {
+	if out, err := captureRun(t, "backups", "delete", "--confirm", "delete", id); err == nil || strings.Contains(out, "Deleted") {
 		t.Errorf("without the lock: %v\n%s", err, out)
 	}
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
 
-	running := whileLocked(t, path, func() { readFile(t, receipt) }, []string{"backups", "delete", id})[0]
+	running := whileLocked(t, path, func() { readFile(t, receipt) }, []string{"backups", "delete", "--confirm", "delete", id})[0]
 	if code := running.exitCode(t); code != 0 || len(backupIDs(t)) != 0 {
 		t.Errorf("exit %d, %s left %v", code, running.stderr.String(), backupIDs(t))
 	}
@@ -297,7 +302,7 @@ func TestBackupAdviceKeepsTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	suffix := " --state-dir " + shellPath(other)
-	_, line, ok := strings.Cut(list, "Delete old ones with: ")
+	_, line, ok := strings.Cut(list, "Preview deletion with: ")
 	if !ok || !strings.Contains(list, "mcpscope restore <backup-id>"+suffix) {
 		t.Fatal(list)
 	}
@@ -305,16 +310,28 @@ func TestBackupAdviceKeepsTheStore(t *testing.T) {
 	if !strings.HasSuffix(clean, suffix) {
 		t.Fatal(clean)
 	}
-	out := inShell(t, home, clean)
+	preview := inShell(t, home, clean)
+	if !strings.Contains(preview, "Would delete "+second) {
+		t.Fatal(preview)
+	}
+	out := inShell(t, home, clean+" --confirm delete")
 	if !strings.Contains(out, "mcpscope backups delete "+keep+" --confirm lost"+suffix) || !slices.Equal(backupIDs(t), []string{first}) {
 		t.Fatalf("the wrong store: %s", out)
 	}
-	if _, err := captureRun(t, "backups", "delete", keep, "--state-dir", other); err == nil || !strings.Contains(err.Error(), "mcpscope restore "+keep+suffix) {
+	if _, err := captureRun(t, "backups", "delete", "--confirm", "delete", keep, "--state-dir", other); err == nil || !strings.Contains(err.Error(), "mcpscope restore "+keep+suffix) {
 		t.Fatalf("the wrong restore command: %v", err)
 	}
 	t.Setenv("MCPSCOPE_STATE_DIR", other)
 	if !slices.Equal(backupIDs(t), []string{keep}) {
 		t.Errorf("cleanup missed %s", second)
+	}
+	t.Setenv("MCPSCOPE_STATE_DIR", home)
+	out, err = captureRun(t, "restore", keep, "--state-dir", other)
+	if err != nil || !strings.Contains(out, "Undo with: mcpscope restore ") || !strings.Contains(out, suffix) {
+		t.Fatalf("the wrong undo command: %s, %v", out, err)
+	}
+	if _, err := captureRun(t, "restore", "--last", "--state-dir", other); err == nil || !strings.Contains(err.Error(), "mcpscope backups"+suffix) {
+		t.Fatalf("the wrong advice after an undo: %v", err)
 	}
 }
 
@@ -338,7 +355,7 @@ func TestBackupDeletionTellsOnlyItsService(t *testing.T) {
 	if changes.Load() != 0 {
 		t.Fatal("a deletion that took nothing announced a change")
 	}
-	succeeds(t, "backups delete "+id+" --state-dir "+other)
+	succeeds(t, "backups delete "+id+" --confirm delete --state-dir "+other)
 	if changes.Load() != 1 {
 		t.Errorf("got %d announcements, want one", changes.Load())
 	}
@@ -366,4 +383,88 @@ func TestReconnectAnnouncesANewBackup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeleteChecksAllApprovedLossesBeforeRemovingAnything(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	ordinary := restoreID(t, succeeds(t, "adopt mobile-app"))
+	writeFile(t, "api-server/.mcp.json", theirNotion)
+	keep := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
+	line := "backups delete " + ordinary + " " + keep
+	succeeds(t, line, "Nothing was deleted", "Would delete "+ordinary, keep+" stays", "--confirm lost")
+	refuses(t, line+" --confirm delete", "--confirm lost")
+	input(t, `{"`+keep+`":["the server linear"]}`)
+	refuses(t, line+" --confirm lost --check-loss-stdin", "changed list")
+	if got := backupIDs(t); !slices.Equal(got, []string{keep, ordinary}) {
+		t.Fatalf("a stale confirmation removed part of the selection: %v", got)
+	}
+	input(t, `{"`+keep+`":["the server notion in ~/api-server/.mcp.json"]}`)
+	succeeds(t, line+" --confirm lost --check-loss-stdin", "Deleted 2 backups for good.")
+}
+
+func TestTrustAndRestoreAnnounceBackups(t *testing.T) {
+	home, _ := codexHome(t, codexModel)
+	var changes atomic.Int32
+	fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/reload" && r.URL.Query().Get("backups") == "changed" {
+			changes.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+	id := restoreID(t, succeeds(t, "trust web-app --yes"))
+	succeeds(t, "restore "+id)
+	if changes.Load() != 2 {
+		t.Fatalf("got %d announcements for trust and restore", changes.Load())
+	}
+}
+
+func TestRemoveRestoresAnEntryInClaudeSettings(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, "api-server/.mcp.json", "{}")
+	git(t, "api-server", "add", ".mcp.json")
+	writeFile(t, ".claude.json", `{"projects":{"`+home+`/api-server":`+theirNotion+`}}`)
+	succeeds(t, "adopt api-server --vendors claude --servers notion --takeover-foreign --claude-local-fallback")
+	connected := readFile(t, ".claude.json")
+	id := restoreID(t, succeeds(t, "remove notion"))
+	if readFile(t, ".claude.json") == connected {
+		t.Fatal("the removal did not change the fallback")
+	}
+	succeeds(t, "restore "+id)
+	if got := readFile(t, ".claude.json"); !strings.Contains(got, "/mcp/r/api-server/s/notion") || strings.Contains(got, "notion.example/own") {
+		t.Errorf("the fallback after the restore: %s", got)
+	}
+}
+
+func TestRemoveRestoresCodexApprovalAfterAnotherEdit(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const path = "mobile-app/.codex/config.toml"
+	writeFile(t, path, "[mcp_servers.linear]\ncommand = \"first\"\n")
+	succeeds(t, "adopt mobile-app --vendors codex --servers notion")
+	writeFile(t, path, readFile(t, path)+"\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n")
+	id := restoreID(t, succeeds(t, "remove notion"))
+	writeFile(t, path, strings.Replace(readFile(t, path), "first", "second", 1))
+	succeeds(t, "restore "+id)
+	if got := readFile(t, path); !strings.Contains(got, "second") || !strings.Contains(got, `approval_mode = "approve"`) {
+		t.Errorf("the approval or later edit went away: %s", got)
+	}
+}
+
+func TestZeroAgeIncludesChangesInTheSameSecond(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	first := restoreID(t, succeeds(t, "adopt web-app"))
+	ageBackup(t, first, -1)
+	second := restoreID(t, succeeds(t, "adopt mobile-app"))
+	list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
+	if list[0].ID != second || list[0].CreatedAt > list[0].CompletedAt {
+		t.Errorf("the change ended before it began")
+	}
+	succeeds(t, "backups delete --older-than 0h --confirm delete", "Deleted 2 backups")
 }

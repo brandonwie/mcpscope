@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,13 +79,13 @@ func TestTheNextCommandAfterAStop(t *testing.T) {
 		t.Error(out)
 	}
 	succeeds(t, "remove linear", note, way) // it was in the list of the repository
-	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server notion in ~/mobile-app/.mcp.json. Bring it back with: mcpscope restore "+id, "--confirm lost")
+	refuses(t, "backups delete "+id+" --confirm delete", "nothing was deleted", id+": the server notion in ~/mobile-app/.mcp.json. Bring it back with: mcpscope restore "+id, "--confirm lost")
 	succeeds(t, "restore "+id)
 	if text := readFile(t, "mobile-app/.mcp.json"); !strings.Contains(text, "my-notion") {
 		t.Error(text)
 	}
 	quiet("it is taken back")
-	succeeds(t, "backups delete "+id, "Deleted 1 backup for good.")
+	succeeds(t, "backups delete "+id+" --confirm delete", "Deleted 1 backup for good.")
 }
 
 // The undo of a disconnect was stopped before it saved the settings. The files had the access token again, and the
@@ -149,7 +150,7 @@ func TestDeleteChecksAgainAfterItWaits(t *testing.T) {
 	stopChange(t, id)
 	after := readFile(t, file)
 	writeFile(t, file, mine)
-	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, after) })
+	err := whileItWaits(t, path, "backups delete "+id+" --confirm delete", func() { writeFile(t, file, after) })
 	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id+"\nTo delete it for good: mcpscope backups delete "+id+" --confirm lost") || !strings.Contains(err.Error(), "notion") {
 		t.Fatalf("the only copy could go away: %v", err)
 	}
@@ -157,7 +158,7 @@ func TestDeleteChecksAgainAfterItWaits(t *testing.T) {
 	ageBackup(t, id, 31)
 	writeFile(t, file, mine)
 	err = whileItWaits(t, path, "backups delete --older-than 30d --confirm lost", func() { writeFile(t, file, after) })
-	if err == nil || !strings.Contains(err.Error(), "mcpscope restore "+id) {
+	if err != nil || !slices.Contains(backupIDs(t), id) {
 		t.Fatalf("age-based cleanup could delete the last copy: %v", err)
 	}
 	succeeds(t, "restore "+id)

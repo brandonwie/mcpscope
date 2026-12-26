@@ -137,9 +137,10 @@ repository. Add `--repo web-app` to choose another. See `mcpscope help` for all 
 - **A change stopped halfway.** Run `mcpscope doctor`. Keep the backup it names. Fix the problem and follow its
   recovery command. `mcpscope restore --last` skips restores and copies of lost servers. To undo a restore, use the
   new ID it prints. If the order is unclear, choose an ID from `mcpscope backups`.
-- **To clear old backups**, run `mcpscope backups delete --older-than 30d`. It deletes only backups it can safely
-  discard and tells you why it kept the rest. Review the warning in **Backups** before choosing **Delete Permanently**.
-  In the terminal, use `mcpscope backups delete <backup-id> --confirm lost` only if you accept the loss.
+- **To clear old backups**, preview the list with `mcpscope backups delete --older-than 30d`. Add `--confirm delete`
+  to delete for good. MCPScope names what it knows is only in a backup and keeps those backups and any it cannot check.
+  Review the warning in **Backups** before choosing **Delete Permanently**. In the terminal, use
+  `mcpscope backups delete <backup-id> --confirm lost` only if you accept the loss.
 - **A server is slow.** A chat can wait up to six seconds and use the last known tools. If some are missing, run
   `mcpscope verify web-app notion` after the server recovers. In Codex, start a new chat.
 - **A call stopped.** Check the result before repeating it. The server may already have made the change.

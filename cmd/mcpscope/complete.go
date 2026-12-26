@@ -30,7 +30,7 @@ func setupCompletion(*flag.FlagSet) action {
 
 // effects are what --confirm takes, by command.
 var effects = map[string][]string{
-	"adopt": {"worktree", "untrack", "prune"}, "add-repo": {"worktree"}, "vault": {"sign-in"}, "backups": {"lost"},
+	"adopt": {"worktree", "untrack", "prune"}, "add-repo": {"worktree"}, "vault": {"sign-in"}, "backups": {"delete", "lost"},
 }
 
 // candidate is a word that can stand at the cursor, with a short text about it.
