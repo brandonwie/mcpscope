@@ -190,4 +190,15 @@ func TestWritersTellTheRunningService(t *testing.T) {
 		}
 		mu.Unlock()
 	}
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	if _, err := captureRun(t, "render", "--repo", "no-such-repo"); err == nil {
+		t.Error("render --repo no-such-repo succeeded")
+	}
+	mu.Lock()
+	if len(calls) != 0 {
+		t.Errorf("failed render told the service: %v", calls)
+	}
+	mu.Unlock()
 }

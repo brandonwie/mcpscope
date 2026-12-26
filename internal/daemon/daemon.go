@@ -358,6 +358,7 @@ func (d *Daemon) Start() error {
 		_ = tcpLn.Close()
 		return err
 	}
+	manifest.KeepPrivate(d.opts.StateDir)
 	manifest.HidePrivate(d.opts.StateDir)
 	if fi, e := os.Lstat(sockPath); e == nil {
 		if fi.Mode()&os.ModeSocket == 0 {
@@ -403,9 +404,13 @@ func (d *Daemon) Start() error {
 	return nil
 }
 
+var umaskMu sync.Mutex
+
 // listenPrivate makes a socket that nobody else can open, not even before its rights are set. The rights that the
 // process gives to new files are one setting for all of them, so for this moment other new files are private too.
 func listenPrivate(path string) (net.Listener, error) {
+	umaskMu.Lock()
+	defer umaskMu.Unlock()
 	defer syscall.Umask(syscall.Umask(0o077))
 	return net.Listen("unix", path)
 }

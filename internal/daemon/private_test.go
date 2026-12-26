@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -49,5 +51,41 @@ func TestTheServiceClosesItsFolders(t *testing.T) {
 		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
 			t.Errorf("%s: %v %v, want %v", path, fi.Mode().Perm(), err, want)
 		}
+	}
+}
+
+// Concurrent socket starts in one process must serialize their umask change so no socket opens with wide rights
+// and the process umask is restored cleanly.
+func TestListenPrivateSerializesUmask(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcp-")
+	noErr(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	before := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(before) })
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sock := filepath.Join(dir, fmt.Sprintf("s%d", i))
+			ln, err := listenPrivate(sock)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer ln.Close()
+			if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm()&0o077 != 0 {
+				errs <- fmt.Errorf("socket %d began with %v %v", i, fi.Mode(), err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if now := syscall.Umask(0o022); now != 0o022 {
+		t.Errorf("umask after concurrent listenPrivate = %03o, want 022", now)
 	}
 }

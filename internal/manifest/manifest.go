@@ -285,8 +285,18 @@ func HidePrivate(state string) {
 // other rights. A folder behind a link belongs to the person, and so does the home folder: they stay as they are.
 func KeepPrivate(stateDir string) {
 	dir, err := filepath.Abs(stateDir)
+	if err != nil || dir == filepath.Dir(dir) {
+		return
+	}
 	home, _ := os.UserHomeDir()
-	if to, e := filepath.Rel(dir, home); err != nil || e == nil && !strings.HasPrefix(to, "..") {
+	checkDir, checkHome := dir, home
+	if real, e := filepath.EvalSymlinks(filepath.Dir(dir)); e == nil {
+		checkDir = filepath.Join(real, filepath.Base(dir))
+	}
+	if real, e := filepath.EvalSymlinks(home); e == nil {
+		checkHome = real
+	}
+	if to, e := filepath.Rel(checkDir, checkHome); checkHome != "" && e == nil && !strings.HasPrefix(to, "..") {
 		return
 	}
 	for _, path := range []string{dir, VaultDir(dir), RunDir(dir), filepath.Join(dir, "state"), BackupsDir(dir), LogsDir(dir)} {
@@ -338,6 +348,9 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 
 // EnsureLocalToken returns the local token, and makes one when there is none.
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
+	if explicitPath == "" {
+		KeepPrivate(stateDir)
+	}
 	var b [32]byte
 	rand.Read(b[:])
 	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
@@ -444,6 +457,7 @@ func WithLock(path string, fn func() error) error {
 	}
 	if dir == filepath.Clean(DefaultHomeDir()) { // the settings can also be in a folder of the person
 		KeepPrivate(dir)
+		KeepPrivate(DefaultStateDir())
 	}
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

@@ -70,3 +70,49 @@ func TestALockClosesOnlyTheFolderOfMCPScope(t *testing.T) {
 		}
 	}
 }
+
+// A home folder reached through a symlinked parent must still be recognised as HOME and never have its rights changed.
+func TestKeepPrivateSkipsHomeThroughSymlinkedParent(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome := filepath.Join(root, "real", "home")
+	if err := errors.Join(os.MkdirAll(realHome, 0o755), os.Chmod(realHome, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(root, "real"), alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", realHome)
+	KeepPrivate(filepath.Join(alias, "home"))
+	if fi, err := os.Stat(realHome); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("home folder mode = %v %v, want 0755", fi.Mode().Perm(), err)
+	}
+}
+
+// When MCPSCOPE_STATE_DIR is separate from MCPSCOPE_HOME, locking the manifest and ensuring the local token tighten it too.
+func TestSeparateStateDirIsClosed(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	mhome, mstate := filepath.Join(root, "mhome"), filepath.Join(root, "mstate")
+	t.Setenv("MCPSCOPE_HOME", mhome)
+	t.Setenv("MCPSCOPE_STATE_DIR", mstate)
+	for _, dir := range []string{mhome, mstate, RunDir(mstate), filepath.Join(mstate, "state")} {
+		if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chmod(dir, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WithLock(filepath.Join(mhome, "manifest.json"), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{mhome, mstate, RunDir(mstate), filepath.Join(mstate, "state")} {
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v, want 0700", dir, fi.Mode().Perm(), err)
+		}
+	}
+}
