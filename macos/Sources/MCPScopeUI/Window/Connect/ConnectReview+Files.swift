@@ -56,6 +56,8 @@ extension ConnectReview {
         for start in ["MCPScope cannot connect this folder yet. ", "MCPScope cannot update its files. "] {
             if let found = audit.explanation.range(of: start) { return String(audit.explanation[found.upperBound...]) }
         }
+        // A normal scan recommends the parent. The explicit worktree plan has its own confirmation.
+        if audit.worktreeOf != nil, repo.plan?.risks?.contains(where: { $0.code == "worktree" }) == true { return nil }
         return row == nil && audit.recommendedAction == "none" && !audit.explanation.isEmpty ? audit.explanation : nil
     }
 
@@ -157,7 +159,10 @@ extension ConnectReview {
 
     /// The worktrees, which get the same files. In a new repo MCPScope has seen only those that have settings.
     public var worktrees: String? {
-        let all = (row?.worktrees ?? []).map { ($0.path as NSString).lastPathComponent }.sorted()
+        if repo.plan?.risks?.contains(where: { $0.code == "worktree" }) == true { return nil }
+        let all = (row?.worktrees ?? []).filter { $0.scope == nil || $0.scope == row?.slug }
+            .map { ($0.path as NSString).lastPathComponent }.sorted()
+        if row?.worktrees.isEmpty == false, all.isEmpty { return nil }
         guard all.isEmpty else { return all.joined(separator: ", ") }
         // The scan of a subfolder has not seen them, but the check has.
         let checked = (repo.audit?.sources ?? []).compactMap { worktree(of: $0.configPath) }

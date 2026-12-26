@@ -22,6 +22,21 @@ extension Scene {
         page("turned-off", { RepositorySample() }) { await $0.setServer("playwright", in: "web-app", on: false).value },
         page("one-agent", { RepositorySample { RepositorySample.change("web-app", in: &$0, ["vendors": ["codex"]]) } }),
 
+        page("independent", of: "web-app-hotfix", { RepositorySample { json in
+            var repos = json["repos"] as? [RepositorySample.Row] ?? []
+            guard let web = repos.first(where: { $0["slug"] as? String == "web-app" }) else { return }
+            let root = NSHomeDirectory() + "/dev/web-app"
+            repos.append(web.merging([
+                "slug": "web-app-hotfix", "abs_path": root + "-hotfix", "path": "$HOME/dev/web-app-hotfix",
+                "vendors": ["codex"], "worktree_of": "web-app",
+                "worktrees": [["path": root, "branch": "main", "scope": "web-app"]],
+            ]) { $1 })
+            json["repos"] = repos
+            RepositorySample.change("web-app", in: &json, ["worktrees": [
+                ["path": root + "-hotfix", "branch": "fix/login", "scope": "web-app-hotfix"]
+            ]])
+        } }),
+
         // What does not work, or works in another way.
         page("read-only", of: "docs-site", unusual),
         page("missing", of: "mobile-app", unusual),

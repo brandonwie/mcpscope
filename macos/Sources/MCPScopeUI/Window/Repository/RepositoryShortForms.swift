@@ -42,26 +42,6 @@ struct MissingRepository: View {
     }
 }
 
-/// The repository is connected, and it has no server yet.
-struct RepositoryWithoutServers: View {
-    @Environment(AppStore.self) private var store
-    let repo: RepoRow
-
-    var body: some View {
-        if store.answer(for: .repo(repo.slug)).headline.glyph == .fine {
-            EmptyPage("No Servers Yet", symbol: "server.rack", text: "Add the first one for \(repo.agents.inWords).") {
-                AddServerMenu(repo: repo) { Text("Add Server…") }.menuStyle(.button).buttonStyle(.borderedProminent)
-            }
-            .asPage()
-        } else {
-            PageForm {
-                Section { AnswerBlock(scope: .repo(repo.slug)) }
-                RepositoryServers(repo: repo)
-            }
-        }
-    }
-}
-
 /// There is no repository to show.
 struct RepositoryInvitation: View {
     @Environment(AppStore.self) private var store

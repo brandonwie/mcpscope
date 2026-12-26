@@ -18,6 +18,7 @@ public struct Seen: Equatable, Sendable {
     /// The name that the user gave to the account. With another one, the service ends an open sign-in.
     fileprivate var accountName: String?
     fileprivate(set) var folder: String?
+    fileprivate var worktreeOf: String?
     /// The user has told Codex not to trust the folder.
     fileprivate var isRefusal: Bool?
 
@@ -52,6 +53,9 @@ public struct Seen: Equatable, Sendable {
         if let (old, new) = change(of: \.folder, in: now) {
             func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
             return "\(repo) got another folder in the meantime, \(short(new)) in place of \(short(old)), so nothing changed."
+        }
+        if worktreeOf != now.worktreeOf {
+            return "The shared settings for \(repo) changed. Review the worktree again."
         }
         if change(of: \.isRefusal, in: now) != nil {
             return "The settings of Codex changed while the question was open, so nothing changed here."
@@ -116,7 +120,9 @@ extension AppStore {
             // A question about a repository or a backup says nothing about the account.
             if case .server = item { (seen.account, seen.accountName) = (server.authTier, server.account) }
         }
-        seen.folder = status?.repos.first { $0.slug == seen.repo }?.fullPath
+        let row = status?.repos.first { $0.slug == seen.repo }
+        seen.folder = row?.fullPath
+        if case .repo = item { seen.worktreeOf = row?.worktreeOf }
         if case let .codexTrust(slug) = item { seen.isRefusal = status?.attention.first { $0.ignoredByCodex == slug }?.isRefusal }
         return seen
     }

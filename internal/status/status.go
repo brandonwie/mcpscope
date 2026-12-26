@@ -126,6 +126,7 @@ type Repo struct {
 	AbsPath        string       `json:"abs_path"`
 	PathExists     bool         `json:"path_exists"`
 	Worktrees      []Worktree   `json:"worktrees"`
+	WorktreeOf     string       `json:"worktree_of,omitempty"` // whose switches this checkout would inherit on disconnect
 	TrackOnly      bool         `json:"track_only"`
 	Vendors        []string     `json:"vendors"`
 	Servers        []RepoServer `json:"servers"`
@@ -478,6 +479,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		s.Repos = append(s.Repos, row)
 	}
+	s.setWorktreeScopes(m)
 }
 
 // repairOfOldKeys returns the command that gives the config files of a repository the key of now, or "" when they have

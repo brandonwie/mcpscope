@@ -1,70 +1,64 @@
 import MCPScopeCore
 import SwiftUI
 
-/// The servers that this repository knows, on and off, and a menu to add another one.
+/// All switches for one repository, including servers it has never used.
 struct RepositoryServers: View {
     @Environment(AppStore.self) private var store
     let repo: RepoRow
+    @State private var query = ""
 
     var body: some View {
+        let rows = store.serverRows(in: repo)
+        let search = ServerSearch(query)
+        let visible = query.isEmpty ? rows : rows.filter { search.score(server: $0.name, repo: "") != nil }
         let shared = store.sharedFindings(in: repo), first = store.firstTestProblem(in: repo), offered = store.repairsInAnswer(for: repo)
         Section {
+            if rows.count > 8 || !query.isEmpty { filter }
             if !shared.isEmpty {
                 TestFindings(problems: shared.problems, notes: shared.notes, repo: repo, offered: offered, hasGlyphs: true, first: first)
             }
-            ForEach(repo.servers) { server in
+            if rows.isEmpty {
+                HStack {
+                    Text(store.servers.isEmpty ? "No servers yet" : "No servers available for these agents")
+                    Spacer()
+                    if store.servers.isEmpty {
+                        Button("Import Servers…") { store.section = .connect }
+                    }
+                    Button("Manage Servers") { store.section = .servers }
+                }
+            } else if visible.isEmpty {
+                Text("No matching servers").foregroundStyle(.detail)
+            }
+            ForEach(visible) { server in
                 RepositoryServerRow(server: server, repo: repo, shared: shared, offered: offered, first: first)
             }
-            AddServerMenu(repo: repo) { RowMenuLabel(title: "Add Server…", symbol: "chevron.down") }
-                .rowMenu()
-                .padding(.vertical, -2)
         } header: {
             HStack(alignment: .firstTextBaseline) {
                 Text("Servers")
+                if !rows.isEmpty {
+                    Text("\(store.enabledCount(in: repo)) on").monospacedDigit().foregroundStyle(.detail)
+                }
                 Spacer()
                 if let tested = store.testedText(of: repo) {
                     Text(tested).font(.detail).foregroundStyle(.detail)
                 }
             }
         } footer: {
-            Text(repo.whenAgentsNotice).detailText()
+            if !rows.isEmpty {
+                Text(repo.whenAgentsNotice).detailText()
+            }
         }
     }
-}
 
-/// The servers of the catalog that the repository does not have.
-struct AddServerMenu<Label: View>: View {
-    @Environment(AppStore.self) private var store
-    let repo: RepoRow
-    @ViewBuilder let label: Label
-
-    var body: some View {
-        let servers = store.addableServers(for: repo)
-        Menu {
-            ForEach(servers) { server in
-                if store.canRunLive(server.name, in: repo.slug) {
-                    Menu(server.name) {
-                        Button(server.choice(.gateway)) { add(server, .gateway) }
-                        Button(server.choice(.native)) { add(server, .native) }
-                    }
-                } else {
-                    Button(server.name) { add(server, .native) }
-                }
+    private var filter: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.detail).accessibilityHidden(true)
+            TextField("Filter servers", text: $query).textFieldStyle(.plain).autocorrectionDisabled()
+            if !query.isEmpty {
+                Button("Clear filter", systemImage: "xmark.circle.fill") { query = "" }
+                    .buttonStyle(.borderless).labelStyle(.iconOnly)
             }
-            if !servers.isEmpty { Divider() }
-            if store.servers.isEmpty {
-                Button("Import Servers…") { store.section = .connect }
-            } else {
-                Button("Show All Servers") { store.section = .servers }
-            }
-        } label: {
-            label
         }
-        .fixedSize()
-    }
-
-    private func add(_ server: CatalogServerRow, _ mode: Exposure) {
-        store.setServer(server.name, in: repo.slug, on: true, exposure: mode)
     }
 }
 

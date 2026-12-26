@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// Something that the search has found although it has no switch, and where the window shows it.
@@ -13,18 +14,29 @@ extension PanelModel {
 
     /// In a long list the search field is always there. In a short one it appears with the first letter.
     package var hasLongLists: Bool {
-        store.repos.count > 6 || Set(store.repos.flatMap(\.servers).map(\.name)).count > 12
+        store.repos.count > 6 || store.servers.count > 8 || Set(store.repos.flatMap(\.servers).map(\.name)).count > 12
     }
 
     /// Every server in every repository where it can be switched, the best match first.
     package var results: [SearchResult] {
         guard isSearching else { return [] }
         let search = ServerSearch(query), places = places
+        // A sibling can have its own switches. Only the owner may match its folder or branch.
+        var aliases: [String: Set<String>] = [:]
+        for repo in store.repos {
+            for tree in repo.worktrees {
+                guard let owner = tree.scope, !owner.isEmpty else { continue }
+                aliases[owner, default: []].insert((tree.path as NSString).lastPathComponent)
+                if let branch = tree.branch, branch != "detached", !branch.isEmpty {
+                    aliases[owner, default: []].insert(branch)
+                }
+            }
+        }
         var found: [(result: SearchResult, rank: [Int])] = []
         for (place, repo) in repos.enumerated() where repo.hasSwitches {
-            let others = store.addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
-            for server in repo.servers.filter({ store.hasSwitch($0, in: repo) }) + others {
-                guard let score = search.score(server: server.name, repo: repo.slug) else { continue }
+            let names = Array(aliases[repo.slug] ?? [])
+            for server in store.serverRows(in: repo) where store.hasSwitch(server, in: repo) {
+                guard let score = search.score(server: server.name, repo: repo.slug, aliases: names) else { continue }
                 // Of equal results the ones in the first repository come first, because that is where the user is.
                 // Only facts from the opening of the panel count, so a switch never moves a result.
                 let isNew = !places.had(server.name, in: repo.slug)

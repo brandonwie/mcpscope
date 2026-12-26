@@ -195,6 +195,7 @@ public final class AppStore {
     @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var streamInstance: String?
     @ObservationIgnored private var announcedRevision: UInt64 = 0
+    @ObservationIgnored private var worktreeSyncFinished = false
 
     /// - Parameters:
     ///   - backend: Answers the commands. The app passes a `CLIRunner`, tests and snapshots a fake.
@@ -666,6 +667,12 @@ extension AppStore {
             reloadSoon()
         case let .activity(event):
             activity.receive(event)
+            // The list of worktrees can arrive before the service finishes writing their files.
+            // Its completion is an activity event, sometimes with no new settings revision.
+            if event.method == "worktree/sync" {
+                worktreeSyncFinished = true
+                reloadSoon()
+            }
         case .offline:
             setConnection(.offline)
             reloadSoon()
@@ -680,6 +687,12 @@ extension AppStore {
             try? await Task.sleep(for: timing.debounce)
             debounce = nil
             guard !Task.isCancelled else { return }
+            if worktreeSyncFinished {
+                worktreeSyncFinished = false
+                reload()
+                if configFiles.hasEnded && visible.contains(.window) { loadConfigFiles() }
+                return
+            }
             // The refresh after our own change has often read this revision already.
             let known = confirmed.snapshot
             if connection == .live, known?.instanceID == streamInstance, let revision = known?.revision,

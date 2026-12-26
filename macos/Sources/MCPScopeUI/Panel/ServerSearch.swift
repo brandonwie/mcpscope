@@ -10,11 +10,17 @@ package struct ServerSearch {
     }
 
     /// How well the words fit, higher is better. Nil when one of them fits neither name.
-    package func score(server: String, repo: String) -> Int? {
+    package func score(server: String, repo: String, aliases: [String] = []) -> Int? {
         var sum = 0
         for word in words {
             // The same fit counts a little more in the name of the server, because servers are what people look for.
-            let best = max(2 * Self.fit(word, server.lowercased()), 2 * Self.fit(word, repo.lowercased()) - 1)
+            var best = max(2 * Self.fit(word, server.lowercased()), 2 * Self.fit(word, repo.lowercased()) - 1)
+            if best <= 0 {
+                for name in aliases where Self.fit(word, name.lowercased()) > 0 {
+                    best = 1
+                    break
+                }
+            }
             guard best > 0 else { return nil }
             sum += best
         }

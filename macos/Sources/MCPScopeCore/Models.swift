@@ -216,6 +216,8 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     public let pathExists: Bool?
     public let absPath: String?
     public let worktrees: [Worktree]
+    /// When this worktree is connected separately, the repository that would take it back.
+    public let worktreeOf: String?
     /// The folder is gone. An older CLI does not say, and then this is false.
     public var isMissing: Bool { pathExists == false }
     /// The agents here that may not use this server.
@@ -225,6 +227,7 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case slug, path, vendors, servers, worktrees
+        case worktreeOf = "worktree_of"
         case trackOnly = "track_only"
         case gatewayEnabled = "gateway_enabled"
         case pathExists = "path_exists"
@@ -232,12 +235,14 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A linked Git worktree of a connected repo. MCPScope keeps its config files up to date too.
+/// Another checkout of the same Git repository. It can have a separate connection.
 public struct Worktree: Codable, Equatable, Identifiable, Sendable {
     public var id: String { path }
     public let path: String
     /// `detached` without a branch, nil or empty when Git does not say.
     public let branch: String?
+    /// The connected slug for this folder, empty if unmanaged. Older tools omit this field.
+    public let scope: String?
 }
 
 public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerFacts {

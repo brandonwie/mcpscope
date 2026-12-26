@@ -422,6 +422,13 @@ extension MCPScopeSmoke {
         try await Task.sleep(for: .milliseconds(250))
         try expect(cli.count("status") == before, "no refresh for a known revision")
 
+        // A file write can finish after the list of worktrees has arrived, with the same revision.
+        cli.repoFacts["web-app"] = ["worktrees": [["path": "/tmp/new", "branch": "fix", "scope": "web-app"]]]
+        let sync: ActivityEvent = try decode(#"{"timestamp":"2026-01-03T03:04:05Z","server":"web-app","method":"worktree/sync"}"#)
+        for _ in 0..<4 { cli.send(.activity(sync)) }
+        try await eventually("a completed sync without a revision change") { store.repo("web-app")?.sharedWorktreeCount == 1 }
+        try expect(cli.count("status") == before + 1, "one refresh for a burst of completed writes")
+
         // Without the stream a timer finds the changes.
         cli.send(.interrupted("gone"))
         try await eventually("a timer") { store.connection == .polling }

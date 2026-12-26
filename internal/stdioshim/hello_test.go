@@ -22,6 +22,7 @@ const (
 	// exports is a server that writes a message before its first answer. It waits for the file "go", but not forever.
 	exports = `
 read -r init
+: > received-init
 i=0
 while [ ! -e go ] && [ "$i" -lt 600 ]; do i=$((i+1)); sleep 0.1; done
 echo '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}'
@@ -149,6 +150,21 @@ func TestTheServerIsTurnedOffBeforeItAnswers(t *testing.T) {
 	helloLimit = time.Hour
 	send, next, turnOff := shimFor(t, exports)
 	send(initialize)
+	// Writing to the pipe only tells us that the shim read the line. If it has not
+	// read the initial settings yet, off can be the first state and there is no
+	// change to announce. Wait for the child to receive initialize before switching.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, err := os.Stat("received-init"); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server did not receive initialize")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	turnOff()
 	if hello := next(); string(hello.ID) != "1" || !strings.Contains(string(hello.Result), `"tools":{"listChanged":true}`) {
 		t.Errorf("got %+v", hello)
