@@ -79,9 +79,9 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	case len(plan.twice) > 0:
 		return r.refuse(t.vendor, t.path, "refused_foreign", TwiceReason(plan.twice), "")
 	case len(plan.changed) > 0:
-		return r.refuse(t.vendor, t.path, "refused_drift", changedReason(plan.changed), r.takeoverCommand())
+		return r.refuseEntries(t.vendor, t.wt, t.path, "refused_drift", plan.changed, decodeEntry(entries[manifest.GatewayServerName]))
 	case len(plan.foreign) > 0:
-		return r.refuse(t.vendor, t.path, "refused_foreign", foreignReason(plan.foreign), r.takeoverCommand())
+		return r.refuseEntries(t.vendor, t.wt, t.path, "refused_foreign", plan.foreign, decodeEntry(entries[manifest.GatewayServerName]))
 	}
 
 	if old == nil && t.first[0] != "" {

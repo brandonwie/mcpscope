@@ -130,9 +130,9 @@ func TestLookForRules(t *testing.T) {
 		"a pass after the look":      {folder, later, false},
 		"a folder that is not there": {gone, look, false},
 	} {
-		d, f := &Daemon{}, &repoFolder{git: map[string]gitLook{tc.folder: tc.last}}
+		d, f := &Daemon{manifest: &manifest.Manifest{}}, &repoFolder{git: map[string]gitLook{tc.folder: tc.last}}
 		d.folders = map[string]*repoFolder{folder: f}
-		d.lookForRules(f)
+		d.lookForRules(folder, f)
 		if now := d.gitLooks(folder)[tc.folder]; (now.state != "as it was") != tc.news || len(now.files) != 1 {
 			t.Errorf("%s: %+v", name, now)
 		}
