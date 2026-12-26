@@ -322,6 +322,9 @@ func printVerdict(p *term.Printer, rep *migrate.VerifyReport) {
 		shown := fmt.Sprintf("%s in %d ms", count(probe.UpstreamToolCount, "tool", "tools"), probe.LatencyMS)
 		if probe.Error != "" {
 			shown = failure.Server{Name: rep.Server}.Explain(probe.Error).String()
+			if words, own := strings.CutPrefix(failure.Clean(probe.Error), "MCPScope: "); own { // the service explained it already
+				shown = words
+			}
 		}
 		add(probe.Error == "", "test call", probe.Error, shown)
 	}

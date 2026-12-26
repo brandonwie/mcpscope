@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -62,9 +61,9 @@ func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id stri
 }
 
 // restoreServers puts the servers of such a backup into their files, or takes back that a restore did it.
-func (r *restoration) restoreServers() error {
-	settings := cmp.Or(r.rec.ManifestPath, manifest.DefaultManifestPath())
-	return manifest.WithLock(settings, func() error {
+func (r *restoration) restoreServers(look ...func(all []BackupRecord) error) error {
+	settings := r.rec.lock()
+	return r.locked(func() error {
 		if err := verifySnapshots(r.bundle, r.rec.Items); err != nil {
 			return err
 		}
@@ -87,7 +86,7 @@ func (r *restoration) restoreServers() error {
 			}
 		}
 		return nil
-	})
+	}, look...)
 }
 
 // planServers finds the files that MCPScope may change. For all others, the report says where the text is.
