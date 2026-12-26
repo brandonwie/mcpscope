@@ -588,7 +588,7 @@ func (f configFile) later(saved, now []byte, taken takenEntries) (servers []stri
 	}
 	for _, e := range added {
 		switch {
-		case slices.ContainsFunc(taken.added, e.EntryRef.is):
+		case slices.ContainsFunc(taken.added, e.is):
 		case len(e.Object) == 0 || has(refsOf(removed), e) || has(taken.added, e): // it is not new, only different
 			more = true
 		default:

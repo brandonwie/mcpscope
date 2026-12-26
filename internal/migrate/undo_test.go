@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"os"
@@ -53,6 +54,58 @@ func (s *sandbox) asVersion03(id string) {
 			for _, key := range []string{"new_folders", "after_rel", "after_sha256", "removed_entries", "added_entries", "by_entry", "real_dir", "stored_keys"} {
 				delete(item, key)
 			}
+		}
+	})
+}
+
+// withOldDigests gives the entries of some servers in a backup the digests of the preview of 0.4. These counted the order of the
+// keys, and `claude mcp add` does not sort them.
+func (s *sandbox) withOldDigests(id string, entries ...string) {
+	s.Helper()
+	path := filepath.Join(s.state, "backups", id, "receipt.json")
+	text := s.read(path)
+	for _, entry := range entries {
+		var compact bytes.Buffer
+		s.must(json.Compact(&compact, []byte(entry)))
+		old := digest(compact.Bytes())
+		if text = strings.ReplaceAll(text, entrySum([]byte(entry)), old); !strings.Contains(text, old) {
+			s.Fatalf("the backup does not have %s: %s", entry, text)
+		}
+	}
+	s.write(path, text)
+}
+
+// After an update, a restore and the health check took a server for another one when a backup of the preview had it. So the
+// server stayed, and the report said that somebody had changed it.
+func TestABackupOfThePreviewKnowsItsServers(t *testing.T) {
+	const notion = `{"url": "https://mcp.notion.com/mcp", "type": "http"}`
+	t.Run("the undo of a restore", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, settings := s.newRepo("web-app"), s.at(".claude.json")
+		s.write(settings, `{"numStartups": 1, "mcpServers": {"notion": `+notion+`, "postgres-local": {"command": "postgres-mcp"}}}`)
+		connected := s.connect(web, with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} })
+		undo := s.restore(connected.BackupID).UndoBackupID
+		s.withOldDigests(undo, notion)
+		s.edit(".claude.json", `"numStartups": 1`, `"numStartups": 2`)
+		rep := s.restore(undo)
+		if text := s.read(settings); strings.Contains(text, "mcp.notion.com") || !strings.Contains(text, `"numStartups": 2`) || len(rep.Skipped) > 0 || !slices.Contains(rep.RestoredItems, settings) {
+			t.Errorf("%+v\n%s", rep, text)
+		}
+	})
+	t.Run("a server that came back", func(t *testing.T) {
+		s := newSandbox(t)
+		web := s.newRepo("web-app")
+		file := filepath.Join(web, ".mcp.json")
+		id, err := keepLost(s.state, "web-app", web, []renderer.LostFile{{Agent: "claude", Path: file, Servers: []string{"notion"}, Text: []byte(`{"mcpServers": {"notion": ` + notion + `}}`)}})
+		s.must(err)
+		s.withOldDigests(id, notion)
+		if list := lostBefore(s.state); len(list) != 1 {
+			t.Errorf("nobody says that it is gone: %q", list)
+		}
+		s.write(file, `{"mcpServers": {"notion": `+notion+`}}`)
+		if list := lostBefore(s.state); len(list) > 0 {
+			t.Errorf("it is there: %q", list)
 		}
 	})
 }
