@@ -261,7 +261,7 @@ func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
 		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := whyShared(path); why != "" {
+		if why := WhyShared(path); why != "" {
 			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
 		}
 		desired = r.servers(wt, "claude")
