@@ -418,3 +418,39 @@ func TestImportLeavesAnIncompleteKeyInPlace(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneRetriesOnlyAnUnrelatedAgentSave(t *testing.T) {
+	const before = `{"uses":1,"mcpServers":{"notion":{"url":"https://notion.example.org/mcp"}}}`
+	for _, changed := range []bool{false, true} {
+		o := newOptions(t, map[string]string{".claude.json": before}, nil)
+		i, err := inspect(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, err := i.prepare(ApplyOptions{Options: o, PruneGlobal: true}, &ApplyResult{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(o.HomeDir, ".claude.json")
+		saved := strings.Replace(before, "uses\":1", "uses\":2", 1)
+		if changed {
+			saved = strings.Replace(saved, "notion.example", "linear.example", 1)
+		}
+		calls := 0
+		opts := renderer.Options{Writing: func(_ renderer.Write, publish func() error) error {
+			calls++
+			if calls == 1 {
+				if err := os.WriteFile(file, []byte(saved), 0o600); err != nil {
+					return err
+				}
+			}
+			return publish()
+		}}
+		err = i.writePruned(opts, file, changes)
+		raw, readErr := os.ReadFile(file)
+		if readErr != nil || (err != nil) != changed || changed && string(raw) != saved ||
+			!changed && (calls != 2 || string(raw) != `{"uses":2,"mcpServers":{}}`) {
+			t.Errorf("server changed %v: %v, %v, %d writes, got %s", changed, err, readErr, calls, raw)
+		}
+	}
+}

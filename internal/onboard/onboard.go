@@ -140,7 +140,6 @@ type inventory struct {
 	configs       map[string]manifest.ServerConfig
 	files         map[string][]byte
 	targets       map[string]string
-	modes         map[string]os.FileMode
 	groups        map[string]int
 	existing      map[string]string
 	existingVault map[string]string
@@ -190,8 +189,8 @@ func inspect(o Options) (*inventory, error) {
 	i := &inventory{
 		plan:    Plan{SourcesScanned: []string{}, Candidates: []Candidate{}, ProjectHints: []ProjectHint{}, Warnings: []string{}},
 		configs: map[string]manifest.ServerConfig{}, files: map[string][]byte{},
-		targets: map[string]string{}, modes: map[string]os.FileMode{},
-		groups: map[string]int{}, existing: map[string]string{}, existingVault: map[string]string{}, taken: map[string]bool{},
+		targets: map[string]string{},
+		groups:  map[string]int{}, existing: map[string]string{}, existingVault: map[string]string{}, taken: map[string]bool{},
 	}
 	h := sha256.New()
 	fingerprint := func(path, target string, raw []byte) {
@@ -227,7 +226,7 @@ func inspect(o Options) (*inventory, error) {
 		i.taken[s.EffectiveBrokerID(name)] = true
 	}
 	for _, loc := range paths {
-		raw, target, mode, err := readRegularFileLimited(loc.path)
+		raw, target, _, err := readRegularFileLimited(loc.path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -237,7 +236,6 @@ func inspect(o Options) (*inventory, error) {
 		}
 		i.files[loc.path] = raw
 		i.targets[loc.path] = target
-		i.modes[loc.path] = mode
 		i.plan.SourcesScanned = append(i.plan.SourcesScanned, loc.path)
 		servers, err := scanner.Entries(loc.vendor, raw)
 		if err != nil {

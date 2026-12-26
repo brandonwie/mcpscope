@@ -114,7 +114,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 					return err
 				}
 				for _, path := range r.PrunedGlobal {
-					err := migrate.WriteGlobalConfigVerified(opts, path, i.targets[path], i.modes[path], i.files[path], changes.updated[path])
+					err := i.writePruned(opts, path, changes)
 					if errors.Is(err, renderer.ErrFileChanged) {
 						return fmt.Errorf("an agent changed %s during the import: check the list and import again (global config changed during apply)", words.Path(path))
 					}
@@ -135,6 +135,29 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 	}
 	_ = Reload(cfg, o.StateDir)
 	return r, nil
+}
+
+func (i *inventory) writePruned(opts renderer.Options, path string, changes *changeSet) error {
+	return renderer.Again(func() error {
+		current, target, mode, err := readRegularFileLimited(path)
+		if err != nil {
+			return err
+		}
+		if target != i.targets[path] {
+			return fmt.Errorf("the link at %s changed during import. Check the list and try again", words.Path(path))
+		}
+		next := changes.updated[path]
+		if !bytes.Equal(current, i.files[path]) {
+			if !migrate.SameGlobalServers(path, i.files[path], current) {
+				return fmt.Errorf("the servers in %s changed during import. Check the list and try again", words.Path(path))
+			}
+			next, _, err = pruneFile(path, current, changes.prune[path])
+			if err != nil {
+				return err
+			}
+		}
+		return migrate.WriteGlobalConfigVerified(opts, path, target, mode, current, next)
+	})
 }
 
 // Reload is best effort. Offline daemons read the new state on startup.
