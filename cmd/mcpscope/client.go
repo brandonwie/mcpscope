@@ -93,22 +93,6 @@ func catalogName(m *manifest.Manifest, id string) string {
 	return id
 }
 
-// updateManifest runs one read-modify-write under the manifest lock, so that two writers
-// never lose each other's change, and then lets a running service know.
-func updateManifest(path string, update func(m *manifest.Manifest) error) error {
-	err := manifest.WithLock(path, func() error {
-		m, err := loadManifest(path)
-		if err != nil {
-			return err
-		}
-		return update(m)
-	})
-	if err == nil {
-		tellService(path, manifest.DefaultStateDir())
-	}
-	return err
-}
-
 // tellService asks a running service to read the manifest again now. It is best effort: without a service there is
 // nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
 func tellService(path, stateDir string) (timedOut bool) {
