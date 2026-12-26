@@ -313,30 +313,22 @@ func (r *restoration) nameLost() {
 // stillLost returns the servers of the backup that their files do not have.
 func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 	for _, item := range rec.Items {
-		f := renderer.LostFile{Agent: item.Vendor, Path: item.OriginalPath}
-		missing, _ := item.stillMissing()
-		for _, e := range missing {
-			f.Servers = append(f.Servers, e.Name)
+		f, now := renderer.LostFile{Agent: item.Vendor, Path: item.OriginalPath}, map[string]globalEntry{}
+		if text, err := readFile(item.OriginalPath); err == nil {
+			if g, err := parseGlobal(item.OriginalPath, text); err == nil {
+				now = g.byKey()
+			}
+		}
+		for _, e := range item.Removed {
+			if !now[e.key()].is(e) {
+				f.Servers = append(f.Servers, e.Name)
+			}
 		}
 		if len(f.Servers) > 0 {
 			files = append(files, f)
 		}
 	}
 	return files
-}
-
-// stillMissing keeps the identity of each saved entry. Until the file can be checked, keep all of them.
-func (item *BackedUpItem) stillMissing() ([]EntryRef, error) {
-	text, err := readFile(item.OriginalPath)
-	if err != nil {
-		return item.Removed, err
-	}
-	g, err := parseGlobal(item.OriginalPath, text)
-	if err != nil {
-		return item.Removed, err
-	}
-	now := g.byKey()
-	return slices.DeleteFunc(slices.Clone(item.Removed), func(e EntryRef) bool { return now[e.key()].is(e) }), nil
 }
 
 // AddLost adds the lost servers to the review of their repository, and what MCPScope left in a folder that is not connected

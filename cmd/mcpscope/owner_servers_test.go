@@ -216,11 +216,11 @@ func TestOnlyCopyOfEachProject(t *testing.T) {
 	const file = ".claude.json"
 	writeFile(t, file, `{"projects":{"`+home+`/api-server":{"mcpServers":{"notion":{"command":"first"}}},"`+home+`/mobile-app":{"mcpServers":{"notion":{"command":"second"}}}}}`)
 	projects := []string{"api-server", "mobile-app"}
-	for _, repo := range projects {
+	for i, repo := range projects {
 		writeFile(t, repo+"/.mcp.json", "{}")
 		git(t, repo, "add", ".mcp.json")
 		id := restoreID(t, succeeds(t, "adopt "+repo+" --takeover-foreign --claude-local-fallback --vendors claude --servers notion"))
-		ageBackup(t, id, 31)
+		ageBackup(t, id, 32-i)
 	}
 	for _, b := range decode[[]listedBackup](t, succeeds(t, "backups --json")) {
 		if len(b.OnlyCopyOf) != 1 || !strings.Contains(b.OnlyCopyOf[0], "notion") || !strings.Contains(b.OnlyCopyOf[0], "~/"+b.RepoSlug) {

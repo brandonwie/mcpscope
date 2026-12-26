@@ -53,7 +53,7 @@ func DeleteBackups(stateDir string, ids []string, check ...func(id string, only 
 			if rec.ID != id || rec.lock() != locks[id] {
 				return errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
 			}
-			if len(check) > 0 && len(rec.onlyCopies(stateDir)) > 0 {
+			if len(check) > 0 {
 				// A newer backup can hold the same entry. Keep the same one as the list does.
 				only, err := OnlyCopies(stateDir)
 				if err != nil {
@@ -96,15 +96,6 @@ type loss struct {
 	key  copyKey
 }
 
-type losses []loss
-
-func (l losses) names() (names []string) {
-	for _, what := range l {
-		names = append(names, what.name)
-	}
-	return names
-}
-
 func serverLoss(path string, e EntryRef) loss {
 	what := loss{name: "the server " + e.Name + " in " + renderer.Tilde(path)}
 	if folder := e.folder(); folder != "" {
@@ -135,50 +126,107 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 			}
 		}
 	}
+	// A restore completes its own receipt before the last write to the key store. Until the original is
+	// marked restored, keep both the means to retry and the record that tells cleanup about the retry.
+	for _, undo := range list {
+		if undo.RestoreOf == "" || undo.RestoredAt != "" {
+			continue
+		}
+		i := slices.IndexFunc(list, func(b BackupRecord) bool { return b.ID == undo.RestoreOf })
+		if i < 0 || list[i].RestoredAt != "" {
+			continue
+		}
+		first := list[i]
+		why := "the original files (the restore did not finish)"
+		if first.KeysRel != "" {
+			why = "the saved key for " + first.Server + " (the restore did not finish)"
+		} else if undo.Finished() {
+			continue
+		}
+		only[first.ID] = append(only[first.ID], why)
+		only[undo.ID] = append(only[undo.ID], "the record of the unfinished restore of "+first.ID)
+	}
 	return only, err
 }
 
-func (rec *BackupRecord) onlyCopies(stateDir string) (only losses) {
-	switch {
-	case rec.RestoredAt != "" && rec.Finished() && !rec.Ahead:
-	case rec.Kind == "lost":
-		for _, item := range rec.Items {
-			missing, err := item.stillMissing()
-			if err != nil && len(missing) > 0 {
+// onlyCopies checks the saved entries themselves. A receipt can omit what was removed, a restore can skip
+// a file, and a later edit can take away an entry that the change left alone.
+func (rec *BackupRecord) onlyCopies(stateDir string) (only []loss) {
+	r := restoration{rec: rec, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), state: stateDir}
+	for i := range rec.Items {
+		item := &rec.Items[i]
+		if item.target().EntryType == "absent" {
+			continue
+		}
+		if item.target().EntryType != "file" {
+			took, others, err := r.lost(item)
+			if err != nil {
 				only = append(only, unchecked(item.OriginalPath))
 				continue
 			}
-			for _, e := range missing {
-				only = append(only, serverLoss(item.OriginalPath, e))
+			if !rec.Finished() {
+				took = append(took, others...)
 			}
-		}
-	case !rec.Finished() && rec.canTell():
-		s, err := lookAt(stateDir, rec, nil)
-		only = slices.Concat(s.gone, s.away)
-		if err != nil {
-			only = append(only, loss{name: "something that MCPScope cannot check now"})
-		}
-	default:
-		r, err := newRestoration(stateDir, rec.ID)
-		if err != nil {
-			return nil // a backup of the folders of version 0.2
-		}
-		for i := range r.rec.Items {
-			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
-				took, others, err := r.lost(item)
-				if err != nil {
-					only = append(only, unchecked(item.OriginalPath))
-					continue
-				}
-				only = append(only, took...)
-				// A completed 0.3 import or connect did not record which global entries it took.
-				if !rec.Finished() || item.Kind == "global_config" && item.AfterSHA256 == "" {
-					only = append(only, others...)
-				}
+			for _, name := range took {
+				only = append(only, loss{name: name})
 			}
+			continue
+		}
+		if item.Kind != "repo_stub" && item.Kind != "global_config" && item.Kind != lostServers && item.Kind != "legacy" {
+			continue
+		}
+		if item.Kind == "repo_stub" && !item.isConfig() {
+			continue // the plugin's own description is not a list of servers
+		}
+		missing, err := r.missingEntries(item)
+		if err != nil {
+			only = append(only, unchecked(item.OriginalPath))
+			continue
+		}
+		for _, e := range missing {
+			only = append(only, serverLoss(item.OriginalPath, e))
 		}
 	}
 	return only
+}
+
+// missingEntries proves that the current file still has each original entry. A different entry under
+// the same name cannot replace the saved one. Entries written by MCPScope itself need no protection.
+func (r *restoration) missingEntries(item *BackedUpItem) ([]EntryRef, error) {
+	saved, err := item.content(r.bundle)
+	if err != nil {
+		return nil, err
+	}
+	before, err := parseGlobal(item.OriginalPath, saved)
+	if err != nil {
+		return nil, err
+	}
+	var mine []EntryRef
+	for _, e := range before.entries() {
+		if e.server().AlreadyBrokered {
+			continue
+		}
+		ours, err := r.own(item.OriginalPath, e.folder())
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ours, e.Name) {
+			mine = append(mine, e.EntryRef)
+		}
+	}
+	if len(mine) == 0 {
+		return nil, nil
+	}
+	text, err := readFile(item.OriginalPath)
+	if err != nil {
+		return nil, err
+	}
+	g, err := parseGlobal(item.OriginalPath, text)
+	if err != nil {
+		return nil, err
+	}
+	now := g.byKey()
+	return slices.DeleteFunc(mine, func(e EntryRef) bool { return now[e.key()].is(e) }), nil
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that

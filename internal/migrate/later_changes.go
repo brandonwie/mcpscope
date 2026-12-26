@@ -72,7 +72,7 @@ func (r *restoration) nameLater() {
 				continue
 			}
 			took, _, _ := later.lost(item)
-			gone = append(gone, took.names()...)
+			gone = append(gone, took...)
 			r.nameOlder(later, item)
 		}
 		if len(gone) > 0 {

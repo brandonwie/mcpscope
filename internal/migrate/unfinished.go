@@ -46,7 +46,7 @@ func openChanges(stateDir, manifestPath string) (list []Unfinished) {
 			u.Note, u.Repair = "so a part of it can be missing.", "Finish it with: mcpscope restore "+s.redo
 			named = append(named, s.redo)
 		case len(s.gone)+len(s.maybe) > 0:
-			u.Note = "and since then this is gone: " + inWords(slices.Concat(s.gone, s.maybe).names()) + "."
+			u.Note = "and since then this is gone: " + inWords(slices.Concat(s.gone, s.maybe)) + "."
 		case s.half && s.did:
 			u.Note = "so only a part of it is done."
 		default:
