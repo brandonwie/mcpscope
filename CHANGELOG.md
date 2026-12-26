@@ -68,5 +68,8 @@
 [Rebuild and restart the service](README.md#update). Your settings, sign-ins, keys, switches and pauses stay.
 Run `mcpscope status` to check for an older service and `mcpscope doctor` to find files that need attention.
 
-To go back to 0.3, first take out each local server that gets a key as `Bearer ${NAME}` or `${NAME:-default}`, with
+Before going back to 0.3, rename or remove servers and repositories whose names contain words such as
+`api-key` or `secret`, or 0.3 may refuse to save changes.
+
+Also take out each local server that gets a key as `Bearer ${NAME}` or `${NAME:-default}`, with
 `mcpscope remove <server>`. 0.3 takes that for a key in plain text, and then its service does not start.

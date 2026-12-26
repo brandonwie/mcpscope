@@ -782,7 +782,10 @@ func TestMoveNamesTheFilesInTheWay(t *testing.T) {
 	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {"notion": {"command": "my-notion"}}}`)
 	before := s.tree(s.home)
 	_, err := MigrateHome(s.path, false)
-	s.mentions(err, "nothing was moved", "~/web-app/.mcp.json", "the entry notion", "mcpscope adopt ~/web-app --takeover-foreign")
+	s.mentions(err, "nothing was moved", "~/web-app/.mcp.json", "the entry notion", "mcpscope migrate-home")
+	if strings.Contains(err.Error(), "mcpscope adopt") {
+		t.Error("adopt cannot run until the move has finished")
+	}
 	s.same("after the refusal", s.tree(web), treeBelow(before, web))
 	if s.read(s.path) != "" {
 		t.Error("the new settings exist already")
@@ -858,5 +861,60 @@ func TestConnectSaysWhichAgentsItLeavesOut(t *testing.T) {
 	}
 	if got := s.read(filepath.Join(web, ".codex", "config.toml")); got != "model = \"o3\"\n" {
 		t.Errorf("a shared file changed: %s", got)
+	}
+}
+
+func TestConnectRefusesTwoServersWithTheSameName(t *testing.T) {
+	for _, entry := range []string{`{"command":"postgres-local"}`, `{"url":"https://linear.example.org/mcp"}`} {
+		s := newSandbox(t)
+		s.save(catalog())
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers":{"notion":`+entry+`}}`)
+		s.write(filepath.Join(web, ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"https://notion.example.org/mcp\"\n")
+		before := s.tree(web)
+		for _, preview := range []bool{true, false} {
+			rep, err := Adopt(s.options(web, takeover, func(o *AdoptOptions) { o.DryRun = preview }))
+			s.mentions(err, "notion", ".mcp.json", "config.toml", "different names")
+			if !errors.Is(err, renderer.ErrRefused) || rep == nil || len(rep.BlockedFiles) == 0 {
+				t.Fatalf("missing refusal: %v", err)
+			}
+			if !strings.Contains(rep.Audit.InTheWay, "different names") {
+				t.Errorf("the review and connect should both refuse: %v, %v", rep.Audit.InTheWay, err)
+			}
+			s.same("after the refusal", s.tree(web), before)
+		}
+		s.connect(web, takeover, func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+		if got := s.settings().Servers["notion"].URL; got != "https://notion.example.org/mcp" {
+			t.Errorf("picked the other agent's server: %s", got)
+		}
+	}
+}
+
+func TestPruneKeepsADifferentAddressWithTheSameName(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	file := filepath.Join(s.home, ".claude.json")
+	const other = `{"mcpServers":{"notion":{"type":"http","url":"https://linear.example.org/mcp"}}}`
+	s.write(file, other)
+	for _, preview := range []bool{true, false} {
+		rep := s.connect(web, func(o *AdoptOptions) { o.PruneGlobal, o.DryRun, o.Confirm = true, preview, []string{"prune"} })
+		if len(rep.PrunedGlobal) != 0 || len(rep.Risks) != 0 || s.read(file) != other {
+			t.Errorf("treated a different address as a duplicate: %v, %v", rep.PrunedGlobal, rep.Risks)
+		}
+	}
+}
+
+func TestMoveRefusesLinkedBackupInThePreviewToo(t *testing.T) {
+	s := newSandbox(t)
+	s.must(manifest.Save(manifest.LegacyManifestPath(), catalog()))
+	old := filepath.Join(manifest.LegacyStateDir(), "backups")
+	s.must(os.MkdirAll(old, 0o700))
+	s.write(s.at("original"), "keep")
+	s.must(os.Symlink(s.at("original"), filepath.Join(old, "saved")))
+	for _, dry := range []bool{true, false} {
+		_, err := MigrateHome(s.path, dry)
+		s.mentions(err, "saved", "link", "migrate-home")
 	}
 }

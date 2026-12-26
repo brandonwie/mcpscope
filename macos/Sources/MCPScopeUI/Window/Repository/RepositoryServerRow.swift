@@ -134,8 +134,8 @@ private struct RepositoryServerMenu: View {
             if let source = store.testResult(of: server.name, in: repo.slug)?.source, !source.isEmpty {
                 Button("Copy Test Result") { Clipboard.copy(source) }
             }
-            if store.canPause(server.name) {
-                Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
+            if !server.runsDirectly, store.canPause(server.name), let catalog = store.server(server.name) {
+                Button(catalog.pauseButton) { store.setPaused(!server.isPaused, server: server.name) }
                     .disabled(store.serviceObstacle != nil).help(store.serviceObstacle ?? "")
             }
             CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))

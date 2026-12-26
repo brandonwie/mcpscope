@@ -104,6 +104,7 @@ type Server struct {
 	// The call of an agent that the server refused in the last hour, although it needs no sign-in.
 	RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
 
+	direct []string // repositories where agents run a command without the service
 	toSave []string // the headers whose values a person has to save
 	log    string   // the file with the messages of a local command, if there are any
 }
@@ -253,11 +254,12 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 		}
 	}
 	slugs := slices.Sorted(maps.Keys(m.Repos))
-	refused := refusedSignIns()
+	refused := RefusedSignIns()
 	s.Catalog = make([]Server, 0, len(m.Servers))
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
 		row := describe(name, srv)
+		row.direct = DirectRepos(m, name)
 		for _, slug := range slugs {
 			// In a read-only repo agents keep their own configs.
 			if r := m.Repos[slug]; r.Servers[name].Enabled && len(r.Vendors) > 0 {
@@ -312,9 +314,9 @@ func accountState(st broker.ServerStatus, tier string, refused bool) string {
 	return state
 }
 
-// refusedSignIns tells which sign-ins in the vault their server does not accept any more. The
+// RefusedSignIns tells which sign-ins in the vault their server does not accept any more. The
 // daemon keeps them in a file, each with the time at which that sign-in got into the vault.
-func refusedSignIns() func(id, url string) bool {
+func RefusedSignIns() func(id, url string) bool {
 	var times map[string]int64
 	if raw, err := os.ReadFile(filepath.Join(manifest.DefaultStateDir(), "state", "refused.json")); err == nil {
 		_ = json.Unmarshal(raw, &times)
@@ -330,6 +332,28 @@ func refusedSignIns() func(id, url string) bool {
 		saved, ok := vault.Get(id, url)
 		return ok && saved.UpdatedAt.UnixNano() == times[id]
 	}
+}
+
+// DirectRepos lists the repositories where a service pause cannot stop this command.
+func DirectRepos(m *manifest.Manifest, name string) (repos []string) {
+	srv := m.Servers[name]
+	if srv.Transport == "stdio" && srv.EffectiveStdioMode() == "direct" {
+		for slug, repo := range m.Repos {
+			if t := repo.Servers[name]; t.Enabled && t.EffectiveExposure() != "gateway" && slices.ContainsFunc(repo.Vendors, srv.AllowsVendor) {
+				repos = append(repos, slug)
+			}
+		}
+		slices.Sort(repos)
+	}
+	return repos
+}
+
+// DirectNotice explains how to stop the uses outside the service.
+func DirectNotice(repos []string) string {
+	if len(repos) == 0 {
+		return ""
+	}
+	return "It still works in " + list(repos) + ", where agents run it directly. Turn it off there and end running chats."
 }
 
 // describe returns what the manifest says about a server.
@@ -428,8 +452,12 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 			row.oldKey, row.repair = true, repairOfOldKeys(m, slug)
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
+			info := servers[name]
+			if info.StdioMode == "direct" && r.Servers[name].EffectiveExposure() != "gateway" {
+				info.Killed = false // the agent starts it without the service
+			}
 			row.Servers = append(row.Servers, RepoServer{
-				ServerInfo: servers[name],
+				ServerInfo: info,
 				Exposure:   r.Servers[name].EffectiveExposure(),
 				Enabled:    r.Servers[name].Enabled,
 				agents:     agentsWith(r, m.Servers[name]),

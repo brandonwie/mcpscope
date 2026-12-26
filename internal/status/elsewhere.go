@@ -12,6 +12,7 @@ import (
 
 // t3Server is a server that agents in T3 Code do not get as MCPScope gives it to them.
 type t3Server struct {
+	repos []string
 	name  string
 	off   bool   // T3 Code leaves it out. Otherwise it has one of its own with this name
 	alias string // says what T3 Code calls it, when that is not its name
@@ -19,50 +20,84 @@ type t3Server struct {
 	where string // says that this is so only in some projects
 }
 
-// inT3Code finds these servers. Only Claude Code and Codex are asked to leave a server out. When T3 Code
-// has one of its own, Claude Code always uses that, and Codex only when both are an address or both a command.
+// inT3Code checks the two names independently. A server can be native in one repo and Live in another.
 func (s *Snapshot) inT3Code() (found []subject) {
+	type entry struct {
+		name          string
+		address       bool
+		claude, codex []string
+	}
 	for _, row := range s.Catalog {
-		var claude, codex, gateway bool
+		native := entry{name: row.Name, address: row.byAddress()}
+		live := entry{name: manifest.GatewayServerName, address: true}
 		for _, r := range s.Repos {
 			for _, sv := range r.Servers {
-				byClaude, byCodex := slices.Contains(sv.agents, "claude"), slices.Contains(sv.agents, "codex")
-				switch {
-				case sv.Name != row.Name || !sv.Enabled || !r.PathExists:
-				case sv.Exposure == "gateway":
-					gateway = gateway || byClaude || byCodex
-				default:
-					claude, codex = claude || byClaude, codex || byCodex
+				if sv.Name != row.Name || !sv.Enabled || !r.PathExists {
+					continue
+				}
+				e := &native
+				if sv.Exposure == "gateway" {
+					if !r.GatewayEnabled {
+						continue
+					}
+					e = &live
+				}
+				if slices.Contains(sv.agents, "claude") {
+					e.claude = append(e.claude, r.Slug)
+				}
+				if slices.Contains(sv.agents, "codex") {
+					e.codex = append(e.codex, r.Slug)
 				}
 			}
 		}
-		t := t3Server{name: row.Name, users: "Agents in T3 Code use"}
-		own, has := s.t3.Own(row.Name)
-		sameKind := row.byAddress() && own.Address || !row.byAddress() && own.Command
-		switch {
-		case has && (claude || codex && sameKind):
-			if codex && !sameKind {
-				t.users = "Claude Code in T3 Code uses"
+		var off *t3Server
+		for _, e := range []entry{native, live} {
+			if len(e.claude)+len(e.codex) == 0 {
+				continue
 			}
-			if own.InProject {
-				t.where = " in at least one project"
+			t := &t3Server{name: row.Name, repos: slices.Concat(e.claude, e.codex), users: "Agents in T3 Code use"}
+			own, has := s.t3.Own(e.name)
+			// Claude Code always uses T3 Code's entry. Codex does so only for the same transport.
+			sameKind := e.address && own.Address || !e.address && own.Command
+			switch {
+			case has && (len(e.claude) > 0 || sameKind):
+				if len(e.codex) > 0 && !sameKind {
+					t.repos = e.claude
+					t.users = "Claude Code in T3 Code uses"
+				}
+				if own.InProject {
+					t.where = " in at least one project"
+				}
+				if e.name == manifest.GatewayServerName {
+					t.alias = e.name
+				}
+			case !row.Killed && s.t3.Off(e.name):
+				if off != nil {
+					off.repos = append(off.repos, t.repos...)
+					off.alias = " Turn on both " + row.Name + " and " + e.name + " there."
+					continue
+				}
+				off, t.off = t, true
+				if e.name == manifest.GatewayServerName {
+					t.alias = " It is called " + e.name + " there."
+				}
+			default:
+				continue
 			}
-		case row.Killed:
-			continue
-		case (claude || codex) && s.t3.Off(row.Name):
-			t.off = true
-		case gateway && s.t3.Off(manifest.GatewayServerName):
-			t.off, t.alias = true, " It is called "+manifest.GatewayServerName+" there."
-		default:
-			continue
+			found = append(found, subject{t3: t})
 		}
-		found = append(found, subject{t3: &t})
+	}
+	for _, sub := range found {
+		slices.Sort(sub.t3.repos)
+		sub.t3.repos = slices.Compact(sub.t3.repos)
 	}
 	return found
 }
 
 // aboutT3Code reports whether a row is about the settings of T3 Code. The server itself works.
-func (a Attention) aboutT3Code() bool { return a.Code == "off_in_t3code" || a.Code == "also_in_t3code" }
+func (a Attention) aboutT3Code() bool {
+	return a.Code == "off_in_t3code" || a.Code == "also_in_t3code" || a.Code == "gateway_in_t3code"
+}
 
 // InT3Code returns only the rows about T3 Code, for the health check.
 func InT3Code(m *manifest.Manifest) []Attention {
@@ -87,7 +122,7 @@ func agentsWith(r manifest.RepoConfig, srv manifest.ServerConfig) []string {
 
 // ignoredByCodex reports whether Codex misses servers that are on, because it does not trust the folder.
 func (r *Repo) ignoredByCodex() bool {
-	return (r.trust == audit.NotTrusted || r.trust == audit.Refused) && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
+	return (r.trust == audit.NotTrusted || r.trust == audit.Refused || len(r.refusedTrees) > 0) && slices.ContainsFunc(r.Servers, func(sv RepoServer) bool {
 		return sv.Enabled && slices.Contains(sv.agents, "codex")
 	})
 }

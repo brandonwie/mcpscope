@@ -61,10 +61,10 @@ private struct ServerActions: View {
             Divider()
             HStack {
                 if can.canPause {
-                    Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
+                    Button(server.pauseButton) { store.setPaused(!server.isPaused, server: server.name) }
                         .disabled(can.serviceObstacle != nil)
                         .help(can.serviceObstacle ?? (server.isPaused
-                            ? "Agents can use \(server.name) again" : "Stops \(server.name) in every repository at once"))
+                            ? "Agents can use \(server.name) again" : "Stops \(server.name) \(server.pauseScope)"))
                     LateProgress(isActive: store.isPending(.server(server.name)))
                 }
                 Spacer()

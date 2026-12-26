@@ -24,7 +24,7 @@ func CheckSocketPath(path string) error {
 		fix = "Choose a folder with a shorter path in MCPSCOPE_STATE_DIR: "
 	}
 	return &LongSocketError{
-		Reason: fmt.Sprintf("the path of the control socket is too long (%d characters, and the system allows %d)", len(path), longest),
+		Reason: fmt.Sprintf("the path of the control socket is too long (%d bytes, and the system allows %d)", len(path), longest),
 		Fix:    fix + strings.Replace(ContractHome(path), "$HOME", "~", 1),
 	}
 }

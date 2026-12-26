@@ -176,7 +176,7 @@ func TestAddRepoSaysWhatIsLeftToDo(t *testing.T) {
 	saveFixture(t, home)
 	t.Chdir(home)
 	succeeds(t, "add-repo api-server", "No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo api-server\n", "Undo with: mcpscope restore ")
-	succeeds(t, "add-repo mobile-app --servers notion --no-render", "No config file was written. Do that with: mcpscope render --repo mobile-app\n")
+	succeeds(t, "add-repo mobile-app --servers notion --no-render", "This command wrote no config files. A running service may write them shortly. To write them now: mcpscope render --repo mobile-app\n")
 	succeeds(t, "add-repo api-server --servers notion", "through MCPScope: notion\nNew agent sessions use it.\n")
 	succeeds(t, "add-repo docs-site --servers github", "through MCPScope: linear\n", "  each agent connects to github by itself, so MCPScope has no part in it. Turn it on or off in the settings of the agents.\nNew agent sessions")
 }

@@ -75,6 +75,20 @@ func TestVersionComparesTheParts(t *testing.T) {
 	}
 }
 
+func TestAppCommitDistinguishesBuildsOfTheSameVersion(t *testing.T) {
+	home := testHome(t)
+	plist := filepath.Join(home, "Applications", "MCPScope.app", "Contents", "Info.plist")
+	for _, commit := range []string{"", "first", "second"} {
+		writeFile(t, plist, `<plist><dict><key>CFBundleShortVersionString</key><string>`+version.Version+
+			`</string><key>MCPScopeCommit</key><string>`+commit+`</string></dict></plist>`)
+		v := versions{CLICommit: "first"}
+		v.findApp()
+		if v.AppOutdated != (commit == "second") {
+			t.Errorf("commit %q: %+v", commit, v)
+		}
+	}
+}
+
 func TestVersionWithoutAService(t *testing.T) {
 	testHome(t)
 	out, err := captureRun(t, "version", "--json")

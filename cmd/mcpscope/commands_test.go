@@ -130,6 +130,7 @@ func TestWrongCommandLines(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
 		{"statsu", `Did you mean "status"?`},
 		{"connect", `Did you mean "adopt"?`},
+		{"undo", `Did you mean "restore"?`},
 		{"health --json", `Did you mean "doctor"?`},
 		{"qwertyuiop", "mcpscope help"},
 		{"help statsu", `Did you mean "status"?`},

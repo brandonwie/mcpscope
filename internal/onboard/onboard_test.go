@@ -389,3 +389,68 @@ func TestPlanHashTracksOnlyMCPEntries(t *testing.T) {
 		t.Error("a Codex server change did not change the plan")
 	}
 }
+
+func TestImportLeavesAnIncompleteKeyInPlace(t *testing.T) {
+	for _, value := range []string{"", "   ", "Bearer ", "basic", "TOKEN"} {
+		t.Run(value, func(t *testing.T) {
+			entry := `"notion":{"url":"https://notion.example.com/mcp","headers":{"Authorization":"` + value + `"}}`
+			o := newOptions(t, map[string]string{".claude.json": `{"mcpServers":{` + entry +
+				`,"linear":{"url":"https://linear.example.com/mcp","headers":{"Authorization":"Bearer made-up"}}}}`}, nil)
+			plan, err := Scan(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(plan.Candidates, func(c Candidate) bool {
+				return c.Name == "notion" && !c.Importable && !c.VaultImportable && strings.Contains(c.Reason, "key")
+			}) {
+				t.Error("the preview did not explain the missing key")
+			}
+			r, err := Apply(ApplyOptions{Options: o, VaultHeaders: true, PruneGlobal: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(r.ImportedServers, []string{"linear"}) || !slices.Equal(r.VaultedServers, []string{"linear"}) {
+				t.Errorf("imported %v, stored keys for %v", r.ImportedServers, r.VaultedServers)
+			}
+			if raw, err := os.ReadFile(filepath.Join(o.HomeDir, ".claude.json")); err != nil || string(raw) != `{"mcpServers":{`+entry+`}}` {
+				t.Errorf("did not keep just the incomplete entry: %v", err)
+			}
+		})
+	}
+}
+
+func TestPruneRetriesOnlyAnUnrelatedAgentSave(t *testing.T) {
+	const before = `{"uses":1,"mcpServers":{"notion":{"url":"https://notion.example.org/mcp"}}}`
+	for _, changed := range []bool{false, true} {
+		o := newOptions(t, map[string]string{".claude.json": before}, nil)
+		i, err := inspect(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, err := i.prepare(ApplyOptions{Options: o, PruneGlobal: true}, &ApplyResult{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(o.HomeDir, ".claude.json")
+		saved := strings.Replace(before, "uses\":1", "uses\":2", 1)
+		if changed {
+			saved = strings.Replace(saved, "notion.example", "linear.example", 1)
+		}
+		calls := 0
+		opts := renderer.Options{Writing: func(_ renderer.Write, publish func() error) error {
+			calls++
+			if calls == 1 {
+				if err := os.WriteFile(file, []byte(saved), 0o600); err != nil {
+					return err
+				}
+			}
+			return publish()
+		}}
+		err = i.writePruned(opts, file, changes)
+		raw, readErr := os.ReadFile(file)
+		if readErr != nil || (err != nil) != changed || changed && string(raw) != saved ||
+			!changed && (calls != 2 || string(raw) != `{"uses":2,"mcpServers":{}}`) {
+			t.Errorf("server changed %v: %v, %v, %d writes, got %s", changed, err, readErr, calls, raw)
+		}
+	}
+}

@@ -129,9 +129,11 @@ extension AppStore {
     public func takeOff(_ server: String, from slug: String, since seen: Seen? = nil) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: slug)
         let row = repo(slug)?.servers.first { $0.name == server }
+        var after = self.seen(item)
+        after.expected = .init(enabled: nil, mode: nil)
         let undo = SwitchUndo(text: "\(server) is no longer in \(slug)", item: item,
                               before: .server(server, repo: slug, wasOn: row?.enabled, exposure: row?.exposure.flatMap(Exposure.init)),
-                              seen: self.seen(item))
+                              seen: after)
         remember(undo)
         return change(item, failure: "Could not take \(server) off \(slug)", edit: {
             $0.snapshot?.takeOff(server, from: slug)

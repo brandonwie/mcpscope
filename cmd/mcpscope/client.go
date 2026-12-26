@@ -92,33 +92,17 @@ func catalogName(m *manifest.Manifest, id string) string {
 	return id
 }
 
-// updateManifest runs one read-modify-write under the manifest lock, so that two writers
-// never lose each other's change, and then lets a running service know.
-func updateManifest(path string, update func(m *manifest.Manifest) error) error {
-	err := manifest.WithLock(path, func() error {
-		m, err := loadManifest(path)
-		if err != nil {
-			return err
-		}
-		return update(m)
-	})
-	if err == nil {
-		tellService(path, manifest.DefaultStateDir())
-	}
-	return err
-}
-
 // tellService asks a running service to read the manifest again now. It is best effort: without a service there is
 // nobody to tell, and a slow one notices the change by itself. Only one that refuses the settings never does.
-func tellService(path, stateDir string) {
-	tellServiceAfter(path, stateDir, "")
+func tellService(path, stateDir string) (timedOut bool) {
+	return tellServiceAfter(path, stateDir, "")
 }
 
 // A connection can make a backup without changing any settings. Tell the service once in either case.
-func tellServiceAfter(path, stateDir, backupID string) {
+func tellServiceAfter(path, stateDir, backupID string) (timedOut bool) {
 	client, err := serviceOf(path, stateDir)
 	if err != nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -127,9 +111,13 @@ func tellServiceAfter(path, stateDir, backupID string) {
 	} else {
 		err = client.ReloadAfterBackup(ctx)
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
 	if err := refusal(err); err != nil {
 		warn("For now, agents get the same as before, because %s\n", err)
 	}
+	return false
 }
 
 // refusal says why a running service does not take the settings over, or nothing. An older version can know less than

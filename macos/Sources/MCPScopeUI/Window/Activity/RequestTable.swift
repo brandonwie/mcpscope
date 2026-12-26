@@ -40,6 +40,9 @@ struct RequestTable: View {
                     if let glyph = row.glyph { GlyphView(glyph: glyph, size: 12).frame(width: 14).accessibilityHidden(true) }
                     Text(row.result ?? "").lineLimit(1)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.result ?? "Answered")
+                .accessibilityAddTraits(.isStaticText)
                 .help([row.result, row.error].compactMap { $0 }.joined(separator: "\n"))
             }
             .width(min: 90, ideal: 204)

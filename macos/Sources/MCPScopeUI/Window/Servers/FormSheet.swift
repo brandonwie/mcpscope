@@ -21,6 +21,7 @@ struct FormSheet<Fields: View>: View {
     let missing: String?
     /// The change uses all fields as they are at the click, and then the form closes. So nobody can edit them while it runs.
     var holdsFields = false
+    var fieldLimit: CGFloat?
     let submit: @MainActor () async -> Bool
     @ViewBuilder let fields: Fields
 
@@ -57,7 +58,8 @@ struct FormSheet<Fields: View>: View {
             Form { fields }
                 .disabled(holdsFields && isRunning)
                 .formStyle(.grouped)
-                .scrollDisabled(true)
+                .scrollDisabled(fieldLimit == nil)
+                .frame(maxHeight: fieldLimit)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 // The form can empty its fields while it works, and then nothing is missing.

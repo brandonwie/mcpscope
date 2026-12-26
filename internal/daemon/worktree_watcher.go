@@ -431,7 +431,7 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 				return nil
 			}
 			asked = true
-			if fi, err := os.Stat(here); err != nil || time.Since(fi.ModTime()) < d.quiet {
+			if fi, err := os.Stat(here); err != nil || gitrepo.Recent(here, fi.ModTime(), d.quiet) {
 				return errEmptied
 			}
 			return nil
@@ -609,6 +609,8 @@ func (d *Daemon) endWriting(path string) {
 
 // folderView is what a look at the folder of a repository finds.
 type folderView struct {
+	trustFile os.FileInfo
+	trust     map[string]string  // effective Codex trust in each folder, shared read-only between looks
 	shown     string             // what status shows, empty before the first look
 	worktrees map[string]int64   // the complete ones and when Git made them, nil when the repository is gone
 	making    []gitrepo.Worktree // those that somebody still makes

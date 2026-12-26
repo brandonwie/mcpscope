@@ -57,6 +57,7 @@ extension MCPScopeSmoke {
     }
 
     private static func checkNamesAndAddresses() throws {
+        try expect(CLIRunnerError.binaryNotFound.localizedDescription.contains("quit and reopen"), "a repaired installation needs a new lookup")
         var draft = ServerDraft()
         draft.address = "https://mcp.example.com/mcp"
         let names: [(String, String?)] = [
@@ -73,6 +74,7 @@ extension MCPScopeSmoke {
         draft.name = "wiki"
         let addresses: [(String, String?)] = [
             ("https://mcp.example.com", nil), ("http://localhost:3000/mcp", nil),
+            ("HTTPS://notion.example.org/Mcp?Page=One", nil), ("http://LOCALHOST:40001/mcp", nil),
             ("http://mcp.example.com/mcp", "The address must start with https://."),
             ("mcp.example.com/mcp", "The address must start with https://."),
             ("https://", "This is not a web address."),

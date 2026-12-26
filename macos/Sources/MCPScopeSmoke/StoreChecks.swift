@@ -9,7 +9,7 @@ extension MCPScopeSmoke {
     static func checkStore() async throws {
         let checks: [@MainActor () async throws -> Void] = [
             checkRefresh, checkOldAnswers, checkLaunch, checkServiceThatEnds, checkFirstRun, checkSwitch, checkQuickSwitches,
-            checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
+            checkMixedPause, checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
             checkResults, checkNotices, checkPlaces,
         ]
         for check in checks { try await check() }
@@ -264,8 +264,31 @@ extension MCPScopeSmoke {
                    "a pause that the user chose is no alarm")
     }
 
+    static func checkMixedPause() async throws {
+        let cli = FakeBackend()
+        cli.serverFacts["playwright"] = ["stdio_mode": "direct", "allow_daemon_stdio": true]
+        cli.on = ["web-app": ["playwright": true], "api-server": ["playwright": true]]
+        cli.gateway = ["api-server/playwright"]
+        let store = makeStore(cli)
+        await store.refresh().value
+        try expect(store.canPause("playwright"), "the service handles Live calls")
+        cli.held = ["kill"]
+        let pause = store.setPaused(true, server: "playwright")
+        guard let web = store.repo("web-app"), let direct = web.servers.first, let live = store.repo("api-server")?.servers.first else {
+            throw Failure(description: "expected both repositories")
+        }
+        try expect(!direct.isPaused && live.isPaused && store.state(of: direct, in: web) == nil, "only Live calls pause")
+        try expect(web.whenAgentsNotice.contains("End running chats") && !web.whenAgentsNotice.contains("at once"), "direct commands stay in running chats")
+        let notice = store.attention.first { $0.isPause }
+        try expect(notice?.repos == ["api-server"] && notice?.detail.contains("web-app") == true
+            && notice?.detail.contains("Turn it off") == true, "the pause tells how to stop direct commands")
+        cli.release()
+        await pause.value
+    }
+
     static func checkCommandApproval() async throws {
         let cli = FakeBackend(), host = FakeHost()
+        cli.serverFacts["playwright"] = ["env_names": ["COLOR", "REGION"]]
         let store = makeStore(cli, host: host)
         await store.refresh().value
         store.surfaceAppeared(.panel)
@@ -279,6 +302,8 @@ extension MCPScopeSmoke {
 
         store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(["web-app", "every repository", "worktree", "Servers", "COLOR", "REGION"].allSatisfy { question.message.contains($0) },
+                   "the permission covers all folders and names the environment variables")
         // SwiftUI can clear the binding first, and a fast double click can accept twice.
         store.cancelConfirmation()
         store.accept(question)
@@ -645,6 +670,19 @@ extension MCPScopeSmoke {
         let test = store.connectionTest(of: "notion", in: "docs-site")
         try expect(test.value?.failures == ["no answer"] && !test.isLoading && store.connectionTest(of: "notion", in: "web-app").value == nil,
                    "the test of one server in one repo")
+        for code in ["files_old", "file_changed", "files_not_written"] {
+            await store.testConnection(of: "linear", in: "web-app").value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value != nil, "a result before a file problem")
+            cli.attention = [["code": code, "severity": "warning", "title": "Check the files", "repo": "web-app", "command": ""]]
+            await store.refresh().value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value == nil, "a file problem invalidates a test")
+            await store.testConnection(of: "linear", in: "web-app").value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value != nil, "a result during a file problem")
+            cli.attention = []
+            await store.refresh().value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value == nil
+                && store.connectionTest(of: "notion", in: "docs-site").value != nil, "a repair invalidates only this repository's tests")
+        }
         await store.loadVersions().value
         try expect(store.versions.error != nil && store.versions.value == nil, "an error without a result")
     }

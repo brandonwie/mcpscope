@@ -44,7 +44,9 @@ struct FindingRow: View {
     }
 
     private func button(_ title: String) -> some View {
-        Button(title) { store.repair(finding) }.disabled(store.isRepairing(finding))
+        Button(title) { store.repair(finding) }
+            .accessibilityLabel("\(title), \(finding.title)")
+            .disabled(store.isRepairing(finding))
     }
 }
 

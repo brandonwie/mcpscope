@@ -119,6 +119,12 @@ extension MCPScopeSmoke {
         await store.loadAudit().value
         try expect(store.healthSummary.findings.map(\.title) == store.attention.map(\.title), "Health says it once: \(store.healthSummary.findings)")
 
+        let warnings = cli.checks
+        cli.checks = [("codex.trust", "ok", "", "All trusted.", ""), ("t3code.servers", "ok", "", "None disabled.", "")]
+        await store.loadHealth().value
+        try expect(!store.healthSummary.fine.contains("All trusted.") && !store.healthSummary.fine.contains("None disabled."),
+                   "old checks do not contradict live warnings")
+        cli.checks = warnings
         cli.state.attention = [["code": "server_paused", "severity": "info", "title": "linear is paused", "server": "linear", "action": "resume"]]
         cli.checks[1] = ("t3code.servers", "ok", "", "T3 Code leaves your servers as they are.", "")
         await store.refresh().value

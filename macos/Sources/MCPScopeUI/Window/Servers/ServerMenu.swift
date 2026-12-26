@@ -31,7 +31,7 @@ struct ServerMenuItems: View {
         }
         if can.key == .enter { Button("Enter Key…") { store.keyRequest = server.name }.disabled(can.keyObstacle != nil) }
         if can.canPause {
-            Button(server.isPaused ? "Resume" : "Pause Everywhere") { store.setPaused(!server.isPaused, server: server.name) }
+            Button(server.pauseButton) { store.setPaused(!server.isPaused, server: server.name) }
                 .disabled(can.serviceObstacle != nil)
         }
     }

@@ -45,6 +45,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public let planSHA256: String?
     public let items: [BackupItem]
     public let createdPaths: [String]
+    /// A removed server's saved key is separate from the file list.
+    public let keysRel: String?
     public let completedAt: String?
     public let restoredAt: String?
     /// The space on the disk. Nil from a CLI that does not say.
@@ -103,6 +105,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case repoSlug = "repo_slug"
         case repoPath = "repo_path"
         case signedOut = "signed_out"
+        case keysRel = "keys_rel"
         case planSHA256 = "plan_sha256"
         case createdPaths = "created_paths"
         case completedAt = "completed_at"

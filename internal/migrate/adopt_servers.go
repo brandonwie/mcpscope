@@ -118,13 +118,25 @@ func (c *connection) pickServers() error {
 	if err != nil {
 		return err
 	}
+	// An agent left out of the connect must not choose the server for an agent
+	// that has its own entry with the same name.
+	chosen := map[string]bool{}
+	for _, src := range sources {
+		if slices.Contains(c.repo.Vendors, src.Vendor) {
+			for _, s := range src.Servers {
+				if !s.Disabled && !s.Overridden {
+					chosen[s.Name] = true
+				}
+			}
+		}
+	}
 	var kept []keptServer
 	for _, src := range sources {
 		if src.ParseError != "" && !c.writes(src) { // checkFiles refuses the others
 			c.rep.Notes = append(c.rep.Notes, fmt.Sprintf("%s: MCPScope cannot read this file (%s), so the servers in it stay as they are.", renderer.Tilde(src.ConfigPath), src.ParseError))
 		}
 		for _, s := range src.Servers {
-			if s.Disabled || s.Overridden || s.RoutesThroughSelf {
+			if s.Disabled || s.Overridden || s.RoutesThroughSelf || chosen[s.Name] && !slices.Contains(c.repo.Vendors, src.Vendor) {
 				continue
 			}
 			if s.Name == manifest.GatewayServerName && !c.ShadowOnly {
@@ -156,6 +168,10 @@ func (c *connection) pickServers() error {
 			had = c.was.Vendors
 		}
 		openServersToVendors(c.m, c.repo, had, foundIn)
+		if src, why := audit.ServerConflict(sources, c.replaces); why != "" {
+			c.rep.BlockedFiles = append(c.rep.BlockedFiles, FileNote{Agent: src.Vendor, Path: src.ConfigPath, Reason: why})
+			return fmt.Errorf("%w these files. %s", renderer.ErrRefused, why)
+		}
 		c.noteOpened()
 	}
 	c.noteTurnedOn(sources)
@@ -222,10 +238,15 @@ func (c *connection) keepServer(s audit.AuditedServer) *keptServer {
 	return nil
 }
 
+// replaces reports whether MCPScope takes the place of an entry in this agent's file.
+func (c *connection) replaces(name, agent string) bool {
+	_, listed := c.repo.Servers[name]
+	return listed && c.serves(name) && c.m.Servers[name].AllowsVendor(agent) && slices.Contains(c.repo.Vendors, agent)
+}
+
 func (c *connection) reportServers(adopted map[string]bool, kept []keptServer) {
 	for _, k := range kept {
-		_, listed := c.repo.Servers[k.name]
-		if listed && c.serves(k.name) && c.m.Servers[k.name].AllowsVendor(k.agent) && slices.Contains(c.repo.Vendors, k.agent) {
+		if c.replaces(k.name, k.agent) {
 			adopted[k.name] = true // MCPScope answers under this name here, so it replaces the entry
 			continue
 		}

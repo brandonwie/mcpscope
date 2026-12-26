@@ -77,7 +77,7 @@ func about(items []Attention, codes ...string) (rows []string) {
 }
 
 const (
-	offInT3 = "off_in_t3code|info|notion||notion is turned off in T3 Code|Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.||"
+	offInT3 = "off_in_t3code|info|notion||notion is turned off in T3 Code|Agents in T3 Code do not load it in web-app. Turn it on there: Settings > Tools > Found in your agents.||"
 	ownInT3 = "also_in_t3code|warning|notion||T3 Code has its own notion|Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.||"
 )
 
@@ -92,6 +92,13 @@ func TestServersInT3Code(t *testing.T) {
 	}
 	gateway := func(_ string, m *manifest.Manifest) {
 		m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	}
+	liveOwn := strings.Replace(ownInT3, "also_in_t3code", "gateway_in_t3code", 1)
+	liveOwn = strings.Replace(liveOwn, "its own notion", "its own mcpscope in place of the Live gateway for notion", 1)
+	both := func(home string, m *manifest.Manifest) {
+		gateway(home, m)
+		vendors("docs-site", "codex")(home, m)
+		m.Repos["docs-site"].Servers["notion"] = manifest.ServerToggle{Enabled: true}
 	}
 	paused := func(home string, _ *manifest.Manifest) {
 		put(t, filepath.Join(home, "state", "kills.json"), `{"notion": true}`)
@@ -129,7 +136,28 @@ func TestServersInT3Code(t *testing.T) {
 		"its own, paused here":         {`{"mcpServers": {"notion": ` + address + `}}`, paused, []string{ownInT3}},
 		"its own, for other agents":    {`{"mcpServers": {"sentry": ` + address + `}}`, nil, nil},
 		"its own, through the gateway": {`{"mcpServers": {"notion": ` + address + `}}`, gateway, nil},
-		"its own in a project":         {`{"projectSettingsOverrides": {"p1": {"mcpServers": {"notion": ` + address + `}}}}`, nil, []string{strings.Replace(ownInT3, "use that one,", "use that one in at least one project,", 1)}},
+		"its own gateway":              {`{"mcpServers":{"mcpscope":` + address + `}}`, gateway, []string{liveOwn}},
+		"gateway only in a project": {`{"projectSettingsOverrides":{"p1":{"mcpServers":{"mcpscope":` + address + `}}}}`, gateway,
+			[]string{strings.Replace(liveOwn, "use that one,", "use that one in at least one project,", 1)}},
+		"a command in place of the gateway": {`{"mcpServers":{"mcpscope":` + command + `}}`, gateway,
+			[]string{strings.Replace(liveOwn, "Agents in T3 Code use", "Claude Code in T3 Code uses", 1)}},
+		"a command and only Codex gets the gateway": {`{"mcpServers":{"mcpscope":` + command + `}}`, func(home string, m *manifest.Manifest) {
+			gateway(home, m)
+			vendors("web-app", "codex")(home, m)
+		}, nil},
+		"both names taken":             {`{"mcpServers":{"notion":` + address + `,"mcpscope":` + address + `}}`, both, []string{ownInT3, liveOwn}},
+		"native off and gateway taken": {`{"disabledAgentMcpServers":["notion"],"mcpServers":{"mcpscope":` + address + `}}`, both, []string{liveOwn, strings.Replace(offInT3, "web-app", "docs-site", 1)}},
+		"both names off": {`{"disabledAgentMcpServers":["notion","mcpscope"]}`, both,
+			[]string{strings.Replace(strings.Replace(offInT3, "web-app", "docs-site and web-app", 1), "agents.||", "agents. Turn on both notion and mcpscope there.||", 1)}},
+		"the repo has no gateway": {`{"mcpServers":{"mcpscope":` + address + `}}`, func(home string, m *manifest.Manifest) {
+			gateway(home, m)
+			repo := m.Repos["web-app"]
+			repo.Gateway = new(bool)
+			m.Repos["web-app"] = repo
+		}, nil},
+		"native taken and gateway off": {`{"disabledAgentMcpServers":["mcpscope"],"mcpServers":{"notion":` + address + `}}`, both,
+			[]string{ownInT3, strings.Replace(offInT3, "agents.||", "agents. It is called mcpscope there.||", 1)}},
+		"its own in a project": {`{"projectSettingsOverrides": {"p1": {"mcpServers": {"notion": ` + address + `}}}}`, nil, []string{strings.Replace(ownInT3, "use that one,", "use that one in at least one project,", 1)}},
 		"a command there, an address here": {`{"mcpServers": {"notion": ` + command + `}}`, nil,
 			[]string{strings.Replace(ownInT3, "Agents in T3 Code use", "Claude Code in T3 Code uses", 1)}},
 		"a command there, an address here, only Codex": {`{"mcpServers": {"notion": ` + command + `}}`, vendors("web-app", "codex"), nil},
@@ -138,7 +166,7 @@ func TestServersInT3Code(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := otherApps(t, tc.t3, "", tc.change)
-			if got := about(s.Attention, "off_in_t3code", "also_in_t3code"); !slices.Equal(got, tc.want) {
+			if got := about(s.Attention, "off_in_t3code", "also_in_t3code", "gateway_in_t3code"); !slices.Equal(got, tc.want) {
 				t.Errorf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "))
 			}
 			raw, err := json.Marshal(s)
@@ -278,5 +306,44 @@ func TestTextWithOtherApps(t *testing.T) {
 	s.Repos = slices.DeleteFunc(s.Repos, func(r Repo) bool { return r.Slug != "docs-site" })
 	if got := text(s, "docs-site", false); !strings.HasPrefix(got, "Everything works in docs-site.\n") {
 		t.Errorf("another repository:\n%s", got)
+	}
+}
+
+func TestPauseOnlyReachesLiveUsesOfADirectCommand(t *testing.T) {
+	s := otherApps(t, "", "", func(home string, m *manifest.Manifest) {
+		srv := m.Servers["playwright"]
+		srv.StdioMode, srv.AllowDaemonStdio = "direct", true
+		m.Servers["playwright"] = srv
+		m.Repos["docs-site"].Servers["playwright"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+		put(t, filepath.Join(home, "state", "kills.json"), `{"playwright": true}`)
+	})
+	for _, r := range s.Repos {
+		for _, sv := range r.Servers {
+			if sv.Name == "playwright" && sv.Killed != (r.Slug == "docs-site") {
+				t.Errorf("paused in %s: %v", r.Slug, sv.Killed)
+			}
+		}
+	}
+	if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
+		return a.Code == "server_paused" && !strings.Contains(a.Title, "everywhere") && strings.Contains(a.Detail, "web-app") &&
+			strings.Contains(a.Detail, "Turn it off") && a.Repos != nil && slices.Equal(*a.Repos, []string{"docs-site"})
+	}) {
+		t.Errorf("missing the exception for web-app: %+v", s.Attention)
+	}
+}
+
+func TestT3CodeNamesOnlyRepositoriesUsingTheAffectedEntry(t *testing.T) {
+	for name, slug := range map[string]string{"notion": "web-app", "mcpscope": "docs-site"} {
+		s := otherApps(t, `{"disabledAgentMcpServers":["`+name+`"]}`, "", func(_ string, m *manifest.Manifest) {
+			repo := m.Repos["docs-site"]
+			repo.Vendors = []string{"codex"}
+			repo.Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+			m.Repos["docs-site"] = repo
+		})
+		if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
+			return a.Code == "off_in_t3code" && a.Repos != nil && slices.Equal(*a.Repos, []string{slug}) && strings.Contains(a.Detail, slug)
+		}) {
+			t.Errorf("%s should name only %s", name, slug)
+		}
 	}
 }

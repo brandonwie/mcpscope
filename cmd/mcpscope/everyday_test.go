@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/failure"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
 func decode[T any](t *testing.T, out string) T {
@@ -334,5 +335,29 @@ func TestRenderNamesAFolderThatIsGone(t *testing.T) {
 	out := succeeds(t, "render --repo docs-site", "folder is missing  docs-site  all agents  ~/docs-site")
 	if strings.Contains(out, "  all  ") {
 		t.Errorf("a word of the report is in the text:\n%s", out)
+	}
+}
+
+func TestPauseNamesTheRepositoriesThatStillRunTheCommand(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m, err := manifest.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "postgres-local"
+	server := m.Servers[name]
+	server.AllowDaemonStdio = true
+	m.Servers[name] = server
+	m.Repos["web-app"].Servers[name] = manifest.ServerToggle{Enabled: true}
+	m.Repos["docs-site"].Servers[name] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	out, err := captureRun(t, "pause", name)
+	if err != nil || strings.Contains(out, "everywhere") || !strings.Contains(out, "web-app") || !strings.Contains(out, "Turn it off") {
+		t.Errorf("mixed pause: %q, %v", out, err)
 	}
 }

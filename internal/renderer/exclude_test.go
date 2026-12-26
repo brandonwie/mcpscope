@@ -180,3 +180,19 @@ func TestLinesOfTheOwnerStay(t *testing.T) {
 		}
 	}
 }
+
+func TestAMarkerDoesNotHideAnOwnersServer(t *testing.T) {
+	root, m := repoWithServer(t)
+	other := filepath.Join(filepath.Dir(root), "docs-site")
+	runGit(t, root, "worktree", "add", "--detach", other)
+	repo := m.Repos["web-app"]
+	repo.Worktrees = "none"
+	m.Repos["web-app"] = repo
+	file := filepath.Join(other, ".mcp.json")
+	if err := os.WriteFile(file, []byte(`{"_comment":"mcpscope-generated: old","mcpServers":{"playwright":{"command":"npx"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if why := HidesOther(m, "web-app")(root, "claude"); !strings.Contains(why, "docs-site") {
+		t.Errorf("the shared ignore rule would hide %s: %s", file, why)
+	}
+}

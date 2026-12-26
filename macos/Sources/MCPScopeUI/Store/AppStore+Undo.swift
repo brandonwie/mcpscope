@@ -64,7 +64,7 @@ extension AppStore {
             let old = seen(item), new = seen(item, in: fresh)
             return old.address != nil && old.address != new.address || old.folder != nil && old.folder != new.folder
         }
-        if switches.contains(where: { isReplaced($0.item) }) { switches.removeAll { isReplaced($0.item) } }
+        switches.removeAll { isReplaced($0.item) || !isPending($0.item) && $0.seen.switchChanged(in: fresh) }
         // The message about the removal itself stays.
         func isOld(_ notice: Notice) -> Bool {
             notice.kind == .error && last.map { notice.date < $0 } == true && notice.item.map(isReplaced) == true

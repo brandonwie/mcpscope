@@ -34,8 +34,11 @@ extension AppStore {
     private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
         guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true, canRunLive(server, in: repo) else { return false }
         let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
+        let names = self.server(server)?.envNames ?? []
+        let environment = names.isEmpty ? "" : " MCPScope also sets \(names.inWords) in its environment."
         ask("Let MCPScope run \(server)?",
-            "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
+            "MCPScope will run this command on your Mac in the folder of \(repo).\(environment) "
+                + "Permission applies to \(server) in every repository and worktree until you withdraw it in Servers. "
                 + "Allow it only when you know this command.",
             after: news, command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
             button: on ? "Allow and Turn On" : "Allow", about: item) { [self] in
@@ -51,13 +54,15 @@ extension AppStore {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
+        var after = self.seen(item)
+        after.expected = .init(enabled: on, mode: exposure ?? (before == nil ? .native : nil))
         let undo = SwitchUndo(
             text: isOnlyMode
                 ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
                 : "\(server) is \(on ? "on" : "off") in \(repo)",
             item: item,
-            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init)),
-            seen: self.seen(item)
+            before: .server(server, repo: repo, wasOn: before?.enabled, exposure: exposure == nil ? nil : before?.exposure.flatMap(Exposure.init)),
+            seen: after
         )
         remember(undo)
         final class Outcome { var isForNewSessions = false }
@@ -175,6 +180,7 @@ extension AppStore {
             agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
             isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
             isUnknown: server.isUnknownToService,
+            fileProblems: attention.filter { $0.repo == key.repo && ($0.isAboutConfigFiles || $0.missesConfigFiles) },
             command: "\(server.effectiveStdioMode) \(server.commandPreview)",
             place: seen(.serverInRepo(server: key.server, repo: key.repo))
         )
@@ -232,6 +238,7 @@ struct TestedState: Equatable {
     let service: String?
     let agents: Set<String>
     let isMissing, isOn, isLive, isPaused, isSignedOut, isUnknown: Bool
+    let fileProblems: [AttentionItem]
     let command: String
     /// The address of the server and the folder of the repo.
     let place: Seen
@@ -254,7 +261,8 @@ extension AppStore {
         var now = self.seen(.server(server))
         // With another account it is still the same server.
         now.account = nil
-        let undo = SwitchUndo(text: paused ? "\(server) is paused everywhere" : "\(server) is no longer paused",
+        let scope = self.server(server)?.pauseScope ?? "everywhere"
+        let undo = SwitchUndo(text: paused ? "\(server) is paused \(scope)" : "\(server) is no longer paused",
                               item: .server(server), before: .pause(server, wasPaused: !paused), seen: now)
         remember(undo)
         return change(.server(server), failure: "Could not \(paused ? "pause" : "resume") \(server)", edit: {
@@ -276,7 +284,11 @@ extension AppStore {
     public func canPause(_ server: String) -> Bool {
         guard let row = self.server(server) else { return false }
         return row.isPaused || (row.isRemote ? row.isDaemonProxied : row.effectiveStdioMode != "direct")
-            || repos.contains { $0.servers.contains { $0.name == server && $0.isGateway } }
+            || repos.contains { repo in
+                repo.isGatewayEnabled && repo.servers.contains {
+                    $0.name == server && $0.enabled && $0.isGateway && repo.agents(without: $0).count < repo.vendors.count
+                }
+            }
     }
 
     /// Why the service can do nothing now, such as pause or test a server. Nil while it answers. Disable the
@@ -424,6 +436,11 @@ struct OpenSignIn: Equatable {
     var hasOldAccount = false
 }
 
+extension ServerFacts {
+    var pauseScope: String { effectiveStdioMode == "direct" ? "for Live sessions" : "everywhere" }
+    var pauseButton: String { isPaused ? "Resume" : effectiveStdioMode == "direct" ? "Pause Live Access" : "Pause Everywhere" }
+}
+
 // MARK: - The new position of a switch
 
 extension StatusSnapshot {
@@ -431,7 +448,10 @@ extension StatusSnapshot {
         guard let r = repos.firstIndex(where: { $0.slug == slug }) else { return }
         if let s = repos[r].servers.firstIndex(where: { $0.name == name }) {
             repos[r].servers[s].enabled = on
-            if let exposure { repos[r].servers[s].exposure = exposure.rawValue }
+            if let exposure {
+                repos[r].servers[s].exposure = exposure.rawValue
+                repos[r].servers[s].killed = catalog.first { $0.name == name }?.killed ?? false
+            }
         } else if let server = catalog.first(where: { $0.name == name }) {
             let row = RepoServerRow(server, enabled: on, exposure: (exposure ?? .native).rawValue)
             repos[r].servers.insert(row, at: repos[r].servers.firstIndex { $0.name > name } ?? repos[r].servers.endIndex)
@@ -452,11 +472,17 @@ extension StatusSnapshot {
         }
         guard paused else { return attention.removeAll { $0.isPause && $0.server == name } }
         // The CLI says the same in a moment, when somebody uses the server. The item stands at its place already.
-        guard let users = catalog.first(where: { $0.name == name })?.usedBy, !users.isEmpty else { return }
+        guard let server = catalog.first(where: { $0.name == name }), !server.usedBy.isEmpty else { return }
+        let direct = repos.filter { repo in
+            !repo.isReadOnly && repo.servers.contains { $0.name == name && $0.enabled && $0.runsDirectly }
+        }.map(\.slug)
+        let users = server.usedBy.filter { !direct.contains($0) }
+        let exception = direct.isEmpty ? "" : " It still works in \(direct.inWords), where agents run it directly. Turn it off there and end running chats."
         attention.removeAll { $0.server == name && !$0.isRemark }
         attention.insert(
-            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused everywhere",
-                          detail: "Agents in \(users.joined(separator: ", ")) cannot use it until you resume it.", server: name,
+            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused \(server.pauseScope)",
+                          detail: "Agents in \(users.inWords) cannot use it until you resume it.\(exception)", server: name,
+                          repos: direct.isEmpty ? nil : users,
                           action: .resume, command: "mcpscope resume \(name)"),
             at: attention.firstIndex { $0.isPause && ($0.server ?? "") > name } ?? attention.endIndex
         )

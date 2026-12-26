@@ -9,6 +9,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // Attention is one real problem, in words for a person, with the command that fixes it, if one does.
@@ -56,6 +57,8 @@ type subject struct {
 	live    *Repo     // a repo without a gateway, although servers there need it
 	hasT3   bool      // T3 Code is on this computer, so the words may name it
 }
+
+const t3OwnDetail = "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."
 
 // rules say what needs a person. The first rule that applies to a subject wins, so one
 // problem is never two items. subject.words fills in the {names}.
@@ -154,8 +157,8 @@ var rules = []struct {
 	{
 		applies: func(s subject) bool { return s.server != nil && s.server.Killed },
 		code:    "server_paused", severity: Info, action: "resume",
-		title:   "{server} is paused everywhere",
-		detail:  "Agents in {repos} cannot use it until you resume it.",
+		title:   "{server} is paused {scope}",
+		detail:  "Agents in {repos} cannot use it until you resume it.{direct}",
 		command: "mcpscope resume {server}",
 	},
 	{
@@ -261,13 +264,19 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.t3 != nil && s.t3.off },
 		code:    "off_in_t3code", severity: Info,
 		title:  "{server} is turned off in T3 Code",
-		detail: "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.{alias}",
+		detail: "Agents in T3 Code do not load it in {repos}. Turn it on there: Settings > Tools > Found in your agents.{alias}",
+	},
+	{
+		applies: func(s subject) bool { return s.t3 != nil && s.t3.alias != "" },
+		code:    "gateway_in_t3code", severity: Warning,
+		title:  "T3 Code has its own {alias} in place of the Live gateway for {server}",
+		detail: t3OwnDetail,
 	},
 	{
 		applies: func(s subject) bool { return s.t3 != nil },
 		code:    "also_in_t3code", severity: Warning,
 		title:  "T3 Code has its own {server}",
-		detail: "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.",
+		detail: t3OwnDetail,
 	},
 	{
 		applies: func(s subject) bool {
@@ -298,6 +307,13 @@ var rules = []struct {
 		title:   "{server} is turned off in Codex",
 		detail:  "The settings of Codex turn it off, so Codex leaves it out in {repos}. MCPScope turns it on there when it writes the config files again.",
 		command: "mcpscope render",
+	},
+	{
+		applies: func(s subject) bool { return s.codex != nil && len(s.codex.refusedTrees) > 0 },
+		code:    "codex_worktree_refused", severity: Info,
+		title:   "Codex ignores settings in worktrees of {repo}",
+		detail:  "You told Codex not to trust {folders}. Only change this if you trust the files there.",
+		command: "{trust}",
 	},
 	{
 		applies: func(s subject) bool { return s.codex != nil && len(s.codex.clashes) > 0 },
@@ -366,9 +382,12 @@ func attention(s *Snapshot) []Attention {
 			item.Effect = words.Replace(r.effect)
 			if sub.server != nil {
 				item.Server = sub.server.Name
+				if item.Code == "server_paused" && sub.server.StdioMode == "direct" {
+					item.Repos = &sub.usedBy
+				}
 			}
 			if sub.t3 != nil {
-				item.Server = sub.t3.name
+				item.Server, item.Repos = sub.t3.name, &sub.t3.repos
 			}
 			if sub.inCodex != nil {
 				item.Server, item.Repos = sub.inCodex.name, &sub.inCodex.repos
@@ -471,18 +490,33 @@ func (s subject) words() *strings.Replacer {
 		if s.server.RefusedCall != nil {
 			refused = s.server.RefusedCall.String()
 		}
-		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
+		scope, direct := "everywhere", ""
+		if s.server.StdioMode == "direct" {
+			scope = "for Live sessions"
+			if note := DirectNotice(s.server.direct); note != "" {
+				direct = " " + note
+			}
+		}
+		return strings.NewReplacer("{scope}", scope, "{direct}", direct, "{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	case s.files != nil:
 		title, detail, command := s.files.filesInWords()
 		return strings.NewReplacer("{title}", title, "{detail}", detail, "{command}", command)
 	case s.t3 != nil:
-		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
+		return strings.NewReplacer("{server}", s.t3.name, "{repos}", list(s.t3.repos), "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
 	case s.inCodex != nil:
 		c := s.inCodex.clash
 		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.places), "{own}", c.Own, "{ours}", c.Ours,
 			"{out}", renderer.OutOfCodex(renderer.CodexClash{Server: s.inCodex.name}), "{adopt}", strings.Join(s.inCodex.stayed, " && "))
 	case s.codex != nil:
+		if len(s.codex.refusedTrees) > 0 {
+			var folders, commands []string
+			for _, path := range s.codex.refusedTrees {
+				folders = append(folders, words.Path(path))
+				commands = append(commands, "mcpscope trust "+words.ShellPath(path))
+			}
+			return strings.NewReplacer("{repo}", s.codex.Slug, "{folders}", list(folders), "{trust}", strings.Join(commands, " && "))
+		}
 		ignores, such := "It ignores the settings of a folder that it does not trust.", ""
 		if s.codex.trust == audit.Refused {
 			ignores = "You told Codex not to trust the folder, so it ignores the settings in it."

@@ -576,3 +576,10 @@ func TestKeepLocalTokenMakesNoFolder(t *testing.T) {
 		t.Errorf("token %q, %v", token, err)
 	}
 }
+
+func TestControlSocketLengthCountsBytes(t *testing.T) {
+	path := "/" + strings.Repeat("é", 60)
+	if err := CheckSocketPath(path); err == nil || !strings.Contains(err.Error(), "121 bytes") {
+		t.Errorf("want the byte length of a non-ASCII path: %v", err)
+	}
+}

@@ -50,6 +50,10 @@ extension AppStore {
         var findings = lines.map(finding), fine: [String] = []
         var known = Set(findings.map(\.id))
         for check in checks {
+            if check.result == .ok {
+                if check.name == "codex.trust", attention.contains(where: { $0.ignoredByCodex != nil || $0.code == "codex_worktree_refused" }) { continue }
+                if check.name == "t3code.servers", attention.contains(where: { $0.code.hasSuffix("_in_t3code") }) { continue }
+            }
             let subject = HealthSummary.subject(of: check)
             // The status says it already, or the server is gone since the check.
             guard !known.contains(subject), check.server.map({ server($0) != nil }) ?? true else { continue }

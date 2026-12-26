@@ -68,7 +68,7 @@ func (w *sshWords) unseen() string {
 // is forwarded until the host reports that it is signed in.
 func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duration) error {
 	if strings.HasPrefix(host, "-") || !plainServerName.MatchString(server) {
-		return fmt.Errorf("invalid host %q or server %q", host, server)
+		return usagef("invalid host %q or server %q", host, server)
 	}
 	var lost error // ssh cannot connect, so each other call would only wait again
 	remote := func(command string, out any) error {

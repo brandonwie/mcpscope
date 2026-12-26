@@ -440,8 +440,10 @@ if [ "$INSTALL" -eq 1 ]; then
   echo "[5/5] ok (installed $INSTALL_DST)"
   echo "$NEXT"
   case "$("$CLI_TARGET" service status --json 2>/dev/null || true)" in
+    *'"reason": "'[!\"]*) ;; # This command cannot manage that service.
     *'"loaded": true'*)
-      echo "note: the background service still runs the old build. Agents can go on with their work when you run: mcpscope service install"
+      # The link can be missing or a different command can come first in PATH.
+      echo "note: the background service still runs the old build. Agents can go on with their work when you run: $(quoted "$CLI_TARGET") service install"
       ;;
   esac
   if [ -n "$BACKUP_PATH" ]; then

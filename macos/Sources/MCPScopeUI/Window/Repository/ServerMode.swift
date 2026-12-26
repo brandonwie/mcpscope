@@ -37,7 +37,10 @@ extension RepoRow {
     /// for the tools of a server only at the start of a chat.
     public var whenAgentsNotice: String {
         let next = vendors == ["codex"] ? "in the next chat" : "with the next message" + (vendors.contains("codex") ? ", in Codex in the next chat" : "")
-        return "A server that you turn off stops working at once, also in running chats. "
+        let off = servers.contains(where: \.runsDirectly)
+            ? "Turning off a command that agents run directly affects new chats. End running chats to stop it there. "
+            : "A server that you turn off stops working at once, also in running chats. "
+        return off
             + "One that you turn on is there \(next), unless its row says otherwise."
     }
 }

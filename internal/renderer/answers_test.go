@@ -121,6 +121,10 @@ func TestAnAnswerThatComesLate(t *testing.T) {
 			r.m.Servers["notion"] = notion
 		}, true},
 		"Codex left the repository too": {withoutCodex, true},
+		"Codex left only a byte order mark": {func(r *sharedRepo) {
+			withoutCodex(r)
+			r.write(file, "\ufeff")
+		}, true},
 		"Codex left, and the owner has something in the file": {func(r *sharedRepo) {
 			withoutCodex(r)
 			r.write(file, "model = \"o3\"\n")
@@ -157,6 +161,9 @@ func TestAnAnswerThatComesLate(t *testing.T) {
 			rep := r.render(Options{})
 			if text = []byte(strings.Replace(string(text), "v1: notion, ", "v1: ", 1)); !c.goes {
 				text = append(text, answer...)
+			}
+			if string(text) == "\ufeff" {
+				text = nil
 			}
 			if now, err := os.ReadFile(filepath.Join(r.dir, file)); string(now) != string(text) || len(text) == 0 && !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the file has %q, want %q, %v", now, text, err)

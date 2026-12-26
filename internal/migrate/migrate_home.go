@@ -131,6 +131,9 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
+		if err := checkMoveSource(src); err != nil {
+			return nil, err
+		}
 		if raw, e := os.ReadFile(src); e == nil && name == "vault.key" && oauth.ParseKey(raw) == nil { // it would stop the next sign-in
 			r.Skipped = append(r.Skipped, src)
 			continue
@@ -156,7 +159,11 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		for _, entry := range entries {
 			dst := filepath.Join(manifest.BackupsDir(state), entry.Name())
 			if _, e := os.Lstat(dst); os.IsNotExist(e) {
-				copies[dst] = filepath.Join(old, "backups", entry.Name())
+				src := filepath.Join(old, "backups", entry.Name())
+				if err := checkMoveSource(src); err != nil {
+					return nil, err
+				}
+				copies[dst] = src
 			} else if e != nil {
 				return nil, e
 			}
@@ -224,6 +231,14 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 	pre, err := renderer.Render(m, renderer.Options{DryRun: true})
 	if err != nil {
 		return nil, err
+	}
+	// Adopt itself needs the new settings. Point to a way to clear the
+	// obstacle that works before the move, without taking over an owner's file.
+	for i, a := range pre.Actions {
+		if strings.HasPrefix(a.Repair, "mcpscope adopt ") {
+			pre.Actions[i].Effect = "Move this file or link to a private folder outside the repository. After migrating, merge your settings back."
+			pre.Actions[i].Repair = "mcpscope migrate-home"
+		}
 	}
 	if err := pre.RefusedError(); err != nil {
 		return nil, fmt.Errorf("nothing was moved, because %w", err)
@@ -293,6 +308,16 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		return nil
 	})
 	return r, err
+}
+
+// checkMoveSource rejects a link in the preview too. A snapshot of a link
+// cannot be copied as though it contained the file or directory behind it.
+func checkMoveSource(path string) error {
+	fi, err := os.Lstat(path)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("nothing was moved, because %s is a link. Put a private copy of its target in its place and run mcpscope migrate-home again", words.Path(path))
+	}
+	return err
 }
 
 // copyTo writes the saved copy of one path to another path and checks the result.

@@ -41,6 +41,7 @@ type serviceStatus struct {
 	Installed      bool   `json:"installed"`
 	Loaded         bool   `json:"loaded"`
 	SocketAlive    bool   `json:"socket_alive"`
+	Unresponsive   bool   `json:"unresponsive,omitempty"`
 	ServiceBinary  string `json:"service_binary"`   // the program of the installed service, or empty
 	RunsThisBinary bool   `json:"runs_this_binary"` // that program is this command
 	CanInstall     bool   `json:"can_install"`      // `service install` works on this computer
@@ -293,7 +294,7 @@ func getServiceStatus() (serviceStatus, error) {
 	} else {
 		s.Loaded = s.Installed && systemctl("is-active", "--quiet", filepath.Base(s.PlistPath)) == nil
 	}
-	s.SocketAlive = serviceAnswers()
+	s.SocketAlive, s.Unresponsive = probeService()
 	s.Reason, s.installed = ownEntry(binary).keepAway(home)
 	return s, nil
 }
@@ -317,13 +318,20 @@ func (own serviceEntry) keepAway(home string) (reason string, installed serviceE
 
 // serviceAnswers reports whether a service listens on the control socket.
 func serviceAnswers() bool {
+	alive, _ := probeService()
+	return alive
+}
+
+// A service that accepts a connection and never answers still owns its socket.
+func probeService() (alive, unresponsive bool) {
 	client, err := serviceClient(manifest.DefaultManifestPath())
 	if err != nil {
-		return false
+		return false, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	return client.Health(ctx) == nil
+	err = client.Health(ctx)
+	return err == nil, errors.Is(err, context.DeadlineExceeded)
 }
 
 func writePlist(path string, data []byte) error {
@@ -530,6 +538,8 @@ func (s serviceStatus) mayChange(verb string) error {
 		return err
 	}
 	switch {
+	case s.Unresponsive && (!s.CanInstall || !s.Installed && !s.Loaded):
+		return errors.New(hungByHand)
 	case !s.CanInstall && s.SocketAlive && verb == "restart":
 		return restartByHand()
 	case !s.CanInstall:
@@ -618,6 +628,8 @@ func (s serviceStatus) difference() string {
 	return fmt.Sprintf("the installed service uses the folder %s, and this command uses %s", tilde(s.installed.stateDir), tilde(own.stateDir))
 }
 
+const hungByHand = "the service does not answer. Press Ctrl-C in the terminal running mcpscope serve or stop its start-up script. Then run mcpscope serve again."
+
 // restartByHand says how to restart a service that MCPScope did not start. Without systemd, a script of
 // the user usually starts it again by itself.
 func restartByHand() error {
@@ -686,6 +698,8 @@ func (s serviceStatus) print(p *term.Printer) {
 		obstacle = nil
 	}
 	switch {
+	case s.Unresponsive && obstacle == nil && (!s.CanInstall || !here && !s.Loaded):
+		p.Printf("%s\n", sentence(hungByHand))
 	case obstacle != nil && !s.SocketAlive:
 		p.Printf("The service is %s. %s\n", p.Red("not running"), sentence(obstacle.Error()))
 	case gone && s.SocketAlive:

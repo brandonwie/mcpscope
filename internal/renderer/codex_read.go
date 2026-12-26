@@ -2,41 +2,9 @@ package renderer
 
 import (
 	"errors"
-	"sort"
 	"strconv"
 	"strings"
 )
-
-// CodexProjectPaths returns sorted unique paths from `[projects.<path>]` tables in a Codex config.toml.
-func CodexProjectPaths(src string) ([]string, error) {
-	doc, err := parseCodex(src)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	var paths []string
-	for _, part := range doc.parts {
-		_, code, err := statement(part.raw)
-		if err != nil {
-			return nil, err
-		}
-		if !strings.HasPrefix(code, "[") || strings.HasPrefix(code, "[[") {
-			continue
-		}
-		path, rest, err := parseKeys(code[1:])
-		if err != nil || rest != "]" {
-			continue
-		}
-		if len(path) == 2 && path[0] == "projects" && strings.TrimSpace(path[1]) != "" {
-			if !seen[path[1]] {
-				seen[path[1]] = true
-				paths = append(paths, path[1])
-			}
-		}
-	}
-	sort.Strings(paths)
-	return paths, nil
-}
 
 // CodexServerText returns only the raw mcp_servers tables of a Codex config, so a
 // caller can tell an MCP change from any other edit to the same file.

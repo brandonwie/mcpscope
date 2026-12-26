@@ -446,6 +446,19 @@ func (c *change) replace(file BackedUpItem, now, next []byte, mode os.FileMode) 
 	return c.options().ReplaceFile(file.OriginalPath, now, next, mode)
 }
 
+// SameGlobalServers lets an import retain an unrelated save by an agent.
+// A different entry or a new duplicate invalidates the reviewed plan.
+func SameGlobalServers(path string, before, after []byte) bool {
+	a, err := parseGlobal(path, before)
+	if err != nil {
+		return false
+	}
+	b, err := parseGlobal(path, after)
+	return err == nil && slices.EqualFunc(a.entries(), b.entries(), func(x, y globalEntry) bool {
+		return x.is(y.EntryRef) && a.twice(x.EntryRef) == b.twice(y.EntryRef)
+	})
+}
+
 // WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved
 // symlink referent has not swapped since snapshotting and preserves the referent's original file mode. opts are those
 // of the change that it belongs to.
