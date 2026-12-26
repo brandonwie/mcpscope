@@ -31,7 +31,7 @@ func (r *reconciler) moved(wt, v string) string {
 	if path == ConfigFile(realFile(wt), v) || filepath.Ext(path) != filepath.Ext(key) || r.oldFile(key, path) {
 		return ""
 	}
-	if whyShared(path) != "" {
+	if WhyShared(path) != "" {
 		return ""
 	}
 	for _, slug := range sortedKeys(r.m.Repos) {
@@ -47,9 +47,9 @@ func (r *reconciler) moved(wt, v string) string {
 	return path
 }
 
-// whyShared says why MCPScope keeps its access token out of a file that can be in a repository of its owner: Git shares it
+// WhyShared says why MCPScope keeps its access token out of a file that can be in a repository of its owner: Git shares it
 // there, or does not say so. A file that is in no repository is shared by nobody.
-func whyShared(path string) string {
+func WhyShared(path string) string {
 	dir := filepath.Dir(path)
 	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) || errors.Is(err, os.ErrNotExist) {
 		return ""

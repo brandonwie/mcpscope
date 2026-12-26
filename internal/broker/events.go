@@ -51,10 +51,11 @@ type OldKey struct {
 	Last time.Time `json:"last"`
 }
 
-// Unwritten says that a repository misses config files, which the daemon could not write.
+// Unwritten says that a repository misses config files, which the daemon could not write, or that it still has some that
+// nobody uses any more, and the daemon could not take them away.
 type Unwritten struct {
 	Repo    string `json:"repo"`
-	Folders int    `json:"folders"`          // how many of its folders miss files, 0 when that is not known
+	Folders int    `json:"folders"`          // how many of its folders this is about, 0 when that is not known
 	Problem string `json:"problem"`          // the first one
 	Repair  string `json:"repair,omitempty"` // the command for it, when there is one
 	Effect  string `json:"effect,omitempty"` // what the command does besides that, and what it needs

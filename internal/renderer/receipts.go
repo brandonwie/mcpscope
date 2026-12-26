@@ -191,7 +191,13 @@ func (r *reconciler) run() (retErr error) {
 		return err
 	}
 	if !r.clean && r.root != "" { // else the repository can come back
-		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
+		stuck := r.takeBack(append(unwanted, r.leftFiles()...))
+		for _, b := range r.Begun {
+			if stuck[b.Folder] != nil { // it comes here again, and one report about its files is enough
+				b.by.report.Actions = nil
+			}
+		}
+		maps.Copy(r.report.Stuck, stuck)
 	}
 	for i, dir := range slices.Concat(folders, r.rest(folders)) {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
@@ -818,6 +824,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
+		was, known := r.files[key]
 		err := r.stopped()
 		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
 			err = r.Missing()
@@ -828,10 +835,13 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err == nil && !r.clean {
 			err = r.announce(key, rec, old)
 		}
-		if err != nil {
-			return err
+		if err == nil {
+			status, err = r.write(v, p, old, next, r.mode(rec, next), old == nil && !force)
 		}
-		if status, err = r.write(v, p, old, next, r.mode(rec, next)); err != nil {
+		if err != nil { // so whatever is there now is not from MCPScope
+			if r.files[key] = was; !known {
+				delete(r.files, key)
+			}
 			return err
 		}
 	}
@@ -857,7 +867,14 @@ func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error
 	if _, _, settings := rec.split(key); token == "" || !there || settings {
 		return nil
 	}
-	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope. It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+	return r.action(v, p, "kept", fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+}
+
+const stillToken = "still has the access token of MCPScope"
+
+// tokenStays reports whether this is the action of tokenLeft.
+func (a Action) tokenStays() bool {
+	return a.Status == "kept" && strings.Contains(a.Detail, stillToken)
 }
 
 // announce notes what a file is about to be. Without that, one that is written just before somebody kills the
@@ -888,7 +905,7 @@ func (rec receipt) settled(key string) receipt {
 	return rec
 }
 
-func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (status string, err error) {
+func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free bool) (status string, err error) {
 	if r.CheckOnly || r.DryRun {
 		r.texts[p] = next
 	}
@@ -907,7 +924,7 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (sta
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
 			// one that takes the place of a link has the servers that were behind it.
-			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+			return writeFile(p, next, mode, free, old != nil || r.unlinked, ready)
 		}
 		if err := ready(); err != nil {
 			return err

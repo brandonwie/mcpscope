@@ -266,7 +266,7 @@ func (r *reconciler) fallback(wt string, wanted bool) error {
 	desired := map[string]any{}
 	if wanted {
 		path := realFile(ClaudeConfigPath(r.ClaudeConfigDir))
-		if why := whyShared(path); why != "" {
+		if why := WhyShared(path); why != "" {
 			return r.refuse("claude", path, "refused_tracked", why, r.withoutCommand("claude"))
 		}
 		desired = r.servers(wt, "claude")
@@ -429,6 +429,9 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 	}
 	if text, err = readFile(path); err != nil {
 		return nil, false, r.unreadable("agy", path, err)
+	}
+	if _, err := os.Readlink(path); err == nil && text == nil && !r.clean {
+		return nil, false, r.refuse("agy", path, "refused_foreign", "it is not a regular file", r.withoutCommand("agy"))
 	}
 	sum := r.files[path].SHA
 	if len(text) == 0 || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
