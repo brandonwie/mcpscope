@@ -49,10 +49,13 @@ func TestReviewReadsTheOwnSettingsOfCodex(t *testing.T) {
 	}
 
 	// One line for both folders, because one command repairs them.
-	if _, rows = look(address + key + "enabled = false\n"); !slices.Equal(rows, []string{
+	if text, rows = look(address + key + "enabled = false\n"); !slices.Equal(rows, []string{
 		"critical|own_key_in_codex|notion|Codex cannot use notion in ~/web-app, because ~/.codex/config.toml has another key for it.|Take notion out of Codex in every folder, with its keys: codex mcp remove notion",
 	}) {
 		t.Errorf("an entry with a key that is off: %q", rows)
+	}
+	if !strings.HasPrefix(text, "web-app is already connected. But Codex cannot use notion here.") {
+		t.Errorf("the text is %q", text)
 	}
 	if _, rows = look(address + key); len(rows) != 1 || !strings.HasPrefix(rows[0], "critical|global_direct_shadows_or_duplicates|notion|") {
 		t.Errorf("an entry with a key that is on has its own line already: %q", rows)

@@ -105,6 +105,8 @@ func (f *folder) connected() string {
 		text += fmt.Sprintf("But the entries of MCPScope are missing in: %s. Write them again with `mcpscope render --repo %s`.", words.Some(f.lost), f.Slug)
 	case len(f.twice)+len(f.project) > 0:
 		text += f.twiceText()
+	case len(f.refused) > 0:
+		text += "But Codex cannot use " + strings.Join(f.refused, ", ") + " here."
 	case f.proxied:
 		text += allFine
 	default:

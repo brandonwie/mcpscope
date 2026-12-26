@@ -79,6 +79,9 @@ func (f *folder) addCodexServers(dir string) {
 		add("critical", "own_key_in_codex", name,
 			fmt.Sprintf("Codex cannot use %s in %s, because %s has another key for it.", name, words.Path(dir), words.Path(settings)),
 			"Take "+renderer.OutOfCodex(renderer.CodexClash{Server: name})+": "+renderer.RemoveFromCodex(renderer.CodexClash{Server: name}))
+		if !slices.Contains(f.refused, name) {
+			f.refused = append(f.refused, name)
+		}
 	}
 	for _, name := range own.LeftOut(f.m, f.Slug, dir) {
 		add("warning", "off_in_codex", name,
