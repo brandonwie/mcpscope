@@ -124,8 +124,11 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 
 	// Notifications (no ID) get fast 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
-		if key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed" {
+		switch {
+		case key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed":
 			d.toolsChanged(key.server)
+		case sess != nil && req.Method == "notifications/cancelled":
+			sess.calls.Cancel(req.Params)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -166,11 +169,13 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx, done := d.hub.begin(r, req.ID)
+	defer done()
 	timeout := requestLimit
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctx, release := g.bind(ctx)
 	defer release()

@@ -34,7 +34,12 @@ func openChat(t *testing.T, d *Daemon, repo, server string) *chat {
 
 func openChatIn(t *testing.T, d *Daemon, repo, worktree, server string) *chat {
 	t.Helper()
-	c := &chat{d: d, url: d.ListenURL() + "/mcp/r/" + repo + "/s/" + server, worktree: worktree}
+	return openChatAt(t, d, "/mcp/r/"+repo+"/s/"+server, worktree)
+}
+
+func openChatAt(t *testing.T, d *Daemon, path, worktree string) *chat {
+	t.Helper()
+	c := &chat{d: d, url: d.ListenURL() + path, worktree: worktree}
 	first, err := c.send(t.Context(), http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
 	noErr(t, err)
 	first.Body.Close()
