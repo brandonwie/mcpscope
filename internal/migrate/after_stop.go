@@ -151,29 +151,61 @@ func (s *stopped) look(folder string) error {
 }
 
 // leftInVault reports whether an unfinished server removal still left that server's own key or
-// sign-in in the live key store.
+// sign-in in the live key store, or an unfinished import wrote a key before saving manifest.json.
 func (s *stopped) leftInVault() bool {
-	if s.rec.Kind != "remove" || s.rec.Server == "" || s.rec.Finished() || s.before == nil || s.now == nil {
+	if s.rec.Finished() || s.before == nil || s.now == nil || !oauth.HasStore(s.state) {
 		return false
 	}
-	srv, had := s.before.Servers[s.rec.Server]
-	if !had || srv.Transport != "http" || !oauth.HasStore(s.state) {
-		return false
+	if s.rec.Kind == "remove" && s.rec.Server != "" {
+		srv, had := s.before.Servers[s.rec.Server]
+		if !had || srv.Transport != "http" {
+			return false
+		}
+		store, err := oauth.NewStore(s.state)
+		if err != nil {
+			return false
+		}
+		id := srv.EffectiveBrokerID(s.rec.Server)
+		shared := slices.ContainsFunc(sortedKeys(s.now.Servers), func(name string) bool {
+			other := s.now.Servers[name]
+			return other.UsesDaemonProxy() && other.EffectiveBrokerID(name) == id
+		})
+		ownKey := keysOf(s.rec.Server, srv, s.now)
+		ownSignIn := func(rec oauth.TokenRecord) bool {
+			return !shared && rec.ServerID == id && urlsEquivalent(rec.UpstreamURL, srv.URL)
+		}
+		return store.Has(func(rec oauth.TokenRecord) bool { return ownKey(rec) || ownSignIn(rec) })
 	}
-	store, err := oauth.NewStore(s.state)
-	if err != nil {
-		return false
+	if s.rec.isImport() && s.after != nil {
+		vault := s.rec.item("vault")
+		if vault == nil {
+			return false
+		}
+		nowVault, _, err := describe(vault.OriginalPath)
+		if err != nil || vault.sameAs(nowVault) {
+			return false
+		}
+		store, err := oauth.NewStore(s.state)
+		if err != nil {
+			return false
+		}
+		for name, srv := range s.after.Servers {
+			if _, had := s.before.Servers[name]; had {
+				continue
+			}
+			if _, there := s.now.Servers[name]; there {
+				continue
+			}
+			for _, ref := range vaultedRefs(srv) {
+				if len(keyUsers(s.now, ref, srv.URL)) == 0 {
+					if _, ok := store.GetHeader(ref, srv.URL); ok {
+						return true
+					}
+				}
+			}
+		}
 	}
-	id := srv.EffectiveBrokerID(s.rec.Server)
-	shared := slices.ContainsFunc(sortedKeys(s.now.Servers), func(name string) bool {
-		other := s.now.Servers[name]
-		return other.UsesDaemonProxy() && other.EffectiveBrokerID(name) == id
-	})
-	ownKey := keysOf(s.rec.Server, srv, s.now)
-	ownSignIn := func(rec oauth.TokenRecord) bool {
-		return !shared && rec.ServerID == id && urlsEquivalent(rec.UpstreamURL, srv.URL)
-	}
-	return store.Has(func(rec oauth.TokenRecord) bool { return ownKey(rec) || ownSignIn(rec) })
+	return false
 }
 
 // byMCPScope reports whether nobody but MCPScope worked at a place since the backup. It is as the change left it, or it

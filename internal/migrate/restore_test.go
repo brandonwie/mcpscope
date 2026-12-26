@@ -624,3 +624,46 @@ func TestRestoreKeepsTempLineDuringFileWrites(t *testing.T) {
 		t.Errorf("expected second restore to do nothing, got %+v", again)
 	}
 }
+
+// Restoring an import stopped after writing a key to the vault and before saving manifest.json
+// must remove the orphaned key from the vault, report the change, and not leave an unfinished warning.
+func TestRestoreStoppedOnboardRemovesOrphanedKey(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"mcpServers": {`+notionEntry+`, "sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+
+	// Step 0 writes sentry's key to the vault; step 1 saves manifest.json.
+	if !s.stopAt(1, func() { s.importSentry(claude) }) {
+		t.Fatal("importSentry did not stop before manifest.Save")
+	}
+	last := s.last()
+	if _, ok := s.settings().Servers["sentry"]; ok {
+		t.Fatal("expected sentry to be absent from manifest.json after stop before step 1")
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); !ok {
+		t.Fatal("expected sentry key to be in vault after step 0")
+	}
+	if unfinished := UnfinishedChanges(s.state, s.path); len(unfinished) == 0 || !strings.Contains(unfinished[0].Note, "import") {
+		t.Fatalf("expected unfinished import warning, got %+v", unfinished)
+	}
+
+	rep := s.restore(last.ID)
+	if len(rep.Skipped) != 0 {
+		t.Errorf("unexpected skipped notes: %q", rep.Skipped)
+	}
+	if len(rep.RestoredItems) == 0 || rep.UndoBackupID == "" {
+		t.Errorf("expected restore to report vault cleanup, got %+v", rep)
+	}
+	if _, ok := s.keys().GetHeader(sentryRef, "https://mcp.sentry.dev/mcp"); ok {
+		t.Error("orphaned sentry key remained in vault after restore")
+	}
+	if unfinished := UnfinishedChanges(s.state, s.path); len(unfinished) != 0 {
+		t.Errorf("unexpected unfinished changes after restore: %+v", unfinished)
+	}
+	// A second restore does nothing.
+	again := s.restore(last.ID)
+	if again.UndoBackupID != "" || len(again.RestoredItems)+len(again.RemovedPaths) != 0 {
+		t.Errorf("expected second restore to do nothing, got %+v", again)
+	}
+}
