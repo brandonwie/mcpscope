@@ -638,7 +638,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	}
 
 	defer d.asks(u)()
-	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "", "initialize", handshake, false)
+	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "", "initialize", handshake, "")
 	var initRes struct {
 		ProtocolVersion string                     `json:"protocolVersion"`
 		Instructions    string                     `json:"instructions"`
@@ -711,7 +711,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		session, proto := st.upstreamSession, st.upstreamProto
 		st.mu.Unlock()
 		sessID = session
-		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, params, false)
+		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, params, "")
 	}
 	raw, newSess, err := post()
 	if err != nil {
@@ -966,7 +966,7 @@ func inSession(req *http.Request, sessID, proto string) {
 	}
 }
 
-func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
+func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string, params json.RawMessage, refused string) (json.RawMessage, string, error) {
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage(`{}`)
 	}
@@ -985,7 +985,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
+	if err = d.applyUpstreamAuth(req, serverID, srv, refused); err != nil {
 		return nil, "", err
 	}
 	inSession(req, sessID, proto)
@@ -1007,9 +1007,11 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	if resp.StatusCode == http.StatusUnauthorized && srv.EffectiveAuthTier() == "vaulted_header" {
 		return nil, "", vaultRejected(serverID)
 	}
-	if resp.StatusCode == http.StatusUnauthorized && !refreshed && srv.EffectiveAuthTier() == "broker" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, true)
+	if resp.StatusCode == http.StatusUnauthorized && refused == "" && srv.EffectiveAuthTier() == "broker" {
+		if tok := bearer(req); tok != "" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, tok)
+		}
 	}
 	if err := httpRefusal(resp, serverID, sessID, sentKeys(req, srv)); err != nil {
 		return nil, "", err
@@ -1054,7 +1056,7 @@ func sentKeys(req *http.Request, srv manifest.ServerConfig) []string {
 
 // postUpstreamNotification sends a message that gets no answer.
 func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto string, message any) error {
-	for refreshed := false; ; refreshed = true {
+	for refused := ""; ; {
 		payload, _ := json.Marshal(message)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
 		if err != nil {
@@ -1062,7 +1064,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
+		if err = d.applyUpstreamAuth(req, serverID, srv, refused); err != nil {
 			return err
 		}
 		inSession(req, sessID, proto)
@@ -1082,7 +1084,11 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		if srv.EffectiveAuthTier() == "vaulted_header" {
 			return vaultRejected(serverID)
 		}
-		if refreshed {
+		if refused != "" {
+			return errors.New("upstream rejected OAuth token")
+		}
+		refused = bearer(req)
+		if refused == "" {
 			return errors.New("upstream rejected OAuth token")
 		}
 	}
@@ -1119,7 +1125,7 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 
 func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
 	backoff := 2 * time.Second
-	forceRefresh, again := false, false
+	refused, again := "", false
 	defer func() {
 		if again && ctx.Err() == nil { // the server refuses what it took before, so it does not know the session any more
 			d.toolsChanged(id)
@@ -1131,7 +1137,7 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
-		if d.applyUpstreamAuth(req, id, srv, forceRefresh) != nil {
+		if d.applyUpstreamAuth(req, id, srv, refused) != nil {
 			return
 		}
 		inSession(req, sid, proto)
@@ -1143,16 +1149,19 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 				resp.Body.Close()
 				// An open server can refuse this stream and answer every request. So this is not enough
 				// to call it signed out.
-				if forceRefresh || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
+				if refused != "" || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
 					return
 				}
-				forceRefresh = true
+				refused = bearer(req)
+				if refused == "" {
+					return
+				}
 				continue
 			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
 				resp.Body.Close()
 				return
 			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
-				forceRefresh = false
+				refused = ""
 				backoff = 2 * time.Second
 				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
 					d.toolsChanged(id)
@@ -1347,7 +1356,15 @@ func vaultRejected(id string) error {
 	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
 }
 
-func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
+func bearer(req *http.Request) string {
+	tok, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return tok
+}
+
+func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, refused string) error {
 	broker := srv.EffectiveAuthTier() == "broker"
 	open, _ := d.withoutSignIn(serverID, srv)
 	if broker && !open && req.Context().Value(asStranger{}) == nil {
@@ -1355,7 +1372,7 @@ func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manif
 		if err != nil {
 			return err
 		}
-		tok, err := d.oauth.GetValidToken(renewal, serverID, srv.URL, forceRefresh)
+		tok, err := d.oauth.GetValidToken(renewal, serverID, srv.URL, refused)
 		done()
 		if err != nil {
 			return err

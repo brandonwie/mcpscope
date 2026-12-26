@@ -594,17 +594,20 @@ func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, 
 }
 
 // GetValidToken returns a valid bearer token for (serverID, upstreamURL), performing
-// a singleflight refresh-token exchange when expired or forced.
-func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL string, forceRefresh bool) (string, error) {
+// a singleflight refresh-token exchange when expired or when refused matches the stored token.
+// A caller whose older token was rejected after another request already renewed gets the newer
+// token without starting another renewal.
+func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL, refused string) (string, error) {
 	rec, ok := m.Store.Get(serverID, upstreamURL)
 	if !ok || rec.AccessToken == "" {
 		return "", ErrAuthRequired
 	}
-	if !forceRefresh && !rec.IsExpired(90*time.Second) {
+	force := refused != "" && rec.AccessToken == refused
+	if !force && !rec.IsExpired(90*time.Second) {
 		return rec.AccessToken, nil
 	}
 	if rec.RefreshToken == "" || rec.TokenEndpoint == "" || rec.ClientID == "" {
-		if !forceRefresh && !rec.IsExpired(0) {
+		if !force && !rec.IsExpired(0) {
 			return rec.AccessToken, nil
 		}
 		return "", ErrAuthRequired
