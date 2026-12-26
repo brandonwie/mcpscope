@@ -178,6 +178,7 @@ extension AppStore {
             agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
             isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
             isUnknown: server.isUnknownToService,
+            fileProblems: attention.filter { $0.repo == key.repo && ($0.isAboutConfigFiles || $0.missesConfigFiles) },
             command: "\(server.effectiveStdioMode) \(server.commandPreview)",
             place: seen(.serverInRepo(server: key.server, repo: key.repo))
         )
@@ -235,6 +236,7 @@ struct TestedState: Equatable {
     let service: String?
     let agents: Set<String>
     let isMissing, isOn, isLive, isPaused, isSignedOut, isUnknown: Bool
+    let fileProblems: [AttentionItem]
     let command: String
     /// The address of the server and the folder of the repo.
     let place: Seen

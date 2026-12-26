@@ -648,6 +648,19 @@ extension MCPScopeSmoke {
         let test = store.connectionTest(of: "notion", in: "docs-site")
         try expect(test.value?.failures == ["no answer"] && !test.isLoading && store.connectionTest(of: "notion", in: "web-app").value == nil,
                    "the test of one server in one repo")
+        for code in ["files_old", "file_changed", "files_not_written"] {
+            await store.testConnection(of: "linear", in: "web-app").value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value != nil, "a result before a file problem")
+            cli.attention = [["code": code, "severity": "warning", "title": "Check the files", "repo": "web-app", "command": ""]]
+            await store.refresh().value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value == nil, "a file problem invalidates a test")
+            await store.testConnection(of: "linear", in: "web-app").value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value != nil, "a result during a file problem")
+            cli.attention = []
+            await store.refresh().value
+            try expect(store.connectionTest(of: "linear", in: "web-app").value == nil
+                && store.connectionTest(of: "notion", in: "docs-site").value != nil, "a repair invalidates only this repository's tests")
+        }
         await store.loadVersions().value
         try expect(store.versions.error != nil && store.versions.value == nil, "an error without a result")
     }
