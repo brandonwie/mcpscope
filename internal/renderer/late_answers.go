@@ -63,7 +63,7 @@ func lateNote(late map[string]bool) string {
 	if len(late) == 0 {
 		return ""
 	}
-	return "it loses what Codex saved about " + inWords(sortedKeys(late)) + " after that had left, because Codex does not start with it"
+	return loses + "what Codex saved about " + inWords(sortedKeys(late)) + " after that had left, because Codex does not start with it"
 }
 
 // dropLateAnswers takes them out in a repository that has no Codex now. It leaves a file alone that Git shares, or

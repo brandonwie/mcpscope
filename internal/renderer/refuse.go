@@ -66,6 +66,12 @@ func keptNote(names []string) string {
 	return "kept " + entryList(names) + ", because somebody changed " + itOrThem(names) + " and MCPScope is no longer behind " + itOrThem(names)
 }
 
+// loses begins every note about something that no other command writes again.
+const loses = "it loses "
+
+// Loses reports whether there is such a note. Then only a backup has it.
+func (a Action) Loses() bool { return strings.Contains(a.Detail, loses) }
+
 // lostNote names the entries of MCPScope that a file loses because it has no such servers. Nobody would
 // look for them in the backup otherwise.
 func (r *reconciler) lostNote(names []string) string {
@@ -76,7 +82,7 @@ func (r *reconciler) lostNote(names []string) string {
 	if len(names) == 0 || r.clean {
 		return ""
 	}
-	return "it loses " + entryList(names) + ", because MCPScope has no server with such a name"
+	return loses + entryList(names) + ", because MCPScope has no server with such a name"
 }
 
 // linkNote says where a link leads that MCPScope replaces, and what the folder loses with it. known are
