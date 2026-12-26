@@ -68,8 +68,8 @@ func Begin(m *manifest.Manifest, slug, folder string, opts Options) *Begun {
 		}
 		if err != nil {
 			r.report.Actions = r.report.Actions[:done]
-			for _, file := range agentFiles[v] {
-				delete(r.files, filepath.Join(dir, file))
+			for _, f := range r.fresh {
+				delete(r.files, f.path)
 			}
 		}
 	}
@@ -79,9 +79,9 @@ func Begin(m *manifest.Manifest, slug, folder string, opts Options) *Begun {
 	return &Begun{r}
 }
 
-// place puts the files of an agent into the worktree. Git empties a worktree folder by folder. At one that gets a file
-// in the meantime it gives up, and then the rest of the checkout stays for good. So the files are ready before their
-// folder comes, and it does not stay without them.
+// place puts the fresh files of an agent into the worktree. Git empties a worktree folder by folder. At one that gets a
+// file in the meantime it gives up, and then the rest of the checkout stays for good. So the files are ready before
+// their folder comes, and it does not stay without them. After an error the files that are missing are still fresh.
 func (r *reconciler) place(dir, v string) error {
 	var ready []string
 	for _, f := range r.fresh {
@@ -109,6 +109,7 @@ func (r *reconciler) place(dir, v string) error {
 			for up := filepath.Dir(f.path); up != dir; up = filepath.Dir(up) {
 				_ = os.Remove(up)
 			}
+			r.fresh = r.fresh[i:]
 			return err
 		}
 	}

@@ -356,6 +356,32 @@ func TestTakesBackWhatGitLeft(t *testing.T) {
 	}
 }
 
+// Git can take the second of two files of an agent away right before it gets its name. The first one does not stay then.
+func TestTakesBackTheFirstOfTwoFiles(t *testing.T) {
+	w := withNewWorktree(t)
+	begun := w.begin(func() error {
+		ready, err := filepath.Glob(filepath.Join(w.folder, ".mcpscope-*.tmp"))
+		for _, path := range ready {
+			if raw, _ := os.ReadFile(path); strings.Contains(string(raw), pluginNote) {
+				err = errors.Join(err, os.Remove(path))
+			}
+		}
+		return err
+	})
+	for _, path := range []string{filepath.Join(w.folder, "README.md"), filepath.Join(w.folder, ".git"), filepath.Join(w.root, ".git", "worktrees", "new")} {
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(here(w.folder)) != 4 {
+		t.Fatalf("only the files of %v came", here(w.folder))
+	}
+	w.render(Options{Begun: []*Begun{begun}})
+	if entries, err := os.ReadDir(w.folder); !os.IsNotExist(err) {
+		t.Errorf("%v stayed (%v)", entries, err)
+	}
+}
+
 func addServer(path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
