@@ -285,7 +285,7 @@ func TestAServiceThatRefusesTheSettings(t *testing.T) {
 	os.Stderr = warnings
 	succeeds(t, "remove linear")
 	succeeds(t, "remove-repo web-app")
-	want := "Agents that run now can still reach linear, " + why + "Agents can still work with the settings from before, " + why
+	want := "Agents that run now can still reach linear, " + why + "For now, agents get the same as before, " + why
 	if text := readFile(t, warnings.Name()); text != want {
 		t.Errorf("the warnings are %q", text)
 	}

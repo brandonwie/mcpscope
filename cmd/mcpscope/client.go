@@ -117,7 +117,7 @@ func tellService(path, stateDir string) {
 		cfg = m.Broker
 	}
 	if err := refusal(onboard.Reload(cfg, stateDir)); err != nil {
-		warn("Agents can still work with the settings from before, because %s\n", err)
+		warn("For now, agents get the same as before, because %s\n", err)
 	}
 }
 
