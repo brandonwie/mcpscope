@@ -406,13 +406,6 @@ func (s serverSwitch) change(m *manifest.Manifest) error {
 	case "native":
 		toggle.Exposure = s.exposure
 	case "gateway":
-		if srv.Transport == "stdio" && !srv.AllowDaemonStdio {
-			if !s.approveStdio {
-				return fmt.Errorf("the service would run the command of %s. Allow that with --approve-stdio", s.server)
-			}
-			srv.AllowDaemonStdio = true
-			m.Servers[s.server] = srv
-		}
 		if !throughService(srv) || !repo.GatewayEnabled() {
 			return errors.New("only a server that goes through MCPScope works through the gateway, in a repository whose gateway is on")
 		}
@@ -420,6 +413,14 @@ func (s serverSwitch) change(m *manifest.Manifest) error {
 			if !srv.AllowsVendor(agent) {
 				return fmt.Errorf("%s is closed for %s, and the gateway serves every agent of the repository", s.server, agentName(agent))
 			}
+		}
+		// Last, so that nobody allows a command for a switch that cannot work.
+		if srv.Transport == "stdio" && !srv.AllowDaemonStdio {
+			if !s.approveStdio {
+				return fmt.Errorf("the service would run the command of %s. Allow that with --approve-stdio", s.server)
+			}
+			srv.AllowDaemonStdio = true
+			m.Servers[s.server] = srv
 		}
 		toggle.Exposure = s.exposure
 	default:

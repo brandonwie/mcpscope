@@ -310,6 +310,24 @@ func TestOnNamesTheAgentsThatNoticeIt(t *testing.T) {
 	succeeds(t, "toggle docs-site playwright on --exposure gateway --approve-stdio", "Agents reach it through the gateway at once, also in running chats.\n")
 }
 
+// Nobody has to allow a command for a switch that cannot work.
+func TestTheGatewayAndAClosedServer(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	only := m.Servers["playwright"]
+	only.Vendors = []string{"claude"}
+	m.Servers["playwright"] = only
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"toggle web-app playwright on --exposure gateway", "toggle web-app playwright on --exposure gateway --approve-stdio"} {
+		refuses(t, line, "playwright is closed for Codex, and the gateway serves every agent of the repository")
+	}
+	refuses(t, "toggle docs-site playwright on --exposure gateway", "Allow that with --approve-stdio")
+	succeeds(t, "toggle docs-site playwright on --exposure gateway --approve-stdio")
+}
+
 func TestOffTakesAServerOffTheList(t *testing.T) {
 	home := testHome(t)
 	path := saveFixture(t, home)
