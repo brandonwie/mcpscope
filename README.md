@@ -48,21 +48,23 @@ user service on Linux.
   start-up script.
 - **Linux that you use only over SSH:** run `loginctl enable-linger` once. Without it, systemd stops the service when
   you log out.
-- **Linux without a browser:** sign in from another computer that has MCPScope and a browser:
-  `mcpscope login notion --ssh my-linux-host`.
+- **Linux without a browser:** first add or import a server there, as in the first steps below. Then sign in from
+  another computer that has MCPScope and a browser: `mcpscope login notion --ssh my-linux-host`.
 
 ## First steps
 
 In the window:
 
-1. Open **Connect**. Choose the servers that your agents already have, and import them.
+1. Open **Connect**. Choose the servers that your agents already have, and import them. If they have none, add one in
+   **Servers** > **Add Server…**.
 2. Drop a repository on the same page. MCPScope shows what will change. Then press **Connect**.
 3. Open the page of the repository. In **Add Server…**, choose a server and then **In New Sessions**. This turns it on.
 4. Press **Sign In** where MCPScope asks for it. One sign-in is enough for all agents. A server that needs none works
    without it.
 5. Start a new session of your agent in that repository.
 
-The same steps in the terminal:
+The same steps in the terminal. `notion` is an example: use the name of a server that `onboard --apply` imported. If it
+imported none, add one before you turn it on: `mcpscope add notion https://mcp.notion.com/mcp`.
 
 ```sh
 mcpscope onboard
@@ -76,7 +78,7 @@ mcpscope login notion
 
 `onboard` shows the servers in the global settings of your agents, and `--apply` copies them to MCPScope. `--dry-run`
 only shows what would change. `adopt` connects the repository, after a backup. `on` turns a server on in it, and `login`
-opens your browser. Then `mcpscope status` shows what a new session gets:
+opens your browser, if the server needs a sign-in. Then `mcpscope status` shows what a new session gets:
 
 ```text
 Everything works.
@@ -86,16 +88,20 @@ web-app  ~/dev/web-app  all agents
 ```
 
 - **Your agents ask once.** Claude Code asks if it may use the servers in `.mcp.json`. Codex asks if you trust the
-  folder. The servers work only after you agree. If Codex runs in a program that does not ask, use `mcpscope trust`.
-- **The import copies.** The servers also stay in the global settings of your agents, so every repository still has
-  them. `mcpscope onboard --apply --prune-global` also removes the remote servers from Claude Code, Codex and
-  Antigravity, after a backup. Local servers stay there until you remove them yourself. Later,
-  `mcpscope adopt ~/dev/web-app --prune-global` does this for the remote servers of one repository. It first says what
-  the other repositories lose.
+  folder. The servers work only after you agree, and `mcpscope status` says when Codex does not trust the folder yet.
+  If Codex runs in a program that does not ask, use `mcpscope trust`, or **Let Codex Use It…** in the window.
+- **Your own Codex settings can be in the way.** If Codex does not start in a repository, or cannot use a server there,
+  look at `mcpscope status`. It names the server in your own Codex settings, and the command that removes it there. A
+  server that is on in MCPScope is on in Codex too, also when your own Codex settings turn it off.
+- **The import copies.** The servers also stay in the global settings of your agents. Every repository still has them,
+  and the window calls that a problem. To remove the remote servers from Claude Code, Codex and Antigravity, after a
+  backup, turn on **Also remove them from the global settings**, or use `mcpscope onboard --apply --prune-global`.
+  Local servers stay there until you remove them yourself. Later, `mcpscope adopt ~/dev/web-app --prune-global` does
+  this for one repository. It first says what the others lose, and goes on only with `--confirm prune`.
 - **The import does not take everything.** It reads Claude Code, Codex, Antigravity, Cursor, VS Code and Claude
-  Desktop, but not OpenCode. It takes a remote server with a key only if you add `--vault-headers`, and then stores
-  the key encrypted. It never takes a local server with a key. You can add any server yourself:
-  `mcpscope add notion https://mcp.notion.com/mcp`.
+  Desktop, but not OpenCode. It takes a remote server with a key only if you add `--vault-headers`, or turn on **Also
+  store the keys** in the window, and then stores the key encrypted. It never takes a local server with a key. You can
+  add any server yourself with `mcpscope add`.
 - **A repository can have its own remote servers.** Then `adopt` stops and changes nothing. With `--takeover-foreign`
   it makes a backup and moves them to MCPScope. Local servers, and servers with a key in the file, stay as they are.
 
@@ -112,7 +118,7 @@ web-app  ~/dev/web-app  all agents
 | turn a server on or off in a repository | its switch | its switch, on the page of the repository | `mcpscope on linear`<br>`mcpscope off linear` |
 | stop a server in every repository | **Pause a Server Everywhere** | **Servers** > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
 | sign in again | **Sign In** | **Servers** > **Sign In** | `mcpscope login notion` |
-| add a server to MCPScope, or remove it | | **Servers** > **Add Server…** or **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
+| add a server to MCPScope, or remove it | | **Servers** > **+** > **Add Server…**<br>**Servers** > the server > **More** > **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
 | choose the agents of a repository | | **Agents**, on the page of the repository | `mcpscope agents claude codex` |
 | disconnect a repository | | the three dots on its page > **Disconnect and Remove Entries…** | `mcpscope remove-repo web-app --clean` |
 | see what your agents ask for | | **Activity** | `mcpscope activity --follow` |
@@ -122,7 +128,8 @@ web-app  ~/dev/web-app  all agents
 
 In the panel, type a name to find a server, and press Return to turn it on or off. In the terminal, `on`, `off` and
 `agents` change the repository around the current folder. Add `--repo web-app` to name another one. `mcpscope help`
-lists all commands, and `mcpscope help add` explains one of them.
+lists all commands, and `mcpscope help add` explains one of them. When a server does not answer, new sessions start
+without a warning. `mcpscope status` names the server, and says what helps.
 
 ### When your agents notice a change
 
@@ -149,7 +156,10 @@ for a new server, and `mcpscope toggle web-app linear on --exposure gateway` use
 
 - **Your own entries stay.** MCPScope changes only its entries in these files. The entry with the name `mcpscope` is
   for all **Live** servers together.
-- **Git does not show the files.** MCPScope lists them in `.git/info/exclude`.
+- **Git does not show the files.** They hold the access token of MCPScope, so it lists them in `.git/info/exclude`.
+  If Git sees one after all, `mcpscope status` names the file and the command that helps.
+- **Git can replace a hidden file without a question**, also your own `.mcp.json`. MCPScope then puts your servers from
+  it into a backup, and `mcpscope doctor` names the backup.
 - **A file that Git tracks does not change.** If your team shares `.mcp.json` in Git, `adopt` stops and names a way
   around it: `--claude-local-fallback` uses your private `~/.claude.json`. If another file is shared, `adopt` leaves
   out the agent of that file and says so.
@@ -167,12 +177,13 @@ terminal window. If the app runs the service, quit the app and open it again.
 
 ### In T3 Code
 
-T3 Code starts the same agents, so they find the servers of MCPScope by themselves. There is nothing to add there.
+T3 Code starts the same agents, so they find the servers of MCPScope by themselves.
 
 - **A server is missing in a chat:** look at `mcpscope status` first. It also says when T3 Code leaves a server out.
 - **Do not press Remove** in a warning of T3 Code. It turns the server off for all repositories, in Claude Code and
   Codex. To turn it on again there, open **Settings** > **Tools** > **Found in your agents**.
-- **Do not add a server there too.** Chats in T3 Code then use that one, and the switches of MCPScope do not count.
+- **Do not add a server with the same name there.** Claude Code in T3 Code then uses that one, and Codex often too. The
+  switches of MCPScope do not count for it.
 - **The service did not run for a while:** start a new chat. A chat that rested for a few minutes works again too.
 - **Codex has no servers in a repository:** it uses them only in a folder that it trusts, and T3 Code does not ask.
   `mcpscope trust` does it for the repository and its worktrees, and `mcpscope restore` takes it back.
@@ -180,7 +191,8 @@ T3 Code starts the same agents, so they find the servers of MCPScope by themselv
 
 ## Update
 
-In the folder that you cloned, get the new version and build it again:
+In the folder that you cloned, get the new version and build it again. If you installed with
+`--install-dir ~/Applications`, use that option here too, in place of `--install`:
 
 ```sh
 git pull
@@ -189,14 +201,16 @@ bash scripts/build-app.sh --install
 
 The script starts the app again if it was open. For only the command line tool, the second line is
 `go build -o ~/.local/bin/mcpscope ./cmd/mcpscope`. A service that starts at login still runs the old version: restart
-it with `mcpscope service restart`. If you start `mcpscope serve` yourself, end it and start it again.
+it with `mcpscope service restart`. Your agents go on with their work. If you start `mcpscope serve` yourself, end it
+and start it again.
 
 ## Remove it without a trace
 
-1. Take back what MCPScope changed: restore each backup that says `connected` or `imported servers`, the newest first.
-   In the window, use **Backups** > **Restore…**. In the terminal, `mcpscope backups` lists them, and
-   `mcpscope restore <backup-id>` takes one back. Your repositories and the global settings of your agents are then as
-   before. Your own later changes stay. If MCPScope names a file that stays, delete it if you do not need it.
+1. Take back what MCPScope changed: restore each backup that says `connected`, `imported servers`, `let Codex trust` or
+   `kept lost servers`, the newest first. In the window, use **Backups** > **Restore…**. In the terminal,
+   `mcpscope backups` lists them, and `mcpscope restore <backup-id>` takes one back. Your repositories and the global
+   settings of your agents are then as before. Your own later changes stay. If MCPScope names a file that stays, delete
+   it if you do not need it.
 2. Turn off **Open at login** in the settings of the app, and quit the app.
 3. Stop the service with `mcpscope service uninstall`. If your own script starts `mcpscope serve`, change the script.
 4. Delete `~/.mcpscope`, `~/.local/bin/mcpscope`, MCPScope in the Applications folder, and the folder that you cloned.
@@ -228,5 +242,6 @@ The service listens on `127.0.0.1:8787`, only for your own computer. MCPScope ha
 - [Security](SECURITY.md): what MCPScope stores, opens, runs and changes, and how to report a problem.
 - [Architecture](docs/ARCHITECTURE.md): how the parts work together.
 - [Changes](CHANGELOG.md): what is different from version 0.3.
-- Work on the code: `go test ./...` runs the tests, and `bash scripts/build-app.sh` builds the app without an install.
+- Work on the code: `go test -timeout 30m ./...` runs the tests, and `bash scripts/build-app.sh` builds the app without
+  an install.
 - [MIT license](LICENSE)

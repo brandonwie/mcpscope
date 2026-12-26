@@ -25,7 +25,7 @@ func setupServe(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
 	stateDir := fs.String("state-dir", manifest.DefaultStateDir(), "`folder` for the socket, the encrypted vault and the backups")
 	listen := fs.String("listen", "", "`address` for the agents, on this computer only (default: base_url in the manifest)")
-	socket := fs.String("socket", "", "`file` of the control socket (default: socket_path in the manifest)")
+	socket := fs.String("socket", "", "`file` of the control socket (default: run/mcpscope.sock in the state folder, or socket_path in the manifest if you changed it)")
 	return func([]string) error {
 		if err := checkOldHome(*path); err != nil {
 			return err
