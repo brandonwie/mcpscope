@@ -31,6 +31,15 @@ func TestTheReviewBeginsWithTheTokenInGit(t *testing.T) {
 	if _, err := renderer.Render(m, renderer.Options{EnsureExclude: true}); err != nil {
 		t.Fatal(err)
 	}
+	review := func() *Report {
+		t.Helper()
+		rep, err := Run(Options{Manifest: m, HomeDir: home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		AddBlockedFiles(rep, m)
+		return rep
+	}
 	for _, c := range []struct{ rules, text, remediation string }{
 		{"", "web-app is already connected. Its config files point to MCPScope. Test a server to be sure.", ""},
 		{"!.opencode/opencode.json\n", "web-app is already connected. But Git sees the access token of MCPScope in one of its files.",
@@ -41,11 +50,7 @@ func TestTheReviewBeginsWithTheTokenInGit(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(web, ".gitignore"), []byte(c.rules), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		rep, err := Run(Options{Manifest: m, HomeDir: home})
-		if err != nil {
-			t.Fatal(err)
-		}
-		AddBlockedFiles(rep, m)
+		rep := review()
 		if r := rep.Repos[0]; r.Explanation != c.text {
 			t.Errorf("%q: %q, not %q", c.rules, r.Explanation, c.text)
 		}
@@ -56,6 +61,27 @@ func TestTheReviewBeginsWithTheTokenInGit(t *testing.T) {
 		}
 		if len(rep.Repos[0].Conflicts) == 0 != (c.rules == "") {
 			t.Errorf("%q: %+v", c.rules, rep.Repos[0])
+		}
+	}
+
+	// A file that somebody added to Git also has the finding about files that a team shares. Its command keeps them.
+	if err := os.WriteFile(filepath.Join(web, ".gitignore"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", web, "add", "-f", ".mcp.json").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const advice = "Repair it with: git -C ~/web-app rm --cached -f .mcp.json && mcpscope adopt ~/web-app"
+	rep := review()
+	if text := "web-app is already connected. But Git sees the access token of MCPScope in one of its files. MCPScope does not change .mcp.json, because it is shared in Git. " + advice; rep.Repos[0].Explanation != text {
+		t.Errorf("%q, not %q", rep.Repos[0].Explanation, text)
+	}
+	if n := len(rep.Conflicts) + len(rep.Repos[0].Conflicts); n != 4 {
+		t.Errorf("%d findings: %+v", n, rep.Conflicts)
+	}
+	for _, found := range append(rep.Conflicts, rep.Repos[0].Conflicts...) {
+		if found.Remediation != advice {
+			t.Errorf("%+v\nwant %q", found, advice)
 		}
 	}
 }

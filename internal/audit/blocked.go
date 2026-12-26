@@ -36,6 +36,7 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 			rep.addBlocked(r, c)
 			if a.Exposed {
 				exposed++
+				r.correct(a, rep.Conflicts)
 			}
 		}
 		if exposed == 1 {
@@ -52,6 +53,20 @@ func (rep *Report) addBlocked(r *RepoAudit, c ShadowConflict) {
 	r.Conflicts = append(r.Conflicts, c)
 	rep.Conflicts = append(rep.Conflicts, c)
 	rep.Summary.CriticalCount++
+}
+
+// correct also gives the way out for a file with the access token to the finding about a file that is shared in Git.
+// The usual one gives the agent its servers in another way, and then the token stays in Git.
+func (r *RepoAudit) correct(a renderer.Action, all []ShadowConflict) {
+	advice := words.Printable(a.Advice())
+	for _, list := range [][]ShadowConflict{r.Conflicts, all} {
+		for i, c := range list {
+			if c.Code == "git_tracked_team_config" && c.RepoConfigPath == a.Path {
+				r.Explanation = strings.Replace(r.Explanation, c.Remediation, advice, 1)
+				list[i].Remediation = advice
+			}
+		}
+	}
 }
 
 // names reports whether another finding tells the same about a file already, with a way out.
