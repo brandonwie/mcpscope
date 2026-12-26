@@ -79,6 +79,10 @@ final class PageBackend: PartialBackend {
     /// Like the real command, this one ends with an error when it has left a file alone.
     func render(repo: String) async throws {
         try run("render \(repo)")
+        // A refusal leaves the other files of this repository up to date.
+        for i in files.indices where files[i].repo == repo && ["drift", "would_update"].contains(files[i].status) {
+            files[i].status = "unchanged"
+        }
         guard files.contains(where: { $0.repo == repo && $0.status.hasPrefix("refused") }) else { return }
         throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: could not write 1 file\n")
     }
