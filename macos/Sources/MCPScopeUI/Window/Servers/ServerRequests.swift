@@ -10,7 +10,7 @@ struct ServerRequests: View {
 
     var body: some View {
         let names = store.namesByBrokerID
-        let events = Array(store.activity.events.lazy.filter { $0.server == server.brokerKey }.prefix(Self.count))
+        let events = store.requests(store.activity.events, to: server.name).prefix(Self.count)
         PageSection("Recent Requests") {
             if events.isEmpty {
                 Text(nothing).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
