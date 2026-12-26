@@ -444,7 +444,7 @@ func (w *stdioLogWriter) close() {
 
 func (w *stdioLogWriter) openLocked(trunc bool) error {
 	if !w.dirReady {
-		if err := os.MkdirAll(filepath.Dir(w.file), 0700); err != nil {
+		if err := manifest.PrivateDir(filepath.Dir(w.file)); err != nil {
 			return err
 		}
 		w.dirReady = true

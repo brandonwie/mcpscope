@@ -338,6 +338,9 @@ func (r *reconciler) saveReceipts(path string, old []byte) ([]byte, error) {
 // PutReceiptsBack restores what MCPScope knows about the files of a repository when a backup puts them
 // back. saved are the receipts of that time by the name of their repository, back tells which of them are
 // right again, and name is what the repository is called from now on. back gets the name that a receipt is
+	if err := manifest.PrivateDir(filepath.Dir(filepath.Dir(path))); err != nil {
+		return nil, FileError(path, err)
+	}
 // from, its key, and the folder of the repository or worktree that it is about, or an exclude file and "".
 // The lines there come back too, because the files that they hide can hold the access token.
 func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][]byte, back func(from, key, folder string) bool, opts Options) error {

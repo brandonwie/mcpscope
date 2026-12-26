@@ -172,10 +172,10 @@ func TestWritersTellTheRunningService(t *testing.T) {
 		line := tc.line
 		if strings.Contains(line, "BACKUP") {
 			records, err := os.ReadDir(manifest.BackupsDir(home))
-			if err != nil || len(records) != 2 {
+			if err != nil || len(records) != 3 { // the first one is .gitignore
 				t.Fatal(records, err)
 			}
-			line = strings.Replace(line, "BACKUP", records[1].Name(), 1) // the newest
+			line = strings.Replace(line, "BACKUP", records[2].Name(), 1) // the newest
 		}
 		mu.Lock()
 		saw, calls = nil, nil

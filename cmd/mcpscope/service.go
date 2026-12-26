@@ -197,7 +197,7 @@ func manageSystemd(s serviceStatus, install bool) error {
 		}
 		return systemctl("daemon-reload")
 	}
-	if err := os.MkdirAll(manifest.LogsDir(manifest.DefaultStateDir()), 0700); err != nil {
+	if err := manifest.PrivateDir(manifest.LogsDir(manifest.DefaultStateDir())); err != nil {
 		return err
 	}
 	var old []byte
@@ -377,7 +377,7 @@ func waitServiceSocketAlive() {
 func manageService(s serviceStatus, install bool) error {
 	domain := serviceDomain()
 	if install {
-		if err := os.MkdirAll(manifest.LogsDir(manifest.DefaultStateDir()), 0700); err != nil {
+		if err := manifest.PrivateDir(manifest.LogsDir(manifest.DefaultStateDir())); err != nil {
 			return err
 		}
 	}
