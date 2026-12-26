@@ -49,7 +49,9 @@ func (r *Report) add(c CheckResult) {
 func RunFile(ctx context.Context, path string) *Report {
 	m, err := manifest.Load(path)
 	if err == nil {
-		return Run(ctx, m)
+		rep := Run(ctx, m)
+		rep.checkStopped(path)
+		return rep
 	}
 	rep := &Report{OK: true, Checks: []CheckResult{}}
 	rep.add(badSettings(path, err))
@@ -230,6 +232,14 @@ func (r *Report) checkLost(m *manifest.Manifest) {
 	}
 	if len(list) > 0 {
 		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
+}
+
+// checkStopped names each change that somebody stopped in the middle, when it left something to do. Its own report never
+// came, and the config files can be fine without what it took.
+func (r *Report) checkStopped(path string) {
+	for _, u := range migrate.UnfinishedChanges("", path) {
+		r.add(CheckResult{"change.stopped", "warn", "a change was stopped in the middle", u.Note, u.Repair})
 	}
 }
 

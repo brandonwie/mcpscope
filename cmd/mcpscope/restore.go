@@ -56,6 +56,7 @@ func setupRestore(fs *flag.FlagSet) action {
 		printRestore(rep, rec, backups)
 		if m, _ := loadManifest(path); m != nil {
 			sayStopped(m, rec.RepoSlug)
+			sayUnfinished(*stateDir, path, rec.RepoPath) // one that this restore did not put behind it
 		}
 		return nil
 	}

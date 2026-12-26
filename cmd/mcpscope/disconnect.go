@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"flag"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func setupRemoveRepo(fs *flag.FlagSet) action {
 		}
 		repo, ok := m.Repos[args[0]]
 		if !ok {
-			return unknownRepo(m, args[0])
+			return cmp.Or(leftBehind(*path, args[0]), unknownRepo(m, args[0]))
 		}
 		rep, err := migrate.Disconnect(migrate.DisconnectOptions{ManifestPath: *path, Slug: args[0], Clean: *clean})
 		if err != nil {

@@ -46,6 +46,9 @@ func setupRemove(fs *flag.FlagSet) action {
 			err = printJSON(rep)
 		} else {
 			printRemoval(rep, m)
+			if len(rep.Repos) > 0 {
+				sayUnfinished(*state, *path, foldersOf(m, rep.Repos...)...)
+			}
 		}
 		if late != nil {
 			warn("Agents that run now can still reach %s, because %s\n", name, late)

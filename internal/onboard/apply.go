@@ -61,6 +61,12 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 	}
 	r := &ApplyResult{DryRun: o.DryRun, ImportedServers: []string{}, VaultedServers: []string{}, SkippedServers: []string{}, PrunedGlobal: []string{}, Warnings: []string{}}
 	var cfg manifest.BrokerConfig
+	before := []string{} // what an import before this one left
+	for _, u := range migrate.UnfinishedChanges(o.StateDir, o.ManifestPath) {
+		if u.RepoPath == "" {
+			before = append(before, u.Note+" "+u.Repair)
+		}
+	}
 	apply := func() error {
 		i, err := inspect(o.Options)
 		if err != nil {
@@ -69,7 +75,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 		if o.PlanSHA != "" && o.PlanSHA != i.plan.PlanSHA256 {
 			return errors.New("the list changed since you looked, so nothing was imported: check it and import again (onboarding plan SHA mismatch)")
 		}
-		r.PlanSHA256, r.Warnings = i.plan.PlanSHA256, i.plan.Warnings
+		r.PlanSHA256, r.Warnings = i.plan.PlanSHA256, append(before, i.plan.Warnings...)
 		changes, err := i.prepare(o, r)
 		if err != nil {
 			return err

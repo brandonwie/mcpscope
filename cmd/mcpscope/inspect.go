@@ -120,10 +120,12 @@ func setupAudit(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
+		var about []string
 		if target != "" {
 			if target, err = auditFolder(m, target); err != nil {
 				return err
 			}
+			about = append(about, target)
 		}
 		rep, err := audit.Run(audit.Options{RepoPath: target, Manifest: m})
 		if err != nil {
@@ -157,6 +159,7 @@ func setupAudit(fs *flag.FlagSet) action {
 			list(r.Conflicts)
 		}
 		list(gone)
+		sayUnfinished(manifest.DefaultStateDir(), *path, about...)
 		p.Printf("%s, %s.\n", count(rep.Summary.CriticalCount, "problem", "problems"), count(rep.Summary.WarningCount, "warning", "warnings"))
 		return nil
 	}
@@ -409,6 +412,7 @@ func setupDoctor(fs *flag.FlagSet) action {
 }
 
 var checkNames = map[string]string{
+	"change.stopped":    "changes",
 	"manifest.validate": "settings", "vault.open": "key store", "vault.save": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
 	"render.drift": "config files", "render.lost": "config files", "codex.servers": "Codex", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
 }
