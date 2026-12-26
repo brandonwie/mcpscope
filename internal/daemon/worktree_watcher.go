@@ -244,6 +244,7 @@ type syncPass struct {
 	news    broker.Unwritten // the first one that the activity does not know
 	exposed int              // files in which Git sees the access token
 	updated int              // files
+	found   []string         // what else came out, see renderer.Report.News
 	took    time.Duration
 
 	git map[string]gitLook // see repoSync
@@ -406,6 +407,7 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 	})
 	p.took += time.Since(started)
 	if rep != nil {
+		p.found = append(p.found, rep.News()...)
 		p.updated += len(slices.DeleteFunc(rep.Actions, func(a renderer.Action) bool { return a.Status != "updated" }))
 	}
 	switch {
@@ -479,7 +481,8 @@ func (p *syncPass) folders() int {
 }
 
 // recordSync tells the activity about a new problem, about new files, and when all is right
-// again. Everything else is no news.
+// again. With new files it also says what Git can do with those of the owner from then on, because no command
+// ran that could say it. Everything else is no news.
 func (d *Daemon) recordSync(slug string, p *syncPass) {
 	// Older clients look for the repository in Server.
 	ev := ActivityEvent{Server: slug, Repo: slug, Method: "worktree/sync", LatencyMS: p.took.Milliseconds()}
@@ -494,7 +497,7 @@ func (d *Daemon) recordSync(slug string, p *syncPass) {
 		}
 	case p.updated > 0:
 		ev.StatusCode, ev.CacheStatus = 200, "SKIP"
-		ev.Tool = fmt.Sprintf("%d attachment(s) updated", p.updated)
+		ev.Tool = strings.Join(append([]string{fmt.Sprintf("%d attachment(s) updated", p.updated)}, p.found...), ". ")
 	case len(p.known) > 0 && len(p.wrong) == 0:
 		ev.StatusCode, ev.CacheStatus = 200, "SKIP"
 		ev.Tool = "the config files are right again"
