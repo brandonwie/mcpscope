@@ -69,11 +69,12 @@ func setupRender(fs *flag.FlagSet) action {
 					say("%s: %s. %s\n", tilde(a.Path), a.Detail, a.Advice())
 				}
 			}
-			sayUnfinished(manifest.DefaultStateDir(), *path, foldersOf(m, splitList(*repo)...)...)
+			folders := foldersOf(m, splitList(*repo)...)
+			sayUnfinished(manifest.DefaultStateDir(), *path, folders...)
 			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
 			sayStopped(m, slugs...) // although the files are as they should be
 			for _, lost := range migrate.LostSinceStop("") {
-				if *repo == "" || renderer.SameFolder(lost.RepoPath, m.Repos[*repo].Path) {
+				if *repo == "" || slices.ContainsFunc(folders, func(dir string) bool { return renderer.SameFolder(lost.RepoPath, dir) }) {
 					sayNotes([]string{lost.Note + " " + lost.Repair})
 				}
 			}

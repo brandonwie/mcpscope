@@ -139,3 +139,29 @@ func TestLostServersOfARemovedWorktree(t *testing.T) {
 		t.Errorf("%+v", rep)
 	}
 }
+
+func TestRenderForOneRepoNamesWhatWasLostAfterAStop(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	file := filepath.Join(home, "mobile-app", ".mcp.json")
+	writeFile(t, file, `{"mcpServers":{"figma":{"command":"figma"}}}`)
+	id := restoreID(t, succeeds(t, "adopt mobile-app --servers notion"))
+	path := filepath.Join(manifest.BackupsDir(home), id, "receipt.json")
+	rec := decode[map[string]any](t, readFile(t, path))
+	delete(rec, "completed_at")
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, string(raw))
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"render", "--check"}, {"render", "--check", "--repo", "mobile-app"}} {
+		out, _ := captureRun(t, args...)
+		if !strings.Contains(out, "mcpscope restore "+id) {
+			t.Errorf("%v did not name the backup: %s", args, out)
+		}
+	}
+}
