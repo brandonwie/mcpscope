@@ -308,7 +308,7 @@ func printPlan(p *term.Printer, plan *onboard.Plan, o onboard.ApplyOptions) {
 func printImport(p *term.Printer, r *onboard.ApplyResult) {
 	verb := "Imported"
 	if r.DryRun {
-		verb = "Would import"
+		verb = "Preview only. No files changed. Would import"
 	}
 	p.Printf("%s %s.\n", verb, count(len(r.ImportedServers), "server", "servers"))
 	for _, row := range []struct {
@@ -316,7 +316,7 @@ func printImport(p *term.Printer, r *onboard.ApplyResult) {
 		names []string
 	}{
 		{"imported", r.ImportedServers}, {"key in the vault", r.VaultedServers},
-		{"skipped", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
+		{"skipped for import", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
 	} {
 		if len(row.names) > 0 {
 			p.Printf("  %s: %s\n", row.label, join(row.names))

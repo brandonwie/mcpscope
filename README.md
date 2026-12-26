@@ -95,11 +95,11 @@ web-app  ~/dev/web-app  all agents
   same name or its own key can interfere. Save any key you need before using `codex mcp remove <server>`.
   It removes the server and its keys from Codex in every folder. Also check profiles and settings in subfolders.
   A repository switch can override a global “off” in Codex. Use `mcpscope off notion` to turn it off here.
-- **Import leaves the originals in place.** Other repositories can still use them. To remove imported remote
-  servers from Claude Code, Codex and Antigravity after a backup, choose that option in **Connect** or use
-  `mcpscope onboard --apply --prune-global`. Local servers stay. To remove global copies for just the servers
-  of one repository, preview `mcpscope adopt ~/dev/web-app --prune-global --dry-run`. Review which other repositories
-  lose access before proceeding with `--confirm prune`.
+- **Import leaves the originals in place.** To remove global copies from Claude Code, Codex and Antigravity,
+  preview `mcpscope onboard --dry-run --prune-global`. This can remove remote servers you imported earlier,
+  even if the import skips them this time. Local servers stay. Review what other repositories will lose before
+  running `mcpscope onboard --apply --prune-global`. For just the servers of one repository, preview
+  `mcpscope adopt ~/dev/web-app --prune-global --dry-run` and review the warning before using `--confirm prune`.
 - **Import reads** Claude Code, Codex, Antigravity, Cursor, VS Code and Claude Desktop. For remote servers with keys,
   choose **Also store the keys** or add `--vault-headers`. MCPScope encrypts those keys. It skips local servers with keys.
 - **If connecting would replace your own entries**, review the plan before adding `--takeover-foreign`. It backs up

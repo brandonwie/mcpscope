@@ -144,8 +144,10 @@ func setupCommands() []command {
 		{
 			name: "onboard", setup: setupOnboard,
 			summary: "Import the servers that your agents already have",
-			about: `Review the plan first. It reads the global settings of Claude Code, Codex, Antigravity, Cursor,
-VS Code and Claude Desktop. With --apply, the service can contact imported servers right away.`,
+			about: `Without --apply, review servers from Claude Code, Codex, Antigravity, Cursor, VS Code and Claude
+Desktop. With --apply, the service can contact imported servers right away. --prune-global can
+remove global copies even when a server is already in MCPScope and skipped for import.
+Repeat any --manifest and --state-dir options when applying a plan. Use the same --state-dir to undo it.`,
 			example: "mcpscope onboard --apply --servers notion,linear",
 		},
 		{
