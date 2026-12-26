@@ -46,7 +46,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		switch now, loadErr := manifest.Load(path); {
 		case errors.Is(loadErr, os.ErrNotExist):
 			return save()
-		case !force && errors.Is(loadErr, manifest.ErrNewer):
+		case errors.Is(loadErr, manifest.ErrNewer): // also with force: they are not damaged, and no backup could keep them
 			return loadErr
 		case !force && loadErr != nil:
 			return fmt.Errorf("there is already a manifest, but MCPScope cannot read it. Repair it, or start over with --force, which keeps the old file: %w", loadErr)
