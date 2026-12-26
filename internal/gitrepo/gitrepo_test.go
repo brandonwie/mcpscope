@@ -43,6 +43,7 @@ func TestLocate(t *testing.T) {
 	// A submodule has a .git file too, but it is a repository of its own.
 	write(at("web-app", "vendor", "lib", ".git"), "gitdir: ../../.git/modules/lib\n")
 	write(at("web-app", ".git", "modules", "lib", "HEAD"), "ref: refs/heads/main\n")
+	write(at("web-app", ".git", "modules", "lib", "config"), "[core]\n\tworktree = ../../../vendor/lib\n")
 	git(root, "clone", "-q", "--bare", at("web-app"), at("bare", ".git"))
 	git(at("bare"), "worktree", "add", "-q", at("bare", "main-copy"), "fix")
 	write(at("notes", "todo.txt"), "x")

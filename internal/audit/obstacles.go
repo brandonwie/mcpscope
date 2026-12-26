@@ -212,6 +212,8 @@ func (f *folder) connectInstead() string {
 	switch {
 	case scanner.HoldsHome(f.RepoPath):
 		return "This is your home folder. Its settings belong to all your projects."
+	case f.GitRoot == "" && f.borrowed() != "":
+		return "This folder is not a repository of its own. " + f.borrowed()
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return "This folder belongs to a repository that is not in its old place any more. " + f.lostRepository()
 	case f.GitRoot == "":
@@ -233,6 +235,15 @@ func (f *folder) connectInstead() string {
 }
 
 func (f *folder) inGitRoot() bool { return f.GitRoot == f.RepoPath }
+
+// borrowed says to which repository the folder leads whose .git is not its own, and what to do, or "".
+func (f *folder) borrowed() string {
+	var other *gitrepo.Borrowed
+	if _, err := gitrepo.Locate(f.RepoPath); !errors.As(err, &other) {
+		return ""
+	}
+	return fmt.Sprintf("Its .git leads into the Git folder of %s, and MCPScope does not write into another repository. To connect this folder itself, remove its .git and run `git init` there.", words.Path(other.Folder))
+}
 
 // lostRepository says how to bring a worktree back whose repository somebody moved, or "".
 func (f *folder) lostRepository() string {

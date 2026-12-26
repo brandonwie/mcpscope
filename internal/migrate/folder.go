@@ -44,9 +44,12 @@ func CheckFolder(m *manifest.Manifest, stateDir, path, name string, readOnly boo
 	if err == nil && isHome(place.Top) && !isHome(f.Path) { // somebody keeps the settings of the home folder in Git
 		err = gitrepo.ErrNotGit
 	}
+	var borrowed *gitrepo.Borrowed
 	switch {
 	case isHome(f.Path) && !f.Known && !readOnly:
 		return f, fmt.Errorf("%w: %s is your home folder. Agents use the files there for all your work, so connect the repositories in it one by one", ErrWrongFolder, renderer.Tilde(f.Path))
+	case errors.As(err, &borrowed) && !readOnly:
+		return f, fmt.Errorf("%w: the .git of %s leads into the Git folder of %s, so it is not a repository of its own. MCPScope would write into that other repository. To connect the folder itself, remove its .git and run `git init` there", ErrWrongFolder, renderer.Tilde(f.Path), renderer.Tilde(borrowed.Folder))
 	case errors.Is(err, gitrepo.ErrNotGit) && !readOnly:
 		return f, fmt.Errorf("%w: %s is not a Git repository. MCPScope needs Git to keep its access token out of your commits. Run `git init` there first, or connect it read only with --shadow", ErrWrongFolder, renderer.Tilde(f.Path))
 	case err != nil && !errors.Is(err, gitrepo.ErrNotGit):

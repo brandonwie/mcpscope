@@ -8,10 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// ErrNotGit reports a folder outside every Git working tree.
+// ErrNotGit reports a folder outside every Git working tree. See Borrowed for one that has only the .git of another one.
 var ErrNotGit = errors.New("not inside a Git repository")
 
 // Place is the position of a folder in Git. Paths are absolute and without symlinks.
@@ -34,7 +35,11 @@ func Locate(dir string) (Place, error) {
 		return Place{}, err
 	}
 	for {
-		if common, linked := CommonDir(top); common != "" {
+		common, linked, other := look(top)
+		if other != "" {
+			return Place{}, &Borrowed{other}
+		}
+		if common != "" {
 			place := Place{Top: top, Main: top, Common: common}
 			// A bare main repository has no working tree of its own.
 			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
@@ -62,22 +67,31 @@ func (p Place) Below(dir string) (string, error) {
 
 // CommonDir returns the Git folder that all working trees of the repository at root share,
 // and whether root is a linked worktree. It returns "" when root is not the root of a
-// working tree.
+// working tree, and when it is Borrowed.
 func CommonDir(root string) (dir string, linked bool) {
+	dir, linked, other := look(root)
+	if other != "" {
+		return "", false
+	}
+	return dir, linked
+}
+
+// look finds the Git folder of the working tree at root, and the other working tree to which that belongs: see owner.
+func look(root string) (common string, linked bool, other string) {
 	own := gitDir(root)
 	if own == "" {
-		return "", false
+		return "", false, ""
 	}
 	if _, err := os.Stat(filepath.Join(own, "HEAD")); err != nil {
-		return "", false
+		return "", false, ""
 	}
-	if common := ReadPath(filepath.Join(own, "commondir"), ""); common != "" {
-		if real, err := filepath.EvalSymlinks(common); err == nil {
-			common = real
-		}
-		return common, true
+	if common = ReadPath(filepath.Join(own, "commondir"), ""); common == "" {
+		return own, false, owner(root, own, own)
 	}
-	return own, false
+	if real, err := filepath.EvalSymlinks(common); err == nil {
+		common = real
+	}
+	return common, true, owner(root, own, common)
 }
 
 // gitDir returns the Git folder of the working tree at root alone, or "".
@@ -112,23 +126,44 @@ func ReadPath(file, prefix string) string {
 
 // isBare reports whether Git says that a repository has no main working tree. A missing index does not tell it,
 // because a clone without a checkout has none either.
-func isBare(common string) bool {
-	on := map[string]bool{}
+func isBare(common string) bool { return isOn(settings(common)["core.bare"]) }
+
+func isOn(value string) bool {
+	return !slices.Contains([]string{"", "false", "no", "off", "0"}, strings.ToLower(value))
+}
+
+// settings returns the settings of a Git folder by their names in small letters. A name alone is on.
+func settings(common string) map[string]string {
+	found := map[string]string{}
 	for _, file := range []string{"config", "config.worktree"} {
-		if file != "config" && !on["extensions.worktreeconfig"] {
+		if file != "config" && !isOn(found["extensions.worktreeconfig"]) {
 			break // Git reads the settings of the main working tree alone only after this one
 		}
 		text, _ := os.ReadFile(filepath.Join(common, file))
 		section := ""
 		for _, line := range strings.Split(string(text), "\n") {
-			line, _, _ = strings.Cut(strings.ReplaceAll(line, ";", "#"), "#")
 			if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
 				section, line, _ = strings.Cut(line[1:], "]")
 			}
 			name, value, given := strings.Cut(line, "=")
-			value = strings.ToLower(strings.Trim(value, " \t\""))
-			on[strings.ToLower(section+"."+strings.TrimSpace(name))] = !given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)
+			if value = strings.TrimSpace(value); !given || strings.ContainsAny(name, "#;") {
+				name, value = beforeNote(name), "true"
+			} else if strings.HasPrefix(value, `"`) { // Git writes a path with a # like this
+				quoted, _ := strconv.QuotedPrefix(value)
+				value, _ = strconv.Unquote(quoted)
+			} else {
+				value = beforeNote(value)
+			}
+			found[strings.ToLower(section+"."+strings.TrimSpace(name))] = value
 		}
 	}
-	return on["core.bare"]
+	return found
+}
+
+// beforeNote returns a line without the comment behind it.
+func beforeNote(line string) string {
+	if i := strings.IndexAny(line, "#;"); i >= 0 {
+		line = line[:i]
+	}
+	return strings.TrimSpace(line)
 }

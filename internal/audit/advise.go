@@ -82,6 +82,8 @@ func (f *folder) connected() string {
 		return fmt.Sprintf("%s is your home folder. Its settings belong to all your projects, so disconnect it with: mcpscope remove-repo %s --clean", f.Slug, f.Slug)
 	case len(f.repo.Vendors) == 0:
 		return f.Slug + " is already connected read only. MCPScope changes no files here."
+	case f.GitRoot == "" && f.borrowed() != "":
+		return f.Slug + " is connected, but its folder is not a repository of its own. " + f.borrowed()
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return f.Slug + " is connected, but its repository is not in its old place any more. " + f.lostRepository()
 	case f.GitRoot == "":

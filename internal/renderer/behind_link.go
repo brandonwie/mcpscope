@@ -51,7 +51,8 @@ func (r *reconciler) moved(wt, v string) string {
 // there, or does not say so. A file that is in no repository is shared by nobody.
 func whyShared(path string) string {
 	dir := filepath.Dir(path)
-	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) || errors.Is(err, os.ErrNotExist) {
+	var other *gitrepo.Borrowed // Git works in such a folder too
+	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) && !errors.As(err, &other) || errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
 	tracked, err := GitTracked(dir, filepath.Base(path))
