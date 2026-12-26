@@ -3,6 +3,7 @@ package manifest
 import (
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -205,14 +206,28 @@ func TestHoldsSecret(t *testing.T) {
 	}
 }
 
-// Each word looked at all words in front of it, so an argument of 1 MB took two minutes.
+// Each word looked at all words in front of it, so an argument of 1 MB took two minutes. Groups in groups, and a list behind
+// a long name, can do the same. A long text may take a bit more work than the same one in 32 parts. Only the work of this
+// process counts, so it does not matter how fast or how busy the computer is.
 func TestRedactCommandIsFastEnoughForLongArguments(t *testing.T) {
-	started := time.Now()
-	RedactCommand("server", []string{strings.Repeat("-pa ", 1<<16)})
-	for _, word := range []string{"-p=a ", "--token ", "token=\"a ", `"tokens":[`, "a://b:c/", `'"`, "\\\""} {
-		RedactCommand("server", []string{strings.Repeat(word, 1<<16/len(word))})
+	worked := func() time.Duration {
+		var used syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(used.Utime.Nano() + used.Stime.Nano())
 	}
-	if spent := time.Since(started); spent > 30*time.Second {
-		t.Errorf("8 long arguments took %v", spent)
+	work := func(begin, end string, size, times int) time.Duration {
+		n, before := size/len(begin+end), worked()
+		for range times {
+			RedactCommand("server", []string{strings.Repeat(begin, n) + strings.Repeat(end, n)})
+		}
+		return worked() - before
+	}
+	for begin, end := range map[string]string{"-pa ": "", "-p=a ": "", "--token ": "", "token=\"a ": "", `"tokens":[`: "", "a://b:c/": "", `'"`: "", "\\\"": "",
+		"--pa": `tokens=[\"`, `"tokens":{`: `,"command":1}`} {
+		if parts, whole := work(begin, end, 1<<10, 32), work(begin, end, 1<<15, 1); whole > 8*parts {
+			t.Errorf("%s: 32 KB took %v, and %v in 32 parts", begin, whole, parts)
+		}
 	}
 }

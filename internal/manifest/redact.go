@@ -151,6 +151,7 @@ var (
 
 // values finds the values behind the names that secretName knows.
 func values(text string) (found []part) {
+	server := 0 // where the last group about a server ends. No other server is in it, so what looks like one is a secret
 	for at := 0; ; {
 		loc := nameRe.FindStringSubmatchIndex(text[at:])
 		if loc == nil {
@@ -159,6 +160,7 @@ func values(text string) (found []part) {
 		first, name := at+loc[2], text[at+loc[2]:at+loc[3]]
 		inQuotes, colon := loc[4] >= 0, text[at+loc[6]] == ':'
 		inAddress := first > 0 && strings.IndexByte("?&#;", text[first-1]) >= 0
+		name = name[max(0, len(name)-200):] // the end of it tells enough, and each text in a list asks for it
 		if decoded, err := url.PathUnescape(name); err == nil {
 			name = decoded
 		}
@@ -172,8 +174,12 @@ func values(text string) (found []part) {
 				found = append(found, part{at + len(quote), at + end})
 			}
 		case groupRe.MatchString(rest) && secretNameRe.MatchString(kebab(name)):
-			var parts []part
-			if parts, end = textsInGroup(name, rest); !inQuotes && len(parts) > 0 {
+			parts, all, aboutServer := textsInGroup(name, rest)
+			if aboutServer && at >= server {
+				server = at + all
+				break // the names in it come next
+			}
+			if end = all; !inQuotes && len(parts) > 0 {
 				parts = []part{{0, end}} // this is no JSON, so there can be more than texts
 			}
 			for _, p := range parts {
@@ -199,13 +205,13 @@ func values(text string) (found []part) {
 	}
 }
 
-// textsInGroup finds the texts in a list or a group with a secret name, and where the group ends. That is 0 when the
-// group is about a server, because the names in it come next.
-func textsInGroup(name, group string) (found []part, end int) {
+// textsInGroup finds the texts in a list or a group with a secret name, where the group ends, and whether it is about a
+// server.
+func textsInGroup(name, group string) (found []part, end int, server bool) {
 	for depth := 0; ; {
 		loc := groupPartRe.FindStringIndex(group[end:])
 		if loc == nil {
-			return found, len(group)
+			return found, len(group), server
 		}
 		start, sign := end+loc[0], group[end+loc[0]:end+loc[1]]
 		end += loc[1]
@@ -214,16 +220,14 @@ func textsInGroup(name, group string) (found []part, end int) {
 			depth++
 		case "]", "}":
 			if depth--; depth == 0 {
-				return found, end
+				return found, end, server
 			}
 		default:
 			close := start + endOfQuote(group[start:], sign)
 			text := part{end, close}
 			end = min(close+len(sign), len(group))
 			isName := strings.HasPrefix(strings.TrimLeft(group[end:], " \t\r\n"), ":")
-			if isName && depth == 1 && serverPartRe.MatchString(group[text.start:text.end]) {
-				return nil, 0
-			}
+			server = server || isName && depth == 1 && serverPartRe.MatchString(group[text.start:text.end])
 			if !isName && !plainValue(name, group[text.start:text.end]) {
 				found = append(found, text)
 			}

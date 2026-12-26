@@ -204,6 +204,7 @@ func TestNamesThatLookLikeTheNameOfAKey(t *testing.T) {
 	}
 	for text, want := range map[string]string{
 		`{"my-secret": {"command": "npx", "env": {"API_KEY": "` + key + `"}}}`: `{"my-secret": {"command": "npx", "env": {"API_KEY": "[REDACTED]"}}}`,
+		`{"my-secret": {"url": "x", "tokens": {"url": "` + key + `"}}}`:        `{"my-secret": {"url": "x", "tokens": {"url": "[REDACTED]"}}}`,
 		`{"secrets": {"github": "` + key + `", "ports": {"url": "x"}}}`:        `{"secrets": {"github": "[REDACTED]", "ports": {"url": "[REDACTED]"}}}`,
 		`{"my-secret": {"value": "` + key + `"}}`:                              `{"my-secret": {"value": "[REDACTED]"}}`,
 	} {
