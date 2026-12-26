@@ -756,6 +756,8 @@ func TestRestoreRefusesEnclosingTrackedFile(t *testing.T) {
 	web := filepath.Join(outer, "web-app")
 	s.must(os.MkdirAll(web, 0o755))
 	s.git(web, "init", "-q", "-b", "main")
+	s.git(web, "config", "user.name", "Test")
+	s.git(web, "config", "user.email", "test@example.com")
 	s.write(filepath.Join(web, "README.md"), "inner\n")
 	s.git(web, "add", "README.md")
 	s.git(web, "commit", "-q", "-m", "inner init")

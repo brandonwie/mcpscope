@@ -356,12 +356,6 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 			r.report.Actions = r.report.Actions[:before]
 		}
 		target := realFile(path)
-		if !wanted && !r.hasFallbackEntries(target, key, wt) {
-			if !r.DryRun && !r.CheckOnly {
-				delete(r.files, key)
-			}
-			return nil
-		}
 		dir := filepath.Dir(target)
 		if !r.DryRun && !r.CheckOnly {
 			var lock string
@@ -372,6 +366,10 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 			}
 			if lock != "" {
 				first = false
+				if !wanted && !r.hasFallbackEntries(target, key, wt) {
+					delete(r.files, key)
+					return nil
+				}
 				reason := "Git is changing this folder at the moment. Try again when it has finished. If no Git command runs here, delete " + lock
 				if !wanted {
 					reason += ", so the entries of MCPScope stay in it"
@@ -389,6 +387,12 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 				return r.refuse("claude", target, "refused_tracked", why, r.withoutCommand("claude"))
 			}
 		} else if why != "" && why != openReason {
+			if !r.hasFallbackEntries(target, key, wt) {
+				if !r.DryRun && !r.CheckOnly {
+					delete(r.files, key)
+				}
+				return nil
+			}
 			reason := why + ", so the entries of MCPScope stay in it"
 			err := r.refuse("claude", target, "refused_tracked", reason, "")
 			if text, readErr := os.ReadFile(target); readErr == nil && HasToken(text) && why == trackedReason {
@@ -422,10 +426,14 @@ func (r *reconciler) hasFallbackEntries(target, key, wt string) bool {
 	doc, err := ParseJSON(raw)
 	if err != nil {
 		_, wrote := r.files[key]
-		return wrote
+		return wrote || ownText.Match(raw)
 	}
 	names, values, err := doc.Entries("projects", wt, "mcpServers")
-	if err != nil || len(names) == 0 {
+	if err != nil {
+		_, wrote := r.files[key]
+		return wrote || ownText.Match(raw)
+	}
+	if len(names) == 0 {
 		return false
 	}
 	rec := r.files[key]
