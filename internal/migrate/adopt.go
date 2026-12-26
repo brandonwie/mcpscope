@@ -474,6 +474,9 @@ func (c *connection) writeFiles() (err error) {
 		return err
 	}
 	c.rep.Notes = append(c.rep.Notes, c.rep.Render.News()...)
+	if note, repair := renderer.Published(c.m, c.folder.Name, c.renderOptions()); note != "" {
+		c.rep.Notes = append(c.rep.Notes, note+" "+repair)
+	}
 	return c.rep.Render.RefusedError()
 }
 

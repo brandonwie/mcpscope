@@ -221,7 +221,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 	return repairs
 }
 
-// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go. It also names
+// places where the access token stays, or where it can go, that Git does not show.
 func (r *Report) checkLost(m *manifest.Manifest) {
 	var notes []string
 	list := migrate.Lost(m, "")
@@ -230,6 +231,11 @@ func (r *Report) checkLost(m *manifest.Manifest) {
 	}
 	if len(list) > 0 {
 		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
+	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
+		if note, repair := renderer.Published(m, slug, renderer.Options{}); note != "" {
+			r.add(CheckResult{"render.published", "warn", "npm publish would send the access token: " + slug, note, repair})
+		}
 	}
 }
 
