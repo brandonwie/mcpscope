@@ -429,7 +429,7 @@ func (c *Client) Activity(ctx context.Context) ([]ActivityEvent, error) {
 	return res.Activities, nil
 }
 
-// BackupsChanged tells readers that a command deleted backups without changing the manifest.
+// BackupsChanged tells readers that the list changed, even when the manifest stayed the same.
 func (c *Client) BackupsChanged(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/backups/changed", nil, nil)
 }

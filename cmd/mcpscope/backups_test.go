@@ -343,3 +343,27 @@ func TestBackupDeletionTellsOnlyItsService(t *testing.T) {
 		t.Errorf("got %d announcements, want one", changes.Load())
 	}
 }
+
+// Repeating the connection changes no settings, so a manifest reload alone gives readers no news.
+func TestReconnectAnnouncesANewBackup(t *testing.T) {
+	for _, verb := range []string{"adopt", "add-repo"} {
+		t.Run(verb, func(t *testing.T) {
+			home := testHome(t)
+			saveFixture(t, home)
+			t.Chdir(home)
+			line := verb + " mobile-app --vendors claude --servers notion"
+			first := restoreID(t, succeeds(t, line))
+			var changes atomic.Int32
+			fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/backups/changed" {
+					changes.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			})
+			second := restoreID(t, succeeds(t, line))
+			if changes.Load() != 1 || first == second || !slices.Equal(backupIDs(t), []string{second, first}) {
+				t.Errorf("got %d announcements for the new backup", changes.Load())
+			}
+		})
+	}
+}
