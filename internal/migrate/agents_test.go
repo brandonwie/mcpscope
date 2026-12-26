@@ -465,3 +465,26 @@ func TestAnAgentThatLeavesKeepsAnEntryOfTheUser(t *testing.T) {
 		t.Errorf("the report does not say so: %+v", rep.Actions)
 	}
 }
+
+// Somebody can have emptied or deleted a config file before taking its agent out. The exclude line still goes away, so
+// the backup has to know the places of every leaving agent.
+func TestAnAgentCanLeaveWhenItsConfigIsAlreadyEmpty(t *testing.T) {
+	for name, edit := range map[string]func(s *sandbox, path string){
+		"empty":   func(s *sandbox, path string) { s.write(path, "") },
+		"deleted": func(s *sandbox, path string) { s.must(os.Remove(path)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			edit(s, filepath.Join(web, ".codex", "config.toml"))
+			if _, _, err := s.setAgents("web-app", "agy", "claude", "opencode"); err != nil {
+				t.Fatalf("setAgents: %v", err)
+			}
+			if text := s.read(filepath.Join(web, ".git", "info", "exclude")); strings.Contains(text, "/.codex/config.toml") {
+				t.Errorf("the exclude line stayed: %s", text)
+			}
+		})
+	}
+}
