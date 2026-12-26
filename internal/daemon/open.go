@@ -160,8 +160,8 @@ func (d *Daemon) tryWithoutSignIn(ctx context.Context, id string, srv manifest.S
 	switch {
 	case tools != nil && !refused:
 		if d.settle(id, srv, old, st) {
-			st.initMu.Lock()
-			defer st.initMu.Unlock()
+			unlock, _ := st.lockInit(context.Background())
+			defer unlock()
 			d.listen(id, srv, st)
 			return err
 		}

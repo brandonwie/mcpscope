@@ -35,7 +35,7 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 		http.NotFound(w, r)
 		return
 	}
-	if !d.validWorktreeHeader(w, r, slug) {
+	if _, ok := d.worktreeOf(w, r, slug); !ok {
 		return
 	}
 	key := scope{slug, gatewayScopeID}

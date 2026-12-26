@@ -189,7 +189,7 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	u.local = u.st
+	u.local, u.worktree = u.st, wt
 	command, args, env := u.srv.ExpandStdio()
 	words, env, err := stdio.FillIn(append([]string{command}, args...), env, func(name string) (string, bool) {
 		if name == "PATH" {
@@ -391,6 +391,20 @@ func (d *Daemon) dropBridgeLocked(key stdioBridgeKey) {
 	d.changeServerLocked(key.server, func() { delete(d.bridges, key) })
 }
 
+// leave ends the local servers in a worktree that Git removed or made anew, and forgets what they answered. They work
+// in a folder that is gone, also when there is a new one with that name.
+func (d *Daemon) leave(worktree string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, b := range d.bridges {
+		if key.worktree == worktree {
+			d.dropBridgeLocked(key)
+			b.state.cancel()
+		}
+	}
+	d.proxy.forget(func(at place) bool { return at.worktree == worktree })
+}
+
 func (d *Daemon) stdioReleaseFunc(key stdioBridgeKey, b *stdioBridge) func() {
 	return func() {
 		d.mu.Lock()
@@ -510,14 +524,13 @@ func (w *stdioLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (d *Daemon) validWorktreeHeader(w http.ResponseWriter, r *http.Request, slug string) bool {
+// worktreeOf returns the folder that a request is for. It refuses a request that names a wrong one.
+func (d *Daemon) worktreeOf(w http.ResponseWriter, r *http.Request, slug string) (folder string, ok bool) {
 	values := r.Header.Values(worktreeHeader)
-	if len(values) == 0 {
-		return true
-	}
-	if _, err := d.resolveWorktree(slug, values[0]); err != nil || len(values) != 1 {
+	folder, err := d.resolveWorktree(slug, r.Header.Get(worktreeHeader))
+	if len(values) > 1 || len(values) == 1 && err != nil {
 		http.Error(w, "invalid X-MCPScope-Worktree", http.StatusBadRequest)
-		return false
+		return "", false
 	}
-	return true
+	return folder, true
 }

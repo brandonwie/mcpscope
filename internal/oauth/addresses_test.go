@@ -7,8 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/failure"
 )
@@ -216,6 +221,52 @@ func TestOpenBrowserOpensOnlyWebPages(t *testing.T) {
 		if err := OpenBrowser(address); err == nil {
 			t.Errorf("%q was opened", address)
 		}
+	}
+}
+
+// OpenBrowser must reap the child process it starts so sign-ins do not leave zombie entries.
+func TestOpenBrowserReapsChildProcess(t *testing.T) {
+	tool := "open"
+	if runtime.GOOS == "linux" {
+		tool = "xdg-open"
+	} else if runtime.GOOS != "darwin" {
+		t.Skip("darwin/linux only")
+	}
+	dir := t.TempDir()
+	pidsFile := filepath.Join(dir, "pids")
+	stub := filepath.Join(dir, tool)
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho $$ >> \""+pidsFile+"\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const n = 10
+	for range n {
+		if err := OpenBrowser("https://example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pids []string
+	for deadline := time.Now().Add(5 * time.Second); len(pids) < n && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		raw, _ := os.ReadFile(pidsFile)
+		pids = strings.Fields(string(raw))
+	}
+	if len(pids) != n {
+		t.Fatalf("got %d stub pids, want %d", len(pids), n)
+	}
+	zombies := func() int {
+		count := 0
+		for _, pid := range pids {
+			out, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+			if err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
+				count++
+			}
+		}
+		return count
+	}
+	for deadline := time.Now().Add(2 * time.Second); zombies() > 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if left := zombies(); left > 0 {
+		t.Errorf("%d zombie processes left behind by OpenBrowser", left)
 	}
 }
 

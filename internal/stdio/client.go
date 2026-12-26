@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -29,6 +32,11 @@ type Message struct {
 // server that was turned off. The other agents ignore it.
 var Experimental = map[string]any{"codex/tool-catalog-cache": map[string]bool{"cacheable": false}}
 
+type callResult struct {
+	msg Message
+	err error
+}
+
 type Client struct {
 	cancel  context.CancelCauseFunc
 	done    chan struct{}
@@ -38,13 +46,19 @@ type Client struct {
 	initErr error
 	out     chan Message
 
-	mu         sync.Mutex
-	seq        uint64
-	pending    map[string]chan Message
-	byClientID map[string]json.RawMessage
+	mu      sync.Mutex
+	seq     uint64
+	pending map[string]chan callResult
 }
 
+const (
+	maxLine     = 16 << 20
+	oversizeCap = 4096 // bytes kept from start and end of an oversized line to locate "id"
+)
+
 var (
+	// ErrTooLarge reports that a server sent one answer larger than MCPScope reads.
+	ErrTooLarge = fmt.Errorf("the answer is larger than %d MB", maxLine>>20)
 	// errClosedOutput ends a command that still runs but can no longer answer.
 	errClosedOutput = errors.New("the command closed its output")
 	errNoAnswer     = errors.New("the command did not answer in time")
@@ -81,12 +95,11 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	c := &Client{
-		cancel:     cancel,
-		done:       make(chan struct{}),
-		ready:      make(chan struct{}),
-		out:        make(chan Message),
-		pending:    make(map[string]chan Message),
-		byClientID: make(map[string]json.RawMessage),
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		ready:   make(chan struct{}),
+		out:     make(chan Message),
+		pending: make(map[string]chan callResult),
 	}
 	go func() {
 		defer close(c.done)
@@ -136,11 +149,29 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 	}()
 	go func() {
 		defer cancel(errClosedOutput)
-		scan := bufio.NewScanner(stdout)
-		scan.Buffer(make([]byte, 4096), 16<<20)
-		for scan.Scan() {
+		reader := bufio.NewReaderSize(stdout, 64<<10)
+		for {
+			line, tail, err := readLine(reader, maxLine)
+			if errors.Is(err, ErrTooLarge) {
+				// Keep the process alive and fail only the call whose answer passed the limit.
+				if id := extractResponseID(line, tail); id != "" {
+					c.mu.Lock()
+					ch := c.pending[id]
+					c.mu.Unlock()
+					if ch != nil {
+						select {
+						case ch <- callResult{err: ErrTooLarge}:
+						default:
+						}
+					}
+				}
+				continue
+			}
+			if err != nil {
+				return
+			}
 			var msg Message
-			if json.Unmarshal(scan.Bytes(), &msg) != nil {
+			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
 			if msg.Method != "" {
@@ -154,7 +185,7 @@ func Start(parent context.Context, cmd *exec.Cmd, init json.RawMessage, notify f
 			c.mu.Unlock()
 			if ch != nil {
 				select {
-				case ch <- msg:
+				case ch <- callResult{msg: msg}:
 				default:
 				}
 			}
@@ -258,6 +289,9 @@ func (c *Client) StartError() error {
 
 func (c *Client) sendRaw(ctx context.Context, msg Message) error {
 	msg.JSONRPC = "2.0"
+	if err := ctx.Err(); err != nil { // else the select below can still send it
+		return err
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -287,36 +321,18 @@ func (c *Client) Send(ctx context.Context, msg Message) error {
 	return c.sendRaw(ctx, msg)
 }
 
-// CancelRequest rewrites notifications/cancelled params.requestId from the
-// caller's JSON-RPC ID to the child's internal sequence ID and forwards it.
-func (c *Client) CancelRequest(ctx context.Context, msg Message) error {
-	if len(msg.Params) == 0 {
-		return nil
-	}
-	var params map[string]json.RawMessage
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
-		return nil
-	}
-	rawID, ok := params["requestId"]
-	if !ok {
-		return nil
-	}
-	key := string(bytes.TrimSpace(rawID))
-	c.mu.Lock()
-	childID, found := c.byClientID[key]
-	c.mu.Unlock()
-	if !found {
-		return nil
-	}
-	params["requestId"] = childID
-	rewritten, err := json.Marshal(params)
-	if err != nil {
-		return err
-	}
-	msg.Params = rewritten
-	return c.Send(ctx, msg)
+// passOn tells the command that the agent cancelled request id. The command need not go on with it then, and nobody
+// waits for its answer.
+func (c *Client) passOn(why map[string]json.RawMessage, id json.RawMessage) {
+	params := maps.Clone(why)
+	params["requestId"] = id // the agent knows another one
+	raw, _ := json.Marshal(params)
+	ctx, stop := context.WithTimeout(context.Background(), startLimit) // for a command that reads nothing any more
+	defer stop()
+	_ = c.sendRaw(ctx, Message{Method: "notifications/cancelled", Params: raw})
 }
 
+// Call sends a request and waits for its answer. A request whose context ends before the command got it is never sent.
 func (c *Client) Call(ctx context.Context, msg Message) (Message, error) {
 	select {
 	case <-ctx.Done():
@@ -330,25 +346,17 @@ func (c *Client) Call(ctx context.Context, msg Message) (Message, error) {
 }
 
 func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
-	ch := make(chan Message, 1)
+	ch := make(chan callResult, 1)
 	original := msg.ID
-	origKey := string(bytes.TrimSpace(original))
-	hasOrig := origKey != "" && origKey != "null"
 	c.mu.Lock()
 	c.seq++
 	msg.ID, _ = json.Marshal(c.seq)
 	id := string(msg.ID)
 	c.pending[id] = ch
-	if hasOrig {
-		c.byClientID[origKey] = msg.ID
-	}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		delete(c.pending, id)
-		if hasOrig && bytes.Equal(c.byClientID[origKey], msg.ID) {
-			delete(c.byClientID, origKey)
-		}
 		c.mu.Unlock()
 	}()
 	if err := c.sendRaw(ctx, msg); err != nil {
@@ -356,15 +364,147 @@ func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
 	}
 	select {
 	case <-ctx.Done():
+		if why := Cancelled(ctx); why != nil {
+			c.passOn(why, msg.ID)
+		}
 		return Message{}, ctx.Err()
 	case <-c.done:
 		return Message{}, c.endErr
-	case reply := <-ch:
+	case res := <-ch:
+		if res.err != nil {
+			return Message{}, res.err
+		}
 		// An ID alone does not say that the command finished the request.
-		if len(reply.Result) == 0 && len(reply.Error) == 0 {
+		if len(res.msg.Result) == 0 && len(res.msg.Error) == 0 {
 			return Message{}, errors.New("missing JSON-RPC result from the command")
 		}
-		reply.ID = original
-		return reply, nil
+		res.msg.ID = original
+		return res.msg, nil
 	}
+}
+
+// readLine reads one newline-delimited line up to limit bytes (excluding trailing \r\n).
+// When a line exceeds limit, it drains the remainder up to the next newline or EOF and returns
+// its first and last oversizeCap bytes alongside ErrTooLarge so the reader stays synchronized.
+func readLine(r *bufio.Reader, limit int) (head, tail []byte, err error) {
+	var buf []byte
+	tooLarge := false
+	keepTail := func(chunk []byte) {
+		if len(chunk) >= oversizeCap {
+			tail = append(tail[:0], chunk[len(chunk)-oversizeCap:]...)
+			return
+		}
+		if over := len(tail) + len(chunk) - oversizeCap; over > 0 {
+			tail = append(tail[:0], tail[over:]...)
+		}
+		tail = append(tail, chunk...)
+	}
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if rerr == bufio.ErrBufferFull {
+			if !tooLarge {
+				if len(buf)+len(frag) > limit+1 { // +1 in case the final byte before \n is \r
+					if len(buf) < oversizeCap {
+						buf = append(buf, frag[:min(len(frag), oversizeCap-len(buf))]...)
+					}
+					// Copy head into a small slice so the multi-MB buffer can be collected while draining.
+					head = append([]byte(nil), buf[:min(len(buf), oversizeCap)]...)
+					buf = nil
+					keepTail(frag)
+					tooLarge = true
+				} else {
+					buf = append(buf, frag...)
+				}
+			} else {
+				keepTail(frag)
+			}
+			continue
+		}
+		trimmed := bytes.TrimSuffix(frag, []byte("\n"))
+		if tooLarge {
+			keepTail(trimmed)
+			if rerr != nil && rerr != io.EOF {
+				return head, tail, rerr
+			}
+			return head, tail, ErrTooLarge
+		}
+		buf = append(buf, trimmed...)
+		buf = bytes.TrimSuffix(buf, []byte("\r"))
+		if len(buf) > limit {
+			head = append([]byte(nil), buf[:min(len(buf), oversizeCap)]...)
+			tail = append([]byte(nil), buf[max(0, len(buf)-oversizeCap):]...)
+			if rerr != nil && rerr != io.EOF {
+				return head, tail, rerr
+			}
+			return head, tail, ErrTooLarge
+		}
+		if rerr != nil {
+			if rerr == io.EOF && len(buf) > 0 {
+				return buf, nil, nil
+			}
+			return nil, nil, rerr
+		}
+		return buf, nil, nil
+	}
+}
+
+var tailIDPattern = regexp.MustCompile(`(?:}|\]|"|true|false|null|\d)\s*,\s*"id"\s*:\s*(\d+|"(?:[^"\\]|\\.)*")\s*(?:,|\})`)
+
+// extractResponseID finds the top-level JSON-RPC "id" from the head (or tail) of an oversized line.
+func extractResponseID(head, tail []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err == nil && tok == json.Delim('{') {
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				break
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				break
+			}
+			if key == "id" {
+				var raw json.RawMessage
+				if dec.Decode(&raw) == nil {
+					return string(bytes.TrimSpace(raw))
+				}
+				break
+			}
+			if !skipJSONValue(dec) {
+				break
+			}
+		}
+	}
+	if m := tailIDPattern.FindAllSubmatch(tail, -1); len(m) > 0 {
+		return string(m[len(m)-1][1])
+	}
+	return ""
+}
+
+func skipJSONValue(dec *json.Decoder) bool {
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return true
+	}
+	for depth := 1; depth > 0; {
+		t, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if d, ok := t.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return true
 }

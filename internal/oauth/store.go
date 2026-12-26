@@ -51,7 +51,7 @@ func (r TokenRecord) IsExpired(skew time.Duration) bool {
 	if r.ExpiresAt.IsZero() {
 		return false
 	}
-	return time.Now().Add(skew).After(r.ExpiresAt)
+	return time.Now().Round(0).Add(skew).After(r.ExpiresAt.Round(0))
 }
 
 // Store persists TokenRecords encrypted at rest with AES-256-GCM (0700 dir / 0600 files).

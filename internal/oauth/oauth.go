@@ -688,7 +688,7 @@ func (tr *tokenResponse) expiry() time.Time {
 	if tr.ExpiresIn == 0 {
 		return time.Time{}
 	}
-	return time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	return time.Now().Round(0).UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {
@@ -723,17 +723,20 @@ func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, 
 }
 
 // GetValidToken returns a valid bearer token for (serverID, upstreamURL), performing
-// a singleflight refresh-token exchange when expired or forced.
-func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL string, forceRefresh bool) (string, error) {
+// a singleflight refresh-token exchange when expired or when refused matches the stored token.
+// A caller whose older token was rejected after another request already renewed gets the newer
+// token without starting another renewal.
+func (m *Manager) GetValidToken(ctx context.Context, serverID, upstreamURL, refused string) (string, error) {
 	rec, ok := m.Store.Get(serverID, upstreamURL)
 	if !ok || rec.AccessToken == "" {
 		return "", ErrAuthRequired
 	}
-	if !forceRefresh && !rec.IsExpired(90*time.Second) {
+	force := refused != "" && rec.AccessToken == refused
+	if !force && !rec.IsExpired(90*time.Second) {
 		return rec.AccessToken, nil
 	}
 	if rec.RefreshToken == "" || rec.TokenEndpoint == "" || rec.ClientID == "" {
-		if !forceRefresh && !rec.IsExpired(0) {
+		if !force && !rec.IsExpired(0) {
 			return rec.AccessToken, nil
 		}
 		return "", ErrAuthRequired
@@ -917,14 +920,20 @@ func OpenBrowser(rawURL string) error {
 	if u, err := url.Parse(rawURL); err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
 		return fmt.Errorf("%s is not a web address", rawURL)
 	}
+	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", rawURL).Start()
+		cmd = exec.Command("open", rawURL)
 	case "linux":
-		return exec.Command("xdg-open", rawURL).Start()
+		cmd = exec.Command("xdg-open", rawURL)
 	default:
 		return fmt.Errorf("unsupported OS %s for auto-opening browser", runtime.GOOS)
 	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func htmlEscape(s string) string {

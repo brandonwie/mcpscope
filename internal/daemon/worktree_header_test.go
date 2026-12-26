@@ -47,7 +47,8 @@ func TestTheFolderInTheHeader(t *testing.T) {
 	// A client that sends Korean letters as they are still gets an answer.
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
 	r.Header.Set(worktreeHeader, root)
-	if w := httptest.NewRecorder(); !d.validWorktreeHeader(w, r, "web-app") {
-		t.Error(w.Body)
+	w := httptest.NewRecorder()
+	if got, ok := d.worktreeOf(w, r, "web-app"); !ok || got != root {
+		t.Errorf("got %q (%v): %s", got, ok, w.Body)
 	}
 }

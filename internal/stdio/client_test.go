@@ -1,10 +1,14 @@
 package stdio
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,5 +69,69 @@ func TestStoppedCommandIsNoFailure(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, cancel)
 	if _, err := c.Call(context.Background(), Message{Method: "tools/list"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// One oversized line from a local server fails only that call, also when "id" stands at the end,
+// and keeps the child process alive for subsequent calls.
+func TestOversizedLineKeepsProcessAlive(t *testing.T) {
+	dir := t.TempDir()
+	huge := filepath.Join(dir, "huge.txt")
+	if err := os.WriteFile(huge, []byte(strings.Repeat("x", maxLine+1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+n=0
+while read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/*) continue;;
+    *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id";;
+    *huge_head*) printf '{"jsonrpc":"2.0","id":%s,"result":{"text":"' "$id"; cat "` + huge + `"; printf '"}}\n';;
+    *huge_tail*) printf '{"jsonrpc":"2.0","result":{"text":"'; cat "` + huge + `"; printf '"},"id":%s}\n' "$id";;
+    *) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"result":{"n":%d}}\n' "$id" "$n";;
+  esac
+done
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := Start(ctx, exec.Command("/bin/sh", "-c", script), json.RawMessage("{}"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	checkCount := func(want string) {
+		t.Helper()
+		res, err := c.Call(ctx, Message{Method: "tools/call", Params: json.RawMessage(`{"name":"count"}`)})
+		if err != nil || string(res.Result) != want {
+			t.Fatalf("count got %s (%v), want %s", res.Result, err, want)
+		}
+	}
+	checkCount(`{"n":1}`)
+	for _, method := range []string{"huge_head", "huge_tail"} {
+		if _, err := c.Call(ctx, Message{Method: method}); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("%s got %v, want ErrTooLarge", method, err)
+		}
+	}
+	checkCount(`{"n":2}`)
+}
+
+func TestReadLineBoundary(t *testing.T) {
+	const limit = 32
+	exact := strings.Repeat("a", limit)
+	over := strings.Repeat("b", limit+1)
+	r := bufio.NewReaderSize(strings.NewReader(exact+"\r\n"+over+"\nok\n"), 16)
+	line, _, err := readLine(r, limit)
+	if err != nil || string(line) != exact {
+		t.Fatalf("exact line: got %q (%v)", line, err)
+	}
+	if _, _, err := readLine(r, limit); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over line: got %v, want ErrTooLarge", err)
+	}
+	line, _, err = readLine(r, limit)
+	if err != nil || string(line) != "ok" {
+		t.Fatalf("line after oversized: got %q (%v)", line, err)
 	}
 }

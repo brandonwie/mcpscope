@@ -44,13 +44,13 @@ type proxyMemory struct {
 	kept map[*serverState]bool
 	// lists has the tool lists that came in pages so far, see tools.go. Guarded by Daemon.mu.
 	lists map[*serverState]*toolList
-	// whole has the last whole lists of each server, by the repository for a local one, see quiet.go. And
+	// whole has the last whole lists of each server, by the place where a local one runs, see quiet.go. And
 	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
-	whole     map[*serverState]map[string]wholeLists
-	questions map[*serverState]map[string]*toolQuestions
+	whole     map[*serverState]map[place]wholeLists
+	questions map[*serverState]map[place]*toolQuestions
 	askers    sync.Map // by progressOf, see server_messages.go
-	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
-	listLimit, searchLimit, patience time.Duration
+	// For tests. Zero stands for requestLimit, searchLimit, agentPatience, longestCheck and 2s stream pause.
+	listLimit, searchLimit, patience, handshakeLimit, streamPause time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -116,7 +116,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 		return rpcRequest{}, false
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, broker.MaxAnswer))
 	if err != nil {
 		writeRPCError(w, nil, -32700, "failed to read request body")
 		return rpcRequest{}, false
@@ -175,8 +175,11 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if srv.UsesDaemonStdio() && !d.validWorktreeHeader(w, r, slug) {
-		return
+	target := upstream{key: key, srv: srv, st: st, g: g}
+	if srv.UsesDaemonStdio() {
+		if target.worktree, ok = d.worktreeOf(w, r, slug); !ok {
+			return
+		}
 	}
 	req, ok := d.readMCP(w, r, key)
 	if !ok {
@@ -195,7 +198,6 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	ctx, release := g.bind(ctx)
 	defer release()
 	enabled := g.enabled && g.exposure == "native" && g.ctx.Err() == nil
-	target := upstream{key: key, srv: srv, st: st, g: g}
 	authOK, _, _ := d.serverAuthState(serverID, srv)
 	target.account = d.account(serverID, srv)
 	ev := ActivityEvent{Server: serverID, Repo: slug, Method: req.Method, CacheStatus: "SKIP"}
@@ -328,17 +330,18 @@ func (g grant) bind(parent context.Context) (context.Context, context.CancelFunc
 // upstream is a server as one request reaches it. The st of a local server ends with its process
 // child, and local is what stays.
 type upstream struct {
-	child   *stdio.Client
-	local   *serverState
-	key     scope
-	srv     manifest.ServerConfig
-	st      *serverState
-	g       grant
-	check   bool   // the service asks, and not an agent
-	listing bool   // the request is a part of a list that the service reads, see learnList
-	writes  bool   // the request can change something at the server
-	tool    string // that the request calls, or empty
-	account int64  // the one that was signed in when the request came, so nobody gets an answer for another one
+	child    *stdio.Client
+	local    *serverState
+	worktree string // the folder where it runs
+	key      scope
+	srv      manifest.ServerConfig
+	st       *serverState
+	g        grant
+	check    bool   // the service asks, and not an agent
+	listing  bool   // the request is a part of a list that the service reads, see learnList
+	writes   bool   // the request can change something at the server
+	tool     string // that the request calls, or empty
+	account  int64  // the one that was signed in when the request came, so nobody gets an answer for another one
 	// epoch is the one of the cache when the service asked for a tool list, see trust.
 	epoch *uint64
 }
@@ -377,6 +380,9 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 	defer done()
 	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: params})
 	if err != nil {
+		if errors.Is(err, stdio.ErrTooLarge) {
+			return nil, err
+		}
 		if u.child.Started() {
 			err = lostAnswer{err}
 		}
@@ -406,7 +412,7 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 // works ends the problem of a server that answered. A check only asks for the tools, so it does not end
 // the problem of another request.
 func (d *Daemon) works(u upstream, method string) {
-	st := cmp.Or(u.local, u.st)
+	st, home := u.home()
 	var missing bool
 	d.changeServer(u.key.server, st, func() {
 		// A prompt or a call of one of the remaining tools says nothing about the missing page.
@@ -414,10 +420,8 @@ func (d *Daemon) works(u upstream, method string) {
 		if !missing && (!u.check || !d.proxy.kept[st]) {
 			st.lastError = ""
 		}
-		for _, asked := range d.proxy.questions[st] {
-			if asked.now != nil {
-				asked.now.late = false
-			}
+		if asked := d.proxy.questions[st][home]; asked != nil && asked.now != nil {
+			asked.now.late = false
 		}
 	})
 	if !missing {
@@ -523,7 +527,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 // this one went to the server.
 func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypass bool) (raw json.RawMessage, status string, sent bool, err error) {
 	serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
-	key := u.cacheKey("tools/call:"+u.tool, req.Params)
+	key := u.cacheKey("tools/call:"+u.tool, withoutMeta(req.Params))
 	var loads atomic.Bool
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		loads.Store(true)
@@ -532,6 +536,21 @@ func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypas
 	}
 	raw, status, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
 	return raw, status, loads.Load(), err
+}
+
+// withoutMeta drops _meta from tool call parameters for the cache key, because agents put a
+// different call or turn ID there on each call. The forwarded request still carries _meta.
+func withoutMeta(params json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(params, &fields) != nil || fields["_meta"] == nil {
+		return params
+	}
+	delete(fields, "_meta")
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return params
+	}
+	return raw
 }
 
 func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
@@ -646,11 +665,11 @@ var handshake, _ = json.Marshal(map[string]any{
 // of the standard. Whoever looks for them only later can find that another request ended the session in between.
 func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID, proto string, err error) {
 	serverID, srv, st := u.key.server, u.srv, u.st
-	st.initMu.Lock()
-	defer st.initMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	unlock, err := st.lockInit(ctx)
+	if err != nil {
 		return "", "", err
 	}
+	defer unlock()
 
 	st.mu.Lock()
 	hasSess := st.connected
@@ -661,7 +680,10 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID,
 	}
 
 	defer d.asks(u)()
-	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "", "initialize", handshake, false)
+	// Bound the handshake so a 5-minute tool call cannot hold everyone else behind one hung greeting.
+	initCtx, cancel := context.WithTimeout(ctx, cmp.Or(d.proxy.handshakeLimit, longestCheck))
+	defer cancel()
+	raw, sessID, err := d.postUpstreamOnce(initCtx, serverID, srv, "", "", "initialize", handshake, "")
 	var initRes struct {
 		ProtocolVersion string                     `json:"protocolVersion"`
 		Instructions    string                     `json:"instructions"`
@@ -671,7 +693,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID,
 
 	proto = cmp.Or(initRes.ProtocolVersion, "2025-11-25")
 	if err == nil { // a server can still refuse the account or drop the connection here
-		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
+		err = d.postUpstreamNotification(initCtx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() { st.connected = false })
@@ -702,7 +724,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID,
 }
 
 // listen starts the one upstream listener of a negotiated session. It does not depend on the requests
-// of agents, and ends with the state: on kill, logout or removal. It needs st.initMu.
+// of agents, and ends with the state: on kill, logout or removal. It needs st.lockInit.
 func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverState) {
 	if st.stopStream != nil {
 		st.stopStream()
@@ -726,7 +748,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	}
 	params, done := d.followProgress(ctx, serverID, req.Params)
 	defer done()
-	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, false)
+	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, "")
 	if err != nil {
 		// If upstream session expired, re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
@@ -743,7 +765,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			if u.epoch != nil { // this list comes from the new session
 				*u.epoch = d.cache.Epoch(serverID)
 			}
-			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, false)
+			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, "")
 		}
 	}
 	if newSess != "" && newSess != sessID { // the server goes on in another session by itself
@@ -751,7 +773,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		d.toolsChanged(serverID)
 	}
 	var refusal *upstreamRPCError
-	if errors.As(err, &refusal) && (req.Method == "tools/list" || refusal.aboutTheRequest()) {
+	if errors.As(err, &refusal) && (req.Method == "tools/list" || refusal.aboutTheRequest()) || errors.Is(err, stdio.ErrTooLarge) {
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -784,7 +806,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 func isAnswer(err error) bool {
 	var status *statusError
 	var refusal *upstreamRPCError
-	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired) || failure.NotMCP(err.Error())
+	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired) || errors.Is(err, stdio.ErrTooLarge) || failure.NotMCP(err.Error())
 }
 
 // signInMissing reports that the server refused a request because nobody is signed in there. A new
@@ -977,7 +999,7 @@ func inSession(req *http.Request, sessID, proto string) {
 	}
 }
 
-func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
+func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string, params json.RawMessage, refused string) (json.RawMessage, string, error) {
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage(`{}`)
 	}
@@ -996,7 +1018,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
+	if err = d.applyUpstreamAuth(req, serverID, srv, refused); err != nil {
 		return nil, "", err
 	}
 	inSession(req, sessID, proto)
@@ -1018,9 +1040,11 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	if resp.StatusCode == http.StatusUnauthorized && srv.EffectiveAuthTier() == "vaulted_header" {
 		return nil, "", vaultRejected(serverID)
 	}
-	if resp.StatusCode == http.StatusUnauthorized && !refreshed && srv.EffectiveAuthTier() == "broker" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, true)
+	if resp.StatusCode == http.StatusUnauthorized && refused == "" && srv.EffectiveAuthTier() == "broker" {
+		if tok := bearer(req); tok != "" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, tok)
+		}
 	}
 	if err := httpRefusal(resp, serverID, sessID, sentKeys(req, srv)); err != nil {
 		return nil, "", err
@@ -1029,6 +1053,9 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	sessID = cmp.Or(newSess, sessID)
 	rpcResp, err := d.readRPC(ctx, resp, newServerStream(req, serverID, srv, sessID, proto), rpcID)
 	if err != nil {
+		if errors.Is(err, stdio.ErrTooLarge) {
+			return nil, newSess, err
+		}
 		return nil, newSess, d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
 	}
 	if rpcResp.Error != nil {
@@ -1065,7 +1092,7 @@ func sentKeys(req *http.Request, srv manifest.ServerConfig) []string {
 
 // postUpstreamNotification sends a message that gets no answer.
 func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto string, message any) error {
-	for refreshed := false; ; refreshed = true {
+	for refused := ""; ; {
 		payload, _ := json.Marshal(message)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
 		if err != nil {
@@ -1073,7 +1100,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
+		if err = d.applyUpstreamAuth(req, serverID, srv, refused); err != nil {
 			return err
 		}
 		inSession(req, sessID, proto)
@@ -1082,7 +1109,6 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 			return err
 		}
 		refusal := httpRefusal(resp, serverID, "", sentKeys(req, srv))
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
 			return &strangerRefused{resp.StatusCode}
@@ -1093,7 +1119,11 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		if srv.EffectiveAuthTier() == "vaulted_header" {
 			return vaultRejected(serverID)
 		}
-		if refreshed {
+		if refused != "" {
+			return errors.New("upstream rejected OAuth token")
+		}
+		refused = bearer(req)
+		if refused == "" {
 			return errors.New("upstream rejected OAuth token")
 		}
 	}
@@ -1102,7 +1132,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 // scanEvents yields complete SSE data records without waiting for the stream to close.
 func scanEvents(body io.Reader, visit func([]byte) bool) error {
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 4096), 16<<20)
+	scanner.Buffer(make([]byte, 4096), broker.MaxAnswer)
 	var event bytes.Buffer
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -1112,14 +1142,17 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 			}
 			event.Reset()
 		} else if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			if event.Len()+len(data) > 16<<20 {
-				return errors.New("upstream SSE event too large")
+			if event.Len()+len(data) > broker.MaxAnswer {
+				return stdio.ErrTooLarge
 			}
 			event.Write(bytes.TrimPrefix(data, []byte(" ")))
 			event.WriteByte('\n')
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return stdio.ErrTooLarge
+		}
 		return err
 	}
 	if event.Len() > 0 && visit(event.Bytes()) {
@@ -1129,73 +1162,91 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 }
 
 func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
-	backoff := 2 * time.Second
-	forceRefresh, again := false, false
+	base := cmp.Or(d.proxy.streamPause, 2*time.Second)
+	backoff, maxPause := base, max(base, 30*time.Second)
+	refused, again := "", false
 	defer func() {
 		if again && ctx.Err() == nil { // the server refuses what it took before, so it does not know the session any more
 			d.toolsChanged(id)
 		}
 	}()
+	rest := func(extra time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(max(backoff, extra)):
+			again = true
+			backoff = min(backoff*2, maxPause)
+			return true
+		}
+	}
 	for ctx.Err() == nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
-		if d.applyUpstreamAuth(req, id, srv, forceRefresh) != nil {
-			return
+		if err := d.applyUpstreamAuth(req, id, srv, refused); err != nil {
+			if failure.SignInRefused(err.Error()) || !rest(0) {
+				return
+			}
+			continue
 		}
 		inSession(req, sid, proto)
 		resp, err := d.httpClient.Do(req)
-		if err == nil {
-			switch {
-			case resp.StatusCode == http.StatusUnauthorized:
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				resp.Body.Close()
-				// An open server can refuse this stream and answer every request. So this is not enough
-				// to call it signed out.
-				if forceRefresh || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
-					return
-				}
-				forceRefresh = true
-				continue
-			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-				resp.Body.Close()
-				return
-			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
-				forceRefresh = false
-				backoff = 2 * time.Second
-				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
-					d.toolsChanged(id)
-				}
-				from := newServerStream(req, id, srv, sid, proto)
-				_ = scanEvents(resp.Body, func(data []byte) bool {
-					var msg rpcRequest
-					if json.Unmarshal(data, &msg) == nil && ctx.Err() == nil {
-						d.hear(ctx, from, msg)
-					}
-					return false
-				})
-				resp.Body.Close()
-			case resp.StatusCode >= 500:
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				resp.Body.Close()
-			default:
-				resp.Body.Close()
+		if err != nil {
+			refused = ""
+			if !rest(0) {
 				return
 			}
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-			again = true
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized:
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			// An open server can refuse this stream and answer every request. So this is not enough
+			// to call it signed out.
+			if refused != "" || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
+				return
 			}
+			refused = bearer(req)
+			if refused == "" {
+				return
+			}
+			continue
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+			resp.Body.Close()
+			return
+		case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
+			refused = ""
+			backoff = base
+			if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
+				d.toolsChanged(id)
+			}
+			from := newServerStream(req, id, srv, sid, proto)
+			_ = scanEvents(resp.Body, func(data []byte) bool {
+				var msg rpcRequest
+				if json.Unmarshal(data, &msg) == nil && ctx.Err() == nil {
+					d.hear(ctx, from, msg)
+				}
+				return false
+			})
+			resp.Body.Close()
+			if !rest(0) {
+				return
+			}
+		case (&statusError{status: resp.StatusCode}).passes():
+			refused = ""
+			wait := restOf(resp.Header)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if !rest(wait) {
+				return
+			}
+		default:
+			resp.Body.Close()
+			return
 		}
 	}
 }
@@ -1250,10 +1301,20 @@ func (d *Daemon) readRPC(ctx context.Context, resp *http.Response, from serverSt
 			return true
 		})
 		if err != nil {
+			if errors.Is(err, stdio.ErrTooLarge) {
+				return result, stdio.ErrTooLarge
+			}
 			return result, fmt.Errorf("reading upstream SSE response %d: %w", id, err)
 		}
 	} else {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, broker.MaxAnswer+1))
+		if err != nil {
+			return result, fmt.Errorf("decode upstream JSON-RPC: %w", err)
+		}
+		if len(raw) > broker.MaxAnswer {
+			return result, stdio.ErrTooLarge
+		}
+		if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&result); err != nil {
 			return result, fmt.Errorf("decode upstream JSON-RPC: %w", err)
 		}
 		if string(result.ID) != want {
@@ -1315,6 +1376,12 @@ func canonicalJSON(raw json.RawMessage) []byte {
 				delete(obj, k)
 			}
 		}
+		// Some agents number their requests here for news of progress. Of a shared question, only the first agent hears it.
+		if meta, ok := obj["_meta"].(map[string]any); ok {
+			if delete(meta, "progressToken"); len(meta) == 0 {
+				delete(obj, "_meta")
+			}
+		}
 	}
 	out, err := json.Marshal(v) // Go's encoding/json deterministically sorts map keys!
 	// Go reads each half of a character as the same U+FFFD. Then only the text itself is exact.
@@ -1352,7 +1419,15 @@ func vaultRejected(id string) error {
 	return fmt.Errorf("upstream %s rejected vaulted header (HTTP 401)", id)
 }
 
-func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, forceRefresh bool) error {
+func bearer(req *http.Request) string {
+	tok, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return tok
+}
+
+func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manifest.ServerConfig, refused string) error {
 	broker := srv.EffectiveAuthTier() == "broker"
 	open, _ := d.withoutSignIn(serverID, srv)
 	if broker && !open && req.Context().Value(asStranger{}) == nil {
@@ -1360,7 +1435,7 @@ func (d *Daemon) applyUpstreamAuth(req *http.Request, serverID string, srv manif
 		if err != nil {
 			return err
 		}
-		tok, err := d.oauth.GetValidToken(renewal, serverID, srv.URL, forceRefresh)
+		tok, err := d.oauth.GetValidToken(renewal, serverID, srv.URL, refused)
 		done()
 		if err != nil {
 			return err
