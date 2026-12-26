@@ -121,6 +121,20 @@ extension MCPScopeSmoke {
         let removal = try backup("", kind: "remove", server: "sentry", isFinished: false, at: "2026-01-02T03:04:05Z")
         let otherRemoval = try backup("", kind: "remove", server: "notion", at: "2026-01-02T04:04:05Z")
         try expect(removal.canRestore(among: [otherRemoval, removal]), "two servers are two things")
+
+        // The tool knows more: the later change is taken back, and what took it back is no reason either.
+        try expect(try answer(of: failed, canRestore: true).canRestore(among: [later, failed]), "a restore that the tool allows")
+        let refused = try answer(of: failed, canRestore: false, why: "There is nothing to restore, because the tool says so.")
+        try expect(!refused.canRestore(among: [refused]) && refused.explanation(canRestore: false) == "There is nothing to restore, because the tool says so.",
+                   "the reason of the tool: \(refused.explanation(canRestore: false))")
+    }
+
+    /// The same backup with the answer of a tool that says whether it can go back.
+    private static func answer(of backup: BackupRecord, canRestore: Bool, why: String? = nil) throws -> BackupRecord {
+        var record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(backup)) as? [String: Any] ?? [:]
+        record["can_restore"] = canRestore
+        record["why_not"] = why
+        return try JSONDecoder().decode(BackupRecord.self, from: JSONSerialization.data(withJSONObject: record))
     }
 
     private static func checkBackupFiles() throws {
