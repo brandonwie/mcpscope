@@ -789,6 +789,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
+		was, known := r.files[key]
 		err := r.stopped()
 		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
 			err = r.Missing()
@@ -799,10 +800,13 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err == nil && !r.clean {
 			err = r.announce(key, rec, old)
 		}
-		if err != nil {
-			return err
+		if err == nil {
+			status, err = r.write(v, p, old, next, r.mode(rec, next), old == nil && !force)
 		}
-		if status, err = r.write(v, p, old, next, r.mode(rec, next)); err != nil {
+		if err != nil { // so whatever is there now is not from MCPScope
+			if r.files[key] = was; !known {
+				delete(r.files, key)
+			}
 			return err
 		}
 	}
@@ -859,7 +863,7 @@ func (rec receipt) settled(key string) receipt {
 	return rec
 }
 
-func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (status string, err error) {
+func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free bool) (status string, err error) {
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
@@ -875,7 +879,7 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (sta
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
 			// one that takes the place of a link has the servers that were behind it.
-			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+			return writeFile(p, next, mode, free, old != nil || r.unlinked, ready)
 		}
 		if err := ready(); err != nil {
 			return err

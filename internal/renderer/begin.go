@@ -105,7 +105,7 @@ func (r *reconciler) place(dir, v string) error {
 	for i, f := range r.fresh {
 		err := os.MkdirAll(filepath.Dir(f.path), 0o700)
 		if err == nil {
-			err = os.Rename(ready[i], f.path)
+			err = publish(ready[i], f.path)
 		}
 		if err != nil {
 			for up := filepath.Dir(f.path); up != dir; up = filepath.Dir(up) {
