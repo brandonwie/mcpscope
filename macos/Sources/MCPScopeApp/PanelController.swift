@@ -63,6 +63,7 @@ final class PanelController: NSObject {
         topLeft = place.topLeft
         visit.maxHeight = min(maxHeight, place.maxHeight)
         visit.number += 1
+        visit.isOpen = true
         onOpen()
         // The new view is laid out now, so the first frame has the right height.
         contentView.layoutSubtreeIfNeeded()
@@ -78,6 +79,7 @@ final class PanelController: NSObject {
         log.debug("closed: \(reason.rawValue, privacy: .public)")
         rules.stop()
         panel.orderOut(nil)
+        visit.isOpen = false
         editedFields?.resume()
         editedFields = nil
         statusItem.button?.highlight(false)

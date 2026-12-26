@@ -5,6 +5,7 @@ import SwiftUI
 final class PanelVisit: ObservableObject {
     /// The identity of the content.
     @Published var number = 0
+    @Published var isOpen = false
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
 }
 
@@ -16,11 +17,14 @@ struct PanelContent<Content: View>: View {
     let onHeight: (CGFloat) -> Void
 
     var body: some View {
-        IdealHeight(limit: visit.maxHeight) { content.environment(\.panelMaxHeight, visit.maxHeight).id(visit.number) }
-            .frame(width: width)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
-            // The window grows and shrinks over the content, which stays at the top.
-            .frame(maxHeight: .infinity, alignment: .top)
+        // SwiftUI also goes on with the views of a closed window, and VoiceOver would say what changes in them.
+        IdealHeight(limit: visit.maxHeight) {
+            if visit.isOpen { content.environment(\.panelMaxHeight, visit.maxHeight).id(visit.number) }
+        }
+        .frame(width: width)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onHeight)
+        // The window grows and shrinks over the content, which stays at the top.
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
