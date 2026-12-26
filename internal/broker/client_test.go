@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
@@ -239,6 +238,29 @@ func TestEffectiveOAuthStatusMatchesMCPProxyV077(t *testing.T) {
 	}
 }
 
+// checkTools checks a server that answers with these lists. Each answer stands in form.
+func checkTools(t *testing.T, form string, list func(cursor string) string) *MCPProbeResult {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any
+			Method string
+			Params struct{ Cursor json.RawMessage }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		result := `{"protocolVersion":"2025-11-25","serverInfo":{"name":"mcpscope","version":"0"}}`
+		if req.Method == "tools/list" {
+			result = list(string(req.Params.Cursor))
+		}
+		if strings.HasPrefix(form, "data:") {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		_, _ = fmt.Fprintf(w, form, fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":%s}`, req.ID, result))
+	}))
+	defer server.Close()
+	return ProbeEndpointMCP(t.Context(), server.URL, "")
+}
+
 // A server can send its tools in pages. The check counted only the first one, so it said less than the
 // status. A server that never ends its list must not hold the check.
 func TestTheCheckReadsEveryPageOfTools(t *testing.T) {
@@ -252,33 +274,43 @@ func TestTheCheckReadsEveryPageOfTools(t *testing.T) {
 		"a circle":        {map[string]string{"": `"a"`, `"a"`: `"a"`}, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					ID     any
-					Method string
-					Params struct{ Cursor json.RawMessage }
+			got := checkTools(t, "%s", func(cursor string) string {
+				more := ""
+				if next := tc.next[cursor]; next != "" {
+					more = `,"nextCursor":` + next
 				}
-				_ = json.NewDecoder(r.Body).Decode(&req)
-				w.Header().Set("Content-Type", "application/json")
-				switch req.Method {
-				case "initialize":
-					_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"mcpscope","version":"0"}}}`)
-				case "tools/list":
-					cursor := string(req.Params.Cursor)
-					more := ""
-					if next := tc.next[cursor]; next != "" {
-						more = `,"nextCursor":` + next
-					}
-					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":%q},{"name":%q}]%s}}`, "one of "+cursor, "two of "+cursor, more)
-				}
-			}))
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			got := ProbeEndpointMCP(ctx, server.URL, "")
+				return fmt.Sprintf(`{"tools":[{"name":%q},{"name":%q}]%s}`, "one of "+cursor, "two of "+cursor, more)
+			})
 			if got.Error != "" || got.UpstreamToolCount != tc.tools || got.ToolCount != tc.tools {
 				t.Errorf("got %d of %d tools, %q", got.UpstreamToolCount, tc.tools, got.Error)
 			}
 		})
+	}
+}
+
+// Nobody can count these tools, so the server does not pass.
+func TestTheCheckOfAListWithoutEnd(t *testing.T) {
+	pages := 0
+	got := checkTools(t, "%s", func(string) string {
+		pages++
+		return fmt.Sprintf(`{"tools":[{"name":"get_page"}],"nextCursor":%d}`, pages)
+	})
+	if pages != 100 || !strings.Contains(got.Error, "more than 100 pages") {
+		t.Errorf("%d pages, %d tools, %q", pages, got.UpstreamToolCount, got.Error)
+	}
+}
+
+// The check stopped after 4 MB, while the service passes on 16 MB and agents read them. It also left out a tool with the
+// name of one that mcpproxy-go had, so a server with only that one had none.
+func TestTheCheckCountsWhatAnAgentGets(t *testing.T) {
+	wide := `{"tools":[{"name":"describe_tool","description":"` + strings.Repeat("how to read a page ", 300_000) + `"},{"name":"get_page"}]}`
+	for name, form := range map[string]string{"an answer": "%s", "a stream": "data: %s\n\n"} {
+		if got := checkTools(t, form, func(string) string { return wide }); got.Error != "" || got.UpstreamToolCount != 2 {
+			t.Errorf("%s of %d MB: %d of 2 tools, %q", name, len(wide)>>20, got.UpstreamToolCount, got.Error)
+		}
+	}
+	got := checkTools(t, "%s", func(string) string { return `{"tools":[{"name":"` + strings.Repeat("a", MaxAnswer) + `"}]}` })
+	if !strings.Contains(got.Error, "larger than 16 MB") {
+		t.Errorf("a list that is too large: %q", got.Error)
 	}
 }

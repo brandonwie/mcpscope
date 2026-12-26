@@ -27,6 +27,9 @@ const (
 	b3PluginDir = ".agents/plugins/b3-repo-mcp"
 )
 
+// agyPlugin is the file that makes Antigravity load the config beside it.
+var agyPlugin = map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": pluginNote}
+
 // Agents are the coding agents that MCPScope writes config files for.
 var Agents = []string{"claude", "codex", "agy", "opencode"}
 
@@ -399,7 +402,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	}
 	next := plugin
 	if next == nil || !marked("agy", meta, plugin) {
-		next = encode(map[string]string{"name": agyPluginName, "version": "0.3.0-dev", "description": pluginNote})
+		next = encode(agyPlugin)
 	}
 	rec := r.files[meta]
 	rec.Marker = agyPluginName
@@ -430,11 +433,14 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 	if text, err = readFile(path); err != nil {
 		return nil, false, r.unreadable("agy", path, err)
 	}
-	sum := r.files[path].SHA
-	if len(text) == 0 || marked("agy", path, text) || sum == digest(text) || r.Takeover || r.clean {
+	if _, err := os.Readlink(path); err == nil && text == nil && !r.clean {
+		return nil, false, r.refuse("agy", path, "refused_foreign", "it is not a regular file", r.withoutCommand("agy"))
+	}
+	rec := r.files[path]
+	if len(text) == 0 || marked("agy", path, text) || rec.isOf(text) || r.Takeover || r.clean {
 		return text, true, nil
 	}
-	if sum != "" {
+	if rec.SHA != "" {
 		return nil, false, r.refuse("agy", path, "refused_drift", "somebody changed the file after MCPScope wrote it", r.takeoverCommand())
 	}
 	return nil, false, r.refuse("agy", path, "refused_foreign", "MCPScope did not write this file", r.takeoverCommand())
@@ -444,7 +450,7 @@ func (r *reconciler) lookAtPlugin(path string, link bool) (text []byte, ok bool,
 func (r *reconciler) cleanPlugin(text []byte, path, config string) error {
 	rec := r.files[path]
 	delete(r.files, path)
-	if text != nil && (marked("agy", path, text) || rec.SHA == digest(text)) {
+	if text != nil && (marked("agy", path, text) || rec.isOf(text)) {
 		if left, err := readFile(config); err != nil && !errors.Is(err, syscall.EISDIR) {
 			return err
 		} else if left != nil && r.emptied != config {
