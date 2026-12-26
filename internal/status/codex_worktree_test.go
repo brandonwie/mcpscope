@@ -134,7 +134,7 @@ func TestFilesOfCodexThatStayed(t *testing.T) {
 func TestCodexHasAnotherKey(t *testing.T) {
 	const entry = "[mcp_servers.notion]\nurl = \"https://private.example.com/mcp\"\nbearer_token_env_var = \"NOTION_KEY\"\n"
 	want := []string{"own_key_in_codex|warning|notion||Codex has another key for notion|Codex cannot use notion in web-app, because its own settings have a key for it, " +
-		"and MCPScope does not know that one. The command takes notion out of Codex in every folder, with its keys.||codex mcp remove notion"}
+		"and MCPScope does not know that one. + The command takes notion out of Codex in every folder, with its keys.||codex mcp remove notion"}
 	for name, tc := range map[string]struct {
 		own  string
 		want []string

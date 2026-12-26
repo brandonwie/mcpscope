@@ -10,6 +10,6 @@ import (
 // Codex too.
 func (r *Report) checkCodexServers(m *manifest.Manifest) {
 	for _, a := range status.ForCodex(m) {
-		r.add(CheckResult{"codex.servers", "fail", a.Code + ": " + a.Server, a.Detail, "Repair it with: " + a.Command})
+		r.add(CheckResult{"codex.servers", "fail", a.Code + ": " + a.Server, a.Detail + " " + a.Effect, "Repair it with: " + a.Command})
 	}
 }

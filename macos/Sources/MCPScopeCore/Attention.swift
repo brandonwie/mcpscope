@@ -31,6 +31,8 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public let action: Action?
     /// The CLI command that does the same as `action`.
     public let command: String
+    /// Consequences or follow-up steps to show beside the command.
+    public let effect: String?
 
     /// Agents cannot use a server, because the user wants it so.
     public var isPause: Bool { code == "server_paused" }
@@ -47,11 +49,11 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     public func isTrouble(of server: String) -> Bool { self.server == server && severity != .info && !isRemark }
 
     enum CodingKeys: String, CodingKey {
-        case code, severity, title, detail, server, repo, repos, action, command
+        case code, severity, title, detail, server, repo, repos, action, command, effect
     }
 
     public init(code: String, severity: Severity, title: String, detail: String, server: String? = nil, repo: String? = nil,
-                repos: [String]? = nil, action: Action? = nil, command: String) {
+                repos: [String]? = nil, action: Action? = nil, command: String, effect: String? = nil) {
         self.code = code
         self.severity = severity
         self.title = title
@@ -61,6 +63,7 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
         self.repos = repos
         self.action = action
         self.command = command
+        self.effect = effect
     }
 
     // A value from a newer CLI must not hide the rest of the status.
@@ -78,5 +81,6 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
         repos = try c.decodeIfPresent([String].self, forKey: .repos)
         action = try text(.action).flatMap(Action.init)
         command = try text(.command) ?? ""
+        effect = try text(.effect)
     }
 }
