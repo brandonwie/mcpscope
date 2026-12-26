@@ -590,6 +590,9 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		if author == ours && !slices.Contains(wanted, id) && !offInCodex(r.m, r.repo, id) && d.setsTools(id) {
 			author = changed // and that would go away with the entry
 		}
+		if author == changed && d.owned[id] && rec.SHA != "" && !rec.Joined && onlyOff(table) {
+			author = ours // version 0.3 wrote that for a worktree with an entry of its own, also into the main folder
+		}
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true

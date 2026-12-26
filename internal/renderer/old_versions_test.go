@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -156,6 +157,25 @@ command = "figma"
 	}
 	if strings.Contains(text, "tool_timeout_sec") || strings.Contains(text, "sentry") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
 		t.Errorf("the tables are still those of version 0.2:\n%s", text)
+	}
+}
+
+// In version 0.3 a worktree with an entry of its own also wrote into the main folder, and turned off there what it did
+// not have itself. MCPScope took that for a change of the owner, so Codex stayed without the server until somebody acted.
+func TestWhatVersion03TurnedOffInTheMainFolder(t *testing.T) {
+	const file = ".codex/config.toml"
+	for _, by := range []string{"version 0.3", "the owner"} {
+		r := newSharedRepo(t)
+		r.render(Options{})
+		off := regexp.MustCompile(`(?s)(\[mcp_servers.notion\]\n).*`).ReplaceAllString(r.read(file), "${1}enabled = false\n")
+		r.write(file, off)
+		if by == "version 0.3" {
+			r.receipts(func(files map[string]any) { delete(files[filepath.Join(r.dir, file)].(map[string]any), "joined") })
+		}
+		_, err := Render(r.m, r.opts)
+		if r.must(err); (r.read(file) == off) != (by == "the owner") {
+			t.Errorf("%s turned it off, and now the file is\n%s", by, r.read(file))
+		}
 	}
 }
 
