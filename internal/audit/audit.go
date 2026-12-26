@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -177,7 +178,7 @@ func Run(opts Options) (*Report, error) {
 		globalFiles = append(globalFiles, struct{ vendor, path, format string }{"agy", p, "agy"})
 	}
 	for _, gf := range globalFiles {
-		if _, err := os.Lstat(gf.path); err != nil {
+		if _, err := os.Lstat(gf.path); err != nil && !errors.Is(err, os.ErrPermission) { // in a closed folder it can be there
 			continue
 		}
 		cfg, _ := scanner.InspectConfigFile("", gf.path, gf.format)

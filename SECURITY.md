@@ -58,6 +58,15 @@ One access token opens the servers of all repositories. To replace it, run
 `openssl rand -hex 32 > ~/.mcpscope/run/local.token` and then `mcpscope render`, and start
 your agent sessions again. If you only delete the file, the service puts the old one back.
 
+The config files that MCPScope writes into a repository have this token. It hides them with
+lines in `.git/info/exclude`, which only Git reads. `npm publish` does not, and a public package
+would take the token along, when `package.json` has no list `files` and no `.npmignore` or
+`.gitignore` names these files. The connect, `mcpscope doctor` and `mcpscope audit` say so. Other
+programs that copy a whole folder, such as `docker build`, have rules of their own.
+
+The folders in `~/.mcpscope` have a `.gitignore` that hides them, so `~/.mcpscope` or
+`manifest.json` alone can be in a repository with your dotfiles.
+
 ## What it connects to
 
 - the MCP servers that you add, and the sign-in servers that they name. The service also

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -553,5 +554,22 @@ func TestValidateSaysTheSameEachTime(t *testing.T) {
 		if got := m.Validate().Error(); got != want {
 			t.Fatalf("got  %s\nwant %s", got, want)
 		}
+	}
+}
+
+// Somebody removes the whole folder at the moment in which a running daemon puts its token back.
+func TestKeepLocalTokenMakesNoFolder(t *testing.T) {
+	dir := t.TempDir()
+	if token, err := KeepLocalToken(dir, "", "own"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("token %q, %v", token, err)
+	}
+	if _, err := os.Lstat(RunDir(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder came back: %v", err)
+	}
+	if err := os.Mkdir(RunDir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := KeepLocalToken(dir, "", "own"); err != nil || token != "own" {
+		t.Errorf("token %q, %v", token, err)
 	}
 }

@@ -388,8 +388,10 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			login := s.worktree(web, "web-app-login")
 			id := tc.change(s, web, login)
 			before := s.files()
-			if rep := s.restore(s.restore(id).UndoBackupID); len(rep.Skipped) != 0 {
-				t.Errorf("%q", rep.Skipped)
+			if undo := s.restore(id).UndoBackupID; undo != "" { // else nothing was left to restore
+				if rep := s.restore(undo); len(rep.Skipped) != 0 {
+					t.Errorf("%q", rep.Skipped)
+				}
 			}
 			s.same("after the undo", s.files(), before)
 			check, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, CheckOnly: true})

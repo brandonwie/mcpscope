@@ -591,6 +591,24 @@ func TestABlockedServiceIsNotAStoppedOne(t *testing.T) {
 	}
 }
 
+// A command can restart only an installed service. Every other one belongs to the program that started it.
+func TestAServiceThatIsNotInstalledGetsNoCommand(t *testing.T) {
+	home := isolatedHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	startService(t, `[`)
+	fix := func() string {
+		return find(t, doctor.Run(context.Background(), newManifest()), "broker.servers").Remediation
+	}
+	if got := fix(); strings.Contains(got, "mcpscope service") || !strings.HasSuffix(got, "then start it again.") {
+		t.Errorf("not installed: %s", got)
+	}
+	write(t, filepath.Join(home, "Library", "LaunchAgents", "dev.brandonwie.mcpscope.daemon.plist"), "")
+	write(t, filepath.Join(home, ".config", "systemd", "user", "dev.brandonwie.mcpscope.daemon.service"), "")
+	if got := fix(); got != "Restart it with: mcpscope service restart" {
+		t.Errorf("installed: %s", got)
+	}
+}
+
 // T3 Code can keep servers from its agents, and nobody without it reads its name.
 func TestHealthNamesWhatIsOffInT3Code(t *testing.T) {
 	home := isolatedHome(t)

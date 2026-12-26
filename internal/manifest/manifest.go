@@ -257,6 +257,30 @@ func ReceiptsDir(state string) string { return filepath.Join(state, "state", "re
 func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
 func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
+// PrivateDir makes one of these folders. They hold the access token, the sign-ins with their key and the backups, and the
+// home folder of MCPScope can be in a repository: people link it, or manifest.json alone, into the one with their
+// dotfiles. So a .gitignore hides everything in it, and also itself. The home folder gets none, because the settings
+// may be shared.
+func PrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	rules := filepath.Join(dir, ".gitignore")
+	if _, err := os.Lstat(rules); errors.Is(err, os.ErrNotExist) {
+		_ = os.WriteFile(rules, []byte("*\n"), 0o600) // the folder does its work without it
+	}
+	return nil
+}
+
+// HidePrivate does the same for the folders that an earlier version made.
+func HidePrivate(state string) {
+	for _, dir := range []string{VaultDir(state), RunDir(state), filepath.Dir(ReceiptsDir(state)), BackupsDir(state), LogsDir(state)} {
+		if _, err := os.Stat(dir); err == nil {
+			_ = PrivateDir(dir)
+		}
+	}
+}
+
 func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
 
 func tokenPath(stateDir, explicitPath string) (string, error) {
@@ -294,12 +318,17 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
 	var b [32]byte
 	rand.Read(b[:])
-	return KeepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]))
+	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
 }
 
 // KeepLocalToken publishes this token as a fully written file when there is none. It never replaces
-// the token of somebody else, and returns the one that counts.
+// the token of somebody else, and returns the one that counts. It does not make the folder again: somebody
+// can remove that at any moment, and it must not come back by itself.
 func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
+	return keepLocalToken(stateDir, explicitPath, token, false)
+}
+
+func keepLocalToken(stateDir, explicitPath, token string, makeFolder bool) (string, error) {
 	path, err := tokenPath(stateDir, explicitPath)
 	if err != nil {
 		return "", err
@@ -317,8 +346,13 @@ func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	if makeFolder {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+	}
+	if explicitPath == "" { // else it can be a folder with other files
+		_ = PrivateDir(dir)
 	}
 	tmp, err := os.CreateTemp(dir, ".local-token-*")
 	if err != nil {

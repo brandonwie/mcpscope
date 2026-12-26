@@ -41,12 +41,17 @@ func PlanTrust(dir string) (state, folder string, err error) {
 }
 
 // TrustCodex lets Codex use the settings in dir, a folder of a repository, after a backup of its global
-// settings. The id is empty when Codex does that already, or has no settings.
-func TrustCodex(stateDir, manifestPath, slug, dir string) (backupID string, err error) {
+// settings. The id is empty when Codex does that already. state and folder are the plan that the person agreed to:
+// Codex can get another answer while the question is open or this waits for another change, and also one for the
+// folder of a worktree.
+func TrustCodex(stateDir, manifestPath, slug, dir, state, folder string) (backupID string, err error) {
 	err = manifest.WithLock(manifestPath, func() error {
-		state, folder, err := PlanTrust(dir)
-		if err != nil || state == audit.Trusted || state == audit.Unknown {
+		now, at, err := PlanTrust(dir)
+		if err != nil || now == audit.Trusted {
 			return err
+		}
+		if now != state || at != folder {
+			return errors.New("the settings of Codex changed while the question was open, so nothing changed here. Run the command again")
 		}
 		rec := BackupRecord{Kind: "trust", RepoSlug: slug, ManifestPath: manifestPath}
 		backupID, err = editTrust(stateDir, rec, audit.CodexSettings(), folder, func(now string) (string, error) {
@@ -121,8 +126,7 @@ func (r *restoration) undoTrust(item *BackedUpItem) error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	saved, err := item.content(r.bundle)
 	switch {
 	case now != next:

@@ -159,6 +159,16 @@ func TestWrongCommandLines(t *testing.T) {
 		{"agents ,", `an agent is missing in the list ","`},
 		{"remove", "missing <server>"},
 		{"disallow", "missing <server>"},
+		{"scan /nonexistent --depth 0", "--depth starts at 1"},
+		{"scan /nonexistent --depth -1", "--depth starts at 1"},
+		{"--version extra", `unexpected argument "extra"`},
+		{"adopt /nonexistent --confirm worktrees", `Did you mean "worktree"?`},
+		{"adopt /nonexistent --confirm worktree,bogus", `--confirm does not know "bogus". It takes: worktree, untrack, prune`},
+		{"add-repo /nonexistent --confirm prune", `--confirm does not know "prune". It takes: worktree`},
+		{"vault set-header linear X-Api-Key --value-stdin --confirm bogus", `--confirm does not know "bogus". It takes: sign-in`},
+		{"audit web-app --repo docs-site", `"web-app" and --repo "docs-site" are not the same`},
+		{"trust web-app --repo docs-site", `"web-app" and --repo "docs-site" are not the same`},
+		{"cache mode on --tier2 off", `"on" and --tier2 "off" are not the same`},
 	} {
 		out, err := captureRun(t, strings.Fields(tc.line)...)
 		var wrong *usageError
@@ -183,6 +193,7 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"--version"}, 0, ""},
 		{[]string{"doctor", "--bogus"}, 2, "Usage: mcpscope doctor [flags]"},
 		{[]string{"nonsense"}, 2, "unknown command"},
+		{[]string{""}, 2, "unknown command \"\"\nSee all commands with: mcpscope help"},
 		{[]string{"render"}, 1, "mcpscope init"},
 		{[]string{"render", "--check", "--manifest", "/nonexistent/manifest.json"}, 1, "there is no manifest at /nonexistent/manifest.json\n"},
 	} {

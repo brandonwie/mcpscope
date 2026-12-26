@@ -227,14 +227,21 @@ func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 		apiKey = strings.TrimSpace(os.Getenv(cfg.APIKeyEnv))
 	}
 
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	c := &Client{BaseURL: baseURL, SocketPath: sockPath, APIKey: apiKey, Transport: "unix",
 		HTTPClient: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "unix", sockPath)
+				return dialSocket(ctx, sockPath, 3*time.Second)
 			},
 		}}}
 	return c, nil
+}
+
+// dialSocket connects to the control socket.
+func dialSocket(ctx context.Context, socket string, patience time.Duration) (net.Conn, error) {
+	if err := manifest.CheckSocketPath(socket); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: "unix", Err: err} // as when nobody listens
+	}
+	return (&net.Dialer{Timeout: patience}).DialContext(ctx, "unix", socket)
 }
 
 func (c *Client) endpoint(path string) string {

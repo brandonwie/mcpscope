@@ -61,7 +61,7 @@ func findCommand(name string) (command, error) {
 		if c.name == name {
 			return c, nil
 		}
-		if c.aka == name {
+		if c.aka == name && name != "" {
 			return command{}, usagef("unknown command %q. Did you mean %q?", name, c.name)
 		}
 		names = append(names, c.name)

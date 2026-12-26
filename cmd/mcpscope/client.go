@@ -269,7 +269,10 @@ func restartHint() string {
 // outage says why the service cannot be reached, and how to change that. It returns nothing
 // for an error that means something else.
 func outage(err error) (reason, fix string) {
+	var long *manifest.LongSocketError
 	switch {
+	case errors.As(err, &long):
+		return long.Reason, ". " + long.Fix
 	case notRunning(err):
 		fix = ". Start it with: " + startCommand()
 		if keys := oauth.FindDamage(""); keys.Err != nil && !keys.Hidden {
@@ -291,7 +294,8 @@ func cutOff(err error) bool {
 
 // notRunning reports that nothing listens on the socket.
 func notRunning(err error) bool {
-	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+	var long *manifest.LongSocketError
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &long)
 }
 
 // startCommand names what starts the service on this computer.
