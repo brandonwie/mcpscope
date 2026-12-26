@@ -72,17 +72,28 @@ func lastChange(backups []migrate.BackupRecord) (migrate.BackupRecord, error) {
 	return backups[i], nil
 }
 
-// nothingToRestore refuses a change that never finished when a restore of it can only do harm. The app
-// has the same rule.
+// nothingToRestore refuses a change that never finished when a restore of it can only do harm.
 func nothingToRestore(rec migrate.BackupRecord, backups []migrate.BackupRecord) error {
-	what := "there is nothing to restore. This change did not finish (" + localTime(rec.CreatedAt) + ": " + changeOf(rec, backups) + ")"
+	why, later := whyNotRestored(rec, backups)
+	if why == "" {
+		return nil
+	}
+	if later != nil {
+		why += ". Take that one back with: mcpscope restore " + later.ID
+	}
+	return fmt.Errorf("there is nothing to restore. This change did not finish (%s: %s), and %s", localTime(rec.CreatedAt), changeOf(rec, backups), why)
+}
+
+// whyNotRestored is the rest of a sentence about a change that did not finish, and names the later change that keeps
+// it from going back. It is empty when a restore can help. The app reads the same answer in the list of the backups.
+func whyNotRestored(rec migrate.BackupRecord, backups []migrate.BackupRecord) (why string, later *migrate.BackupRecord) {
 	if !rec.Finished() && rec.RestoredAt != "" {
-		return errors.New(what + ", and it is taken back already")
+		return "it is taken back already", nil
 	}
-	if later := rec.Later(backups); later != nil {
-		return fmt.Errorf("%s, and a later one worked (%s: %s). Take that one back with: mcpscope restore %s", what, localTime(later.CreatedAt), changeOf(*later, backups), later.ID)
+	if later = rec.Later(backups); later == nil {
+		return "", nil
 	}
-	return nil
+	return fmt.Sprintf("a later one worked (%s: %s)", localTime(later.CreatedAt), changeOf(*later, backups)), later
 }
 
 func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups []migrate.BackupRecord) {

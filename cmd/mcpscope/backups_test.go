@@ -163,23 +163,37 @@ func TestRestoreAChangeThatDidNotFinish(t *testing.T) {
 		}
 		writeFile(t, receipt, string(text))
 	}
+	// The app shows what the list says, and does not work it out again.
+	listed := func(why string) {
+		t.Helper()
+		for _, b := range decode[[]listedBackup](t, succeeds(t, "backups --json")) {
+			if b.ID == failed && (b.CanRestore != (why == "") || !strings.HasPrefix(b.WhyNot, why) || strings.Contains(b.WhyNot, "mcpscope ")) {
+				t.Errorf("can restore: %v, because %q, want %q", b.CanRestore, b.WhyNot, why)
+			}
+		}
+	}
+	listed("")
 	edit(func(rec map[string]any) { delete(rec, "completed_at") })
 	ageBackup(t, failed, 1)
 	succeeds(t, "backups", "connected mobile-app  did not finish\n")
+	listed("")
 	succeeds(t, "adopt api-server")                                                             // another repository
 	succeeds(t, "restore "+restoreID(t, succeeds(t, "restore "+failed, "Put mobile-app back"))) // alone it can go back, and again
 
 	edit(func(rec map[string]any) { rec["restored_at"] = rec["created_at"] })
 	succeeds(t, "backups", "connected mobile-app  did not finish, taken back\n")
 	refuses(t, "restore "+failed, "there is nothing to restore. This change did not finish (", ": connected mobile-app), and it is taken back already")
+	listed("There is nothing to restore. This change did not finish, and it is taken back already.")
 
 	later := restoreID(t, succeeds(t, "adopt mobile-app"))
 	edit(func(rec map[string]any) { delete(rec, "restored_at") })
 	refuses(t, "restore "+failed, "there is nothing to restore. ", "and a later one worked (", "Take that one back with: mcpscope restore "+later)
+	listed("There is nothing to restore. This change did not finish, and a later one worked (")
 	if m := readManifest(t, path); m.Repos["mobile-app"].Path == "" {
 		t.Errorf("%+v", m.Repos)
 	}
 	succeeds(t, "restore "+later)
+	listed("") // the restore of the later one is no later change
 	succeeds(t, "restore "+failed, "Put mobile-app back")
 }
 
