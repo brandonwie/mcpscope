@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,5 +258,13 @@ func TestRenewedSignInHasItsOwnEnd(t *testing.T) {
 				renew(t, st, false, "access-1")
 			}
 		})
+	}
+}
+
+// Token expiry must use wall-clock time so sleep expires tokens on macOS where monotonic time pauses.
+func TestTokenExpiryUsesWallClock(t *testing.T) {
+	exp := (&tokenResponse{ExpiresIn: 3600}).expiry()
+	if strings.Contains(exp.String(), "m=") {
+		t.Errorf("expiry() retains monotonic clock (%s), so macOS sleep will not expire it", exp.String())
 	}
 }

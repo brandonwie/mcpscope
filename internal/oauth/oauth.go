@@ -559,7 +559,7 @@ func (tr *tokenResponse) expiry() time.Time {
 	if tr.ExpiresIn == 0 {
 		return time.Time{}
 	}
-	return time.Now().UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
+	return time.Now().Round(0).UTC().Add(time.Duration(tr.ExpiresIn) * time.Second)
 }
 
 func (m *Manager) exchangeCode(ctx context.Context, meta *ASMetadata, serverID, upstreamURL, clientID, redirectURI, code, verifier string) (*TokenRecord, error) {

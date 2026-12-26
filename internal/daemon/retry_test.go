@@ -364,3 +364,34 @@ func TestLocalServerIsNotTriedAgain(t *testing.T) {
 	}
 	waitFor(t, "no plan", func() bool { return len(planned(d)) == 0 })
 }
+
+// When the system clock was ahead and moves back, planned retries must be rescheduled from now
+// instead of waiting hours for the future wall time.
+func TestRetryRecoversWhenClockMovesBackward(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{"initialize": dropped})
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(url)}))
+	setPauses(d, 20*time.Millisecond, 50*time.Millisecond)
+	signInto(t, d, client, "notion", url)
+	d.warm("notion")
+	waitFor(t, "initial retry plan", func() bool { return planned(d)["notion"].pause > 0 })
+
+	// Move the plan 6 hours into the future, as if the clock was 6 hours ahead and stepped back.
+	now.Store(&answers{})
+	r := &d.proxy.retries
+	r.mu.Lock()
+	p := r.plans["notion"]
+	p.last = p.last.Add(6 * time.Hour)
+	p.due = p.due.Add(6 * time.Hour)
+	p.notBefore = p.last.Add(20 * time.Millisecond)
+	r.mu.Unlock()
+	r.wakeLoop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if s := serverStatus(t, client, "notion"); s.Connected && s.ToolCount == 2 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("server was not retried after clock stepped backward: status=%+v plans=%+v", serverStatus(t, client, "notion"), planned(d))
+}

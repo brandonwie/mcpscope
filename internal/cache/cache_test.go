@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -261,5 +262,38 @@ func TestRemovedLimitsGoBackToTheDefaults(t *testing.T) {
 	}
 	if got, want := c.cfg, New(Config{}).cfg; got != want || c.Stats().MaxEntries != want.MaxEntries {
 		t.Errorf("the limits are %+v (%d answers), want %+v", got, c.Stats().MaxEntries, want)
+	}
+}
+
+// Entries must use wall-clock time so sleep expires them on macOS (where monotonic time pauses),
+// and a backward clock jump must not keep an entry fresh past its TTL.
+func TestEntriesUseWallClockAndExpireOnBackwardJump(t *testing.T) {
+	for _, tier := range []Tier{Tier1Discovery, Tier2ReadOnly} {
+		c := New(Config{Tier1TTL: 5 * time.Minute, Tier2TTL: time.Minute, Tier2ReadOnly: true})
+		load := func(text string) func(context.Context) ([]byte, bool, time.Duration, error) {
+			return func(context.Context) ([]byte, bool, time.Duration, error) { return []byte(text), true, 0, nil }
+		}
+		_, _, err := c.GetOrLoad(t.Context(), "linear", tier, "k", true, false, load("old"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		ent := c.items["k"].Value.(*Entry)
+		createdStr := ent.CreatedAt.String()
+		c.mu.Unlock()
+		if strings.Contains(createdStr, "m=") {
+			t.Errorf("%s: CreatedAt retains monotonic clock (%s), so macOS sleep will not age it", tier, createdStr)
+		}
+		// Simulate the system clock jumping backward by 1 hour (entry appears created in the future).
+		c.mu.Lock()
+		ent.CreatedAt = time.Now().Round(0).Add(time.Hour)
+		c.mu.Unlock()
+		if c.Has("k") {
+			t.Errorf("%s: entry from future clock stayed valid in Has()", tier)
+		}
+		got, status, err := c.GetOrLoad(t.Context(), "linear", tier, "k", true, false, load("fresh"))
+		if err != nil || status != "MISS" || string(got) != "fresh" {
+			t.Errorf("%s: after backward clock jump got %q (%s, %v), want fresh MISS", tier, got, status, err)
+		}
 	}
 }

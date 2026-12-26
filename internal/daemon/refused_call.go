@@ -60,7 +60,7 @@ func (d *Daemon) staysOpen(ctx context.Context, u upstream) (open, signIn bool) 
 	id, st := u.key.server, u.st
 	d.mu.Lock()
 	q := st.question
-	if d.states[id] == st && (q == nil || q.over() && time.Since(q.asked) >= askAgain) {
+	if d.states[id] == st && (q == nil || q.over() && elapsedSince(q.asked, askAgain)) {
 		q = d.startLocked(st, func(ctx context.Context, q *question) {
 			q.err = d.tryWithoutSignIn(ctx, id, u.srv, st)
 			d.proxy.retries.failed(id, 0) // an answer ends the plan for a problem that st can still have, see mayTry
@@ -116,9 +116,14 @@ func (d *Daemon) ageRefusedCalls() {
 		d.changeServerLocked(id, func() {
 			st.mu.Lock()
 			defer st.mu.Unlock()
-			if c := st.refused; c != nil && time.Since(c.at) >= refusedNews {
+			if c := st.refused; c != nil && elapsedSince(c.at, refusedNews) {
 				c.old = true
 			}
 		})
 	}
+}
+
+func elapsedSince(t time.Time, limit time.Duration) bool {
+	age := time.Now().Round(0).Sub(t.Round(0))
+	return age < 0 || age >= limit
 }
