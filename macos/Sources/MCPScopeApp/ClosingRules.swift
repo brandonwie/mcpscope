@@ -93,7 +93,16 @@ final class ClosingRules: NSObject {
 
     @objc private func menuEnded() {
         // A menu inside the panel swallows the click that dismisses it, so no other rule sees that click.
-        guard NSEvent.pressedMouseButtons != 0, !panel.frame.contains(NSEvent.mouseLocation) else { return }
+        let pointer = NSEvent.mouseLocation
+        // Over the icon, macOS 15 and 26 end the menu when the mouse button goes up, not down.
+        let sinceClick = min(
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp),
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseUp)
+        )
+        let icon = statusItem.iconFrame
+        if !icon.isEmpty, icon.insetBy(dx: -2, dy: -4).contains(pointer),
+           NSEvent.pressedMouseButtons != 0 || sinceClick < 0.3 { return close(.icon) }
+        guard NSEvent.pressedMouseButtons != 0, !panel.frame.contains(pointer) else { return }
         close(.clickOutside)
     }
 
