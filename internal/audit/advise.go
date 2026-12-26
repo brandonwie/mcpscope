@@ -106,7 +106,7 @@ func (f *folder) connected() string {
 	case len(f.twice)+len(f.project) > 0:
 		text += f.twiceText()
 	case f.proxied:
-		text += "Its config files point to MCPScope. Test a server to be sure."
+		text += allFine
 	default:
 		text += "None of its servers goes through MCPScope."
 	}

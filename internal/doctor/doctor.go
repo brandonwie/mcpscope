@@ -159,6 +159,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 			} else if blocked.add(file, "In "+folder+": "+review.InTheWay); len(blocked.commands) > 1 {
 				blocked.commands = blocked.commands[:1] // people repair one repository after the other
 			}
+		case a.Status == "drift" && a.Exposed: // The file itself is right.
+			outdated.add(file+" ("+a.Detail+")", "mcpscope render")
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
 		case strings.HasPrefix(a.Status, "refused"), a.Exposed:

@@ -2,6 +2,7 @@ package doctor_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -38,4 +39,21 @@ func TestHealthNamesEachFileInWhichGitSeesTheToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	is("warn", "MCPScope does not write some files: ~/web-app/.codex/config.toml"+inGit+" and ~/web-app/.mcp.json"+inGit+".", "See what you can do with: mcpscope audit ~/web-app")
+}
+
+// Somebody emptied .git/info/exclude. The file is as it should be, and the next `git add` takes the token along.
+func TestHealthNamesAFileThatNothingHidesAnyMore(t *testing.T) {
+	home, m := isolatedHome(t), newManifest()
+	webApp := newRepo(t, filepath.Join(home, "web-app"))
+	connect(m, "web-app", webApp, "claude")
+	if rep, err := renderer.Render(m, renderer.Options{EnsureExclude: true}); err != nil || rep.Refused {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if err := os.WriteFile(filepath.Join(webApp, ".git", "info", "exclude"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const message = "Some config files are out of date: ~/web-app/.mcp.json (Git sees this file with the access token of MCPScope in it, because ~/web-app/.git/info/exclude has no line for it any more)."
+	if got := find(t, doctor.Run(context.Background(), m), "render.drift"); got.Status != "fail" || got.Message != message || got.Remediation != "Write them again with: mcpscope render" {
+		t.Errorf("got  %+v\nwant %q", got, message)
+	}
 }
