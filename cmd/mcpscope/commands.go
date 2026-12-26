@@ -263,7 +263,7 @@ To delete a marked backup, name it and add --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
-			name: "restore", args: "[backup-id]", setup: setupRestore,
+			name: "restore", args: "[backup-id]", aka: "undo", setup: setupRestore,
 			summary: "Take a change back",
 			about: `Choose an ID from mcpscope backups. Only that change goes back. Later work stays.
 If you used --state-dir to list backups, give the same folder here.
