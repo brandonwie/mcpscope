@@ -388,3 +388,68 @@ func TestLostServersGetOneBackup(t *testing.T) {
 		t.Error("a new loss has the backup of one that is over")
 	}
 }
+
+// They belong to their repository, and not to the one that has the folder by now.
+func TestLostServersOfAFolderThatIsAnotherRepository(t *testing.T) {
+	for now, put := range anotherPlace {
+		t.Run(now, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			fix := s.worktree(web, "web-app-fix")
+			file := filepath.Join(fix, ".mcp.json")
+			s.write(file, `{"mcpServers": {`+figmaEntry+`}}`)
+			s.connect(web, with("notion"))
+			s.git(web, "worktree", "remove", "--force", fix)
+			s.update()
+			id := s.last().ID
+			says := put(s, fix)
+			_, err := RestoreBackup(s.state, id)
+			s.mentions(err, "nothing was restored. figma did not come back into ~/web-app-fix/.mcp.json, because ~/web-app-fix"+says+". The copy is in ~/.mcpscope/backups/"+id+"/servers/1-mcp.json.")
+			if lost := Lost(s.settings(), s.state); s.read(file) != "" || len(lost) != 1 || !strings.Contains(lost[0].Repair, id) {
+				t.Errorf("%s %+v", s.read(file), lost)
+			}
+		})
+	}
+}
+
+// A restore can bring back a part of the lost servers. The others are still lost, and nobody said so any more.
+func TestAPartOfTheLostServersComesBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	claude, codex := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml")
+	s.write(claude, `{"mcpServers": {`+figmaEntry+`}}`)
+	s.write(codex, "[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
+	s.connect(web, with("notion"))
+	s.must(os.Remove(claude))
+	s.must(os.Remove(codex))
+	s.update()
+	id := s.last().ID
+	s.git(web, "add", "-f", ".codex/config.toml")
+	back := func(skipped ...string) (undo string) {
+		t.Helper()
+		rep, err := RestoreBackup(s.state, id)
+		s.must(err)
+		if !slices.Equal(rep.Skipped, skipped) || !strings.Contains(s.read(claude), "my-figma") {
+			t.Errorf("%q: %s", rep.Skipped, s.read(claude))
+		}
+		return rep.UndoBackupID
+	}
+	shared := "playwright did not come back into ~/web-app/.codex/config.toml, because Git shares that file. The copy is in ~/.mcpscope/backups/" + id + "/servers/1-config.toml."
+	undo := back(shared)
+	if lost := s.lostNow(); len(lost) != 1 || !strings.Contains(lost[0], "playwright in ~/web-app/.codex/config.toml. A backup has a copy: `mcpscope restore "+id) || strings.Contains(lost[0], "figma") || s.backup(id).RestoredAt != "" {
+		t.Errorf("%q", lost)
+	}
+	if _, err := RestoreBackup(s.state, undo); err != nil || strings.Contains(s.read(claude), "my-figma") {
+		t.Errorf("after the undo: %v %s", err, s.read(claude))
+	}
+	if lost := s.lostNow(); len(lost) != 1 || !strings.Contains(lost[0], "figma") || !strings.Contains(lost[0], "playwright") {
+		t.Errorf("after the undo: %q", lost)
+	}
+	back(shared)
+	s.git(web, "rm", "-q", "--cached", ".codex/config.toml")
+	if back(); !strings.Contains(s.read(codex), "playwright-mcp") || len(s.lostNow()) != 0 || s.backup(id).RestoredAt == "" {
+		t.Errorf("%q: %s", s.lostNow(), s.read(codex))
+	}
+}

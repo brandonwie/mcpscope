@@ -139,11 +139,11 @@ func TestAWriteRemovesOldTemps(t *testing.T) {
 			}
 		}
 	}
-	if err := ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
+	if err := (Options{}).ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
 		t.Error(err)
 	}
 	check("without a write", left, other, mine)
-	r.must(ReplaceFile(path, nil, []byte("{}"), 0o600))
+	r.must(Options{}.ReplaceFile(path, nil, []byte("{}"), 0o600))
 	check("after a write", other, mine, path)
 }
 
@@ -163,5 +163,62 @@ func TestALeftoverBesideALinkGoes(t *testing.T) {
 	}
 	if _, err := os.Lstat(mine); err != nil { // that folder belongs to the owner
 		t.Error(err)
+	}
+}
+
+// A folder that cannot go stays as a whole, and nobody ever finds a part of it.
+func TestAFolderGoesInOneStep(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	file := filepath.Join(folder, "skills", "deploy", "SKILL.md")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte("deploy\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []error{ErrFileChanged, nil} {
+		err := RemoveFolder(folder, func(aside string) error {
+			_, gone := os.Lstat(folder)
+			text, err := os.ReadFile(filepath.Join(aside, "skills", "deploy", "SKILL.md"))
+			if !os.IsNotExist(gone) || err != nil || string(text) != "deploy\n" {
+				t.Errorf("%v %v %q", gone, err, text)
+			}
+			return reason
+		})
+		if !errors.Is(err, reason) {
+			t.Errorf("%v", err)
+		}
+		left, _ := filepath.Glob(filepath.Join(dir, "*"))
+		hidden, _ := filepath.Glob(filepath.Join(dir, ".*"))
+		text, _ := os.ReadFile(file)
+		if len(hidden) != 0 || (len(left) == 1 && string(text) == "deploy\n") != (reason != nil) {
+			t.Errorf("%v: %q %q %q", reason, left, hidden, text)
+		}
+	}
+}
+
+// Somebody can also make a new folder there before the old one is back. Then nobody may lose what is in the old one.
+func TestAFolderThatCannotComeBackIsKept(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	write := func(text string) error {
+		return errors.Join(os.MkdirAll(folder, 0o755), os.WriteFile(filepath.Join(folder, "mine.md"), []byte(text), 0o644))
+	}
+	if err := write("old\n"); err != nil {
+		t.Fatal(err)
+	}
+	err := RemoveFolder(folder, func(string) error { return errors.Join(ErrFileChanged, write("new\n")) })
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, path := range tempsIn(dir) {
+		t.Errorf("the next command removes %s", path)
+	}
+	kept, _ := filepath.Glob(filepath.Join(dir, TempLine, "b3-repo-mcp", "mine.md"))
+	if len(kept) != 1 || !strings.Contains(err.Error(), filepath.Dir(filepath.Dir(kept[0]))) {
+		t.Fatalf("%v: %q", err, kept)
+	}
+	for path, want := range map[string]string{filepath.Join(folder, "mine.md"): "new\n", kept[0]: "old\n"} {
+		if text, _ := os.ReadFile(path); string(text) != want {
+			t.Errorf("%s: %q", path, text)
+		}
 	}
 }

@@ -169,6 +169,51 @@ func TestSecretRefsAllowedWhileRealCredentialsRejectedAndContractHomeSafe(t *tes
 	}
 }
 
+// The name of a folder can look like the name of a key, such as my-secret. MCPScope took what it knows about the
+// repository for that key. So nobody could connect it, and a config file with such a server counted as a leak.
+func TestNamesThatLookLikeTheNameOfAKey(t *testing.T) {
+	for _, name := range []string{"my-secret", "aws-secret", "api-key", "api_key", "authorization", "auth-token", "password", "private-key", "secrets", "my-token", "basic-auth"} {
+		path := filepath.Join(t.TempDir(), "manifest.json")
+		m := &Manifest{SchemaVersion: SchemaVersion, Broker: DefaultBroker(),
+			Servers: map[string]ServerConfig{name: {Transport: "stdio", Command: "npx", Args: []string{"-y", name}, AuthTier: "none"}},
+			Repos:   map[string]RepoConfig{name: {Path: "$HOME/dev/" + name, Vendors: []string{"claude"}, Servers: map[string]ServerToggle{name: {Enabled: true}}}},
+		}
+		if err := Save(path, m); err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if m, err := Load(path); err != nil || m.Repos[name].Path != "$HOME/dev/"+name {
+			t.Errorf("%s: %+v, %v", name, m, err)
+		}
+		for _, text := range []string{
+			`{"mcpServers": {"` + name + `": {"command": "npx", "args": ["-y", "mcp"]}}}`,
+			`{"mcpServers":{"` + name + `":{"args":["-y","mcp"],"env":{"MODE":"fast"},"command":"npx"}}}`,
+			`{"mcp": {"servers": {"` + name + `": {"type": "remote", "headers": {"X-Team": "web"}, "url": "https://example.com/mcp"}}}}`,
+			"{\n  \"mcpServers\": {\n    \"" + name + "\": {\n      \"serverUrl\": \"https://example.com/mcp\"\n    }\n  }\n}\n",
+		} {
+			if shown, found := RedactText(text); found {
+				t.Errorf("no key is in it, and people see %s", shown)
+			}
+		}
+	}
+
+	// A value is a key as before, wherever it stands.
+	const key = "abcdefgh1234"
+	for _, text := range []string{`{"my-secret": "` + key + `"}`, `{"password": ["` + key + `"]}`, `{"api-key": "{` + key + `"}`, "password={" + key + "}"} {
+		if CheckNoSecrets(text) == nil {
+			t.Errorf("accepted %s", text)
+		}
+	}
+	for text, want := range map[string]string{
+		`{"my-secret": {"command": "npx", "env": {"API_KEY": "` + key + `"}}}`: `{"my-secret": {"command": "npx", "env": {"API_KEY": "[REDACTED]"}}}`,
+		`{"my-secret": {"url": "x", "tokens": {"url": "` + key + `"}}}`:        `{"my-secret": {"url": "x", "tokens": {"url": "[REDACTED]"}}}`,
+		`{"secrets": {"github": "` + key + `", "ports": {"url": "x"}}}`:        `{"secrets": {"github": "[REDACTED]", "ports": {"url": "[REDACTED]"}}}`,
+		`{"my-secret": {"value": "` + key + `"}}`:                              `{"my-secret": {"value": "[REDACTED]"}}`,
+	} {
+		if shown, _ := RedactText(text); shown != want {
+			t.Errorf("got  %s\nwant %s", shown, want)
+		}
+	}
+}
+
 func TestImportB3Fixture(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "repo-capability-manifest.json")

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -48,9 +49,28 @@ type Options struct {
 	// names that MCPScope answers for, and keeps every other entry.
 	Takeover bool
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
-	Leave  func(dir, agent string) bool
-	clean  bool     // take MCPScope's entries out again
-	agents []string // only these agents; nil means those of the repository
+	Leave func(dir, agent string) bool
+	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
+	// makes it. So a backup knows what MCPScope did, and does not have to look for it afterwards.
+	Writing func(w Write, do func() error) error
+	clean   bool     // take MCPScope's entries out again
+	agents  []string // only these agents; nil means those of the repository
+}
+
+// Write is such a change.
+type Write struct {
+	Agent string // whose config it is, "" for a file that all of them share
+	Path  string
+	Text  []byte      // what the file has from then on. It is nil when the path goes away, or when a link comes
+	Mode  os.FileMode // of the file
+	Link  string      // where the link leads that comes
+}
+
+func (o Options) writing(w Write, do func() error) error {
+	if o.Writing == nil {
+		return do()
+	}
+	return o.Writing(w, do)
 }
 
 // ErrGivenUp is the error of Options.Stopped when the caller has lost the lock of the manifest. A
@@ -234,12 +254,32 @@ var ErrFileChanged = errors.New("another program changed the file at the same ti
 
 const FileTries = 10
 
-// ReplaceFile writes a new text for a file. old is the text that it was made from, nil without a file,
-// and when the file has another one by now, it is ErrFileChanged. The look at the file comes last, when
-// the new text is complete on the disk. That takes some time, and Claude Code writes its settings all
-// day: a change in between would be gone without a word.
-func ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
-	return writeFile(path, data, mode, true, func() error { return unchanged(path, old) })
+// Again makes an edit once more as long as another program is faster. Claude Code rewrites its settings all day, and
+// the service can give a new worktree its files while a command is there: see Begin.
+func Again(edit func() error) error {
+	for try := 1; ; try++ {
+		if err := edit(); !errors.Is(err, ErrFileChanged) || try == FileTries {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ReplaceFile writes a new text for a file, or removes the file when data is nil. old is the text that it was
+// made from, nil without a file, and when the file has another one by now, it is ErrFileChanged. The look at the
+// file comes last, when the new text is complete on the disk. That takes some time, and Claude Code writes its
+// settings all day: a change in between would be gone without a word.
+func (o Options) ReplaceFile(path string, old, data []byte, mode os.FileMode) error {
+	ready := func() error { return unchanged(path, old) }
+	return o.writing(Write{Path: path, Text: data, Mode: mode}, func() error {
+		if data != nil {
+			return writeFile(path, data, mode, true, ready)
+		}
+		if err := ready(); err != nil {
+			return err
+		}
+		return os.Remove(path)
+	})
 }
 
 func unchanged(path string, old []byte) error {
@@ -292,7 +332,7 @@ func writeFile(path string, data []byte, mode os.FileMode, flush bool, ready fun
 		return err
 	}
 	if flush {
-		if err := writeOut(tmp); err != nil {
+		if err := WriteOut(tmp); err != nil {
 			_ = tmp.Close()
 			return err
 		}

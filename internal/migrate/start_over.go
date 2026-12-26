@@ -19,9 +19,12 @@ const startOver = "start-over"
 // The config files, the keys and the sign-ins stay as they are. The caller holds the lock of the
 // settings.
 func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, err error) {
-	return withBackup(stateDir, BackupRecord{Kind: "start_over", RepoSlug: startOver, ManifestPath: path},
-		func(c *change) error { return c.save("manifest", "", path) },
-		func() error { return manifest.Save(path, m) })
+	return withBackup(stateDir, BackupRecord{Kind: "start_over", RepoSlug: startOver, ManifestPath: path}, func(c *change) error {
+		if err := c.save("manifest", "", path); err != nil {
+			return err
+		}
+		return c.plan(m)
+	}, func(*change) error { return manifest.Save(path, m) })
 }
 
 // Undo takes back the change behind a backup, whatever it was. RestoreBackup does that for changes of
@@ -54,29 +57,22 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	if err := r.readAround(item); err != nil {
 		return err
 	}
-	now, text, err := describe(realPath(item.OriginalPath)) // a link of the user to the settings stays
+	now, _, err := describe(realPath(item.OriginalPath)) // a link of the user to the settings stays
 	if err != nil {
 		return err
 	}
-	write := func() error { return item.putTextBack(r.bundle, now, text) } // word for word
-	if item.AfterRel != filepath.Join("objects", now.SHA256) {             // somebody worked with the new settings
+	if r.next = r.before; item.AfterRel != filepath.Join("objects", now.SHA256) { // somebody worked with the new settings
 		if err := r.mergeSettings(); err != nil {
 			return err
 		}
-		write = func() error { return manifest.Save(item.OriginalPath, r.next) }
-		if now.EntryType == "file" && sameManifest(r.next, r.now) {
-			write = func() error { return nil }
-		}
 	}
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: startOver, ManifestPath: r.rec.ManifestPath}
-	r.rep.UndoBackupID, err = withBackup(r.state, undo, func(c *change) error {
-		return c.save("manifest", "", item.OriginalPath)
-	}, func() error { return errors.Join(write(), r.markRestored()) })
+	r.rep.UndoBackupID, err = withBackup(r.state, undo, r.captureSettings, func(*change) error { return r.saveSettings() })
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	if after, _, err := describe(realPath(item.OriginalPath)); err == nil && !after.sameAs(now) {
-		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
+	r.markRestored(true)
+	if len(r.rep.RestoredItems) > 0 {
 		r.noteOldFiles(item.OriginalPath)
 	}
 	return nil
@@ -122,12 +118,8 @@ func (r *restoration) readAround(item *BackedUpItem) (err error) {
 // is still as it came goes away, unless a repository uses it.
 func (r *restoration) mergeSettings() error {
 	r.next = cloneManifest(r.now)
-	if sameJSON(r.now.Broker, r.after.Broker) {
-		r.next.Broker = r.before.Broker
-	}
-	if sameJSON(r.now.Cache, r.after.Cache) {
-		r.next.Cache = r.before.Cache
-	}
+	r.next.Broker = undone(r.before.Broker, r.after.Broker, r.now.Broker)
+	r.next.Cache = undone(r.before.Cache, r.after.Cache, r.now.Cache)
 	for slug, came := range r.after.Repos {
 		if sameJSON(r.now.Repos[slug], came) {
 			delete(r.next.Repos, slug)

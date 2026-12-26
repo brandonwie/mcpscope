@@ -43,7 +43,7 @@ func readClaudeSettings(path string) claudeSettings {
 	sum := sha256.Sum256(raw)
 	c.sha256 = hex.EncodeToString(sum[:])
 	doc := struct{ Projects any }{&c.projects}
-	_ = json.Unmarshal(raw, &doc) // if one entry is odd, the others still count
+	_ = json.Unmarshal(scanner.WithoutMark(raw), &doc) // if one entry is odd, the others still count
 	return c
 }
 

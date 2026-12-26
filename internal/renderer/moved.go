@@ -16,22 +16,21 @@ import (
 // Without that nothing tells whose a plain command is: one of MCPScope looks like one of the owner. It returns the
 // receipts of the old names as they are after that.
 func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
-	names = r.oldNames(folders)
+	find := finder(folders)
+	r.takeAll(find)
+	names = r.oldNames(find)
 	wrote := r.wroteInto()
 	for _, old := range names {
 		common, others := commonDir(r.root), false
 		for key, rec := range old.files {
-			own, known := r.files[key]
 			switch {
-			case rec.Vendor == "git" && rec.gitFolder(key) == common:
+			case rec.Vendor == "git" && SameFolder(rec.gitFolder(key), common):
 				r.note(key, linesIn(key, rec.Lines)...)
-			case slices.Contains(folders, rec.folder(key)):
+			case find(rec.folder(key)) != "":
 				// Once this name wrote into the folder too, the old one knows only how it was before. Then its entries
 				// still have to be in the file.
-				if known = known || slices.Contains(wrote, rec.folder(key)); !known {
-					r.files[key] = rec
-				} else if len(rec.fit(key)) > 0 {
-					r.files[key] = own.and(rec, key)
+				if !slices.Contains(wrote, find(rec.folder(key))) || len(rec.fit(key)) > 0 {
+					r.take(key, rec, find)
 				}
 				delete(old.files, key)
 			case rec.Vendor != "git":
@@ -57,11 +56,35 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			rec.Path = path
 			r.files[path] = rec
 		}
-		if from != "" && !slices.Contains(awayWorktrees(commonDir(r.root)), from) { // else it can still come back
+		if from != "" && finder(awayWorktrees(commonDir(r.root)))(from) == "" { // else it can still come back
 			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
 		}
 	}
 	return names
+}
+
+// takeAll keeps every receipt under the path that take gives it.
+func (r *reconciler) takeAll(find func(path string) string) {
+	for _, key := range sortedKeys(r.files) {
+		rec := r.files[key]
+		delete(r.files, key)
+		r.take(key, rec, find)
+	}
+}
+
+// take keeps a receipt under the path that its folder has for the repository now: see finder. Two about one file become
+// one, and the one that has this path already is the newer one. The entries in Claude Code's own settings have the path
+// of their folder in them.
+func (r *reconciler) take(key string, rec receipt, find func(path string) string) {
+	dir := rec.folder(key)
+	if _, _, settings := rec.split(key); !settings && find(dir) != "" {
+		key = find(dir) + strings.TrimPrefix(key, dir)
+		rec.Path = key
+	}
+	if own, known := r.files[key]; known {
+		rec = own.and(rec, key)
+	}
+	r.files[key] = rec
 }
 
 // wroteInto returns the folders that the receipts are about.
@@ -88,7 +111,7 @@ func (r *reconciler) forget(names []*reconciler) error {
 
 // oldNames returns the receipts of the names that know some folders and that are not connected. A disconnect can leave the
 // files of a folder, and a connect after that can give it another name.
-func (r *reconciler) oldNames(folders []string) (names []*reconciler) {
+func (r *reconciler) oldNames(find func(path string) string) (names []*reconciler) {
 	entries, _ := os.ReadDir(manifest.ReceiptsDir(r.StateDir))
 	for _, e := range entries {
 		old := &reconciler{Options: r.Options, slug: strings.TrimSuffix(e.Name(), ".json")}
@@ -97,7 +120,7 @@ func (r *reconciler) oldNames(folders []string) (names []*reconciler) {
 		}
 		path, text, _ := old.loadReceipts() // what nobody can read has no answer
 		old.save = func() error { _, err := old.saveReceipts(path, text); return err }
-		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return slices.Contains(folders, old.files[key].folder(key)) }) {
+		if slices.ContainsFunc(sortedKeys(old.files), func(key string) bool { return find(old.files[key].folder(key)) != "" }) {
 			names = append(names, old)
 		}
 	}

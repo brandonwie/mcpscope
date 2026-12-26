@@ -39,10 +39,10 @@ type BackedUpItem struct {
 	// from later work.
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
-	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change, or an agent config: see sum. Empty when nobody noted it
-	AfterMode   uint32     `json:"after_mode,omitempty"`      // of an agent config in a repository
-	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or that the change was going to take out
-	Added       []EntryRef `json:"added_entries,omitempty"`   // entries that came into an agent config
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // what the change left there: see sum. Empty when nobody noted it
+	AfterMode   uint32     `json:"after_mode,omitempty"`      // of that file
+	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or lines that left .git/info/exclude
+	Added       []EntryRef `json:"added_entries,omitempty"`   // those that came
 	ByEntry     bool       `json:"by_entry,omitempty"`        // Removed and Added have all that the change did to the entries
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 	TrustFolder string     `json:"trust_folder,omitempty"`    // of kind codex_trust: the folder that Codex trusts more or less since then
@@ -65,6 +65,7 @@ type BackupRecord struct {
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
 	KeysRel       string         `json:"keys_rel,omitempty"`   // of kind remove, and of the restore of one: the keys of that server, encrypted
+	GitFolder     string         `json:"git_folder,omitempty"` // of kind lost, and of the restore of one: the one that the folders of the repository share. Of others, the exclude file tells
 	CreatedAt     string         `json:"created_at"`
 	RepoSlug      string         `json:"repo_slug"`
 	RepoPath      string         `json:"repo_path"`
@@ -185,15 +186,6 @@ func (item *BackedUpItem) sum() string {
 	return item.SHA256
 }
 
-// touched reports whether the change behind the backup did something to a path, as far as the backup
-// knows it. The global config of an agent changes behind its link.
-func (item *BackedUpItem) touched() bool {
-	if item.Kind == "global_config" && item.Referent != nil {
-		return item.AfterSHA256 != item.Referent.sum()
-	}
-	return item.AfterSHA256 != item.sum() || item.AfterMode != 0 && item.AfterMode != item.Mode
-}
-
 // repo returns the name of the repository that a receipt is about.
 func (item *BackedUpItem) repo() string {
 	return strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")
@@ -308,9 +300,14 @@ func ListBackups(stateDir string) ([]BackupRecord, error) {
 	return out, nil
 }
 
-// at returns the item for a path, which the backup must have.
+// at returns the item for a path, or nil.
 func (rec *BackupRecord) at(path string) *BackedUpItem {
-	return &rec.Items[slices.IndexFunc(rec.Items, func(item BackedUpItem) bool { return item.OriginalPath == path })]
+	for i := range rec.Items {
+		if rec.Items[i].OriginalPath == path {
+			return &rec.Items[i]
+		}
+	}
+	return nil
 }
 
 func (rec *BackupRecord) item(kind string) *BackedUpItem {
@@ -337,6 +334,11 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 		return nil, fmt.Errorf("parse backup receipt: %w", err)
 	}
 	rec.Kind = rec.kindOf()
+	if rec.CompletedAt == "" {
+		if err := rec.catchUp(bundleDir); err != nil {
+			return nil, fmt.Errorf("read backup receipt %s: %w", backupID, err)
+		}
+	}
 	return &rec, nil
 }
 
@@ -391,9 +393,9 @@ func writePrivateFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// replaceDir puts a copy of a folder where dst is. The copy is complete before it gets that name, so
+// copyDir puts a copy of a folder where nothing is. The copy is complete before it gets that name, so
 // a stop in the middle never leaves a part of it there.
-func replaceDir(src, dst string) error {
+func copyDir(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -404,9 +406,6 @@ func replaceDir(src, dst string) error {
 	defer os.RemoveAll(tmp)
 	made := filepath.Join(tmp, filepath.Base(dst))
 	if err := copyDirPrivate(src, made); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dst); err != nil {
 		return err
 	}
 	return os.Rename(made, dst)
@@ -451,14 +450,15 @@ func copyDirPrivate(src, dst string) error {
 	})
 }
 
-func treeDigest(root string) (string, error) {
+// treeDigest is the sum of a whole folder. The paths in it that are left out do not count.
+func treeDigest(root string, without ...string) (string, error) {
 	h := sha256.New()
 	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(root, p)
-		if err != nil {
+		if err != nil || slices.Contains(without, rel) {
 			return err
 		}
 		var data []byte
@@ -489,11 +489,7 @@ func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 		}
 		items = append(items, it)
 		if it.Referent != nil {
-			behind := *it.Referent
-			if !slices.Contains([]string{"repo_stub", "foreign_plugin", "legacy"}, it.Kind) {
-				behind.Kind = it.Kind // such a file changes behind its link
-			}
-			items = append(items, behind)
+			items = append(items, *it.Referent)
 		}
 	}
 	return items

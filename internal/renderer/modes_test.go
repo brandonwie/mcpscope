@@ -181,14 +181,14 @@ func TestTheLookAtTheFileComesLast(t *testing.T) {
 		{"a file that changed", "older", ErrFileChanged, "old"},
 		{"the same file", "old", nil, "new"},
 	} {
-		if err := ReplaceFile(path, []byte(c.read), []byte("new"), 0o600); !errors.Is(err, c.want) || !slices.Equal(files(), []string{c.text}) {
+		if err := (Options{}).ReplaceFile(path, []byte(c.read), []byte("new"), 0o600); !errors.Is(err, c.want) || !slices.Equal(files(), []string{c.text}) {
 			t.Errorf("%s: %q %v", c.name, files(), err)
 		}
 	}
-	if err := ReplaceFile(filepath.Join(dir, "other.json"), nil, []byte("made"), 0o600); err != nil {
+	if err := (Options{}).ReplaceFile(filepath.Join(dir, "other.json"), nil, []byte("made"), 0o600); err != nil {
 		t.Error(err)
 	}
-	if err := ReplaceFile(filepath.Join(dir, "other.json"), nil, []byte("again"), 0o600); !errors.Is(err, ErrFileChanged) {
+	if err := (Options{}).ReplaceFile(filepath.Join(dir, "other.json"), nil, []byte("again"), 0o600); !errors.Is(err, ErrFileChanged) {
 		t.Errorf("a file that came in between: %v", err)
 	}
 }

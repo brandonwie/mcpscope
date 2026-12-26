@@ -2,10 +2,13 @@ package renderer
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -77,6 +80,30 @@ func RemoveTemps(opts Options, dirs ...string) {
 	for _, path := range tempsIn(places...) {
 		_ = os.RemoveAll(path)
 	}
+}
+
+// RemoveFolder takes a folder away in one step, so that nobody ever finds a part of it. ready gets its turn when nobody
+// finds the folder any more, and its error brings it back.
+func RemoveFolder(path string, ready func(folder string) error) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(tmp, filepath.Base(path))
+	if err := os.Rename(path, folder); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	if err := ready(folder); err != nil {
+		if os.Rename(folder, path) == nil {
+			return errors.Join(err, os.Remove(tmp))
+		}
+		kept := strings.TrimSuffix(tmp, ".tmp") + "-kept.tmp" // Git does not see it, and tempName does not fit
+		return errors.Join(fmt.Errorf("somebody made a new one at the same time, so the old one is in %s now", Tilde(kept)), os.Rename(tmp, kept))
+	}
+	if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
+		_ = os.RemoveAll(tmp)
+	}
+	return nil
 }
 
 // removeTemps does this for some folders, and tells it.

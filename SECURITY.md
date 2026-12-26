@@ -105,9 +105,10 @@ There is no telemetry, no update check and no MCPScope account.
 
 Connecting, disconnecting, importing, removing and starting over make a backup first.
 `mcpscope backups` lists them with their IDs. `mcpscope restore <backup-id>`, or `--last`
-for the newest one, takes back only that change and keeps your later work. A deleted
-sign-in does not come back. When somebody stops a change in the middle, the next one in
-that repository takes it back first, or it names what is gone and the backup that has it.
+for the newest one, takes back only that change and keeps your later work, also what
+came while MCPScope was at work. A deleted sign-in does not come back. When somebody
+stops a change in the middle, the next one in that repository takes it back first, or it
+names what is gone and the backup that has it.
 
 Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
 the end of a worktree is enough. So when you have servers of your own in one of these

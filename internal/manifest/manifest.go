@@ -947,6 +947,10 @@ func CheckNoSecrets(raw string) error {
 		key := strings.ToLower(raw[loc[2]:loc[3]])
 		sep := raw[loc[4]:loc[5]]
 		val := strings.Trim(raw[loc[6]:loc[7]], `"'`)
+		// The settings of a repository or a server with such a name. What is in them comes next.
+		if strings.TrimSpace(raw[loc[4]:loc[6]]) == ":" && raw[loc[6]] == '{' {
+			continue
+		}
 		if safePlaceholderValues[strings.ToLower(val)] {
 			continue
 		}

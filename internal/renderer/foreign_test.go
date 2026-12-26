@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,6 +107,35 @@ func TestAFolderThatIsGoneDoesNotStandForAnother(t *testing.T) {
 			t.Errorf("the worktree is not clean: %s", path)
 		}
 	}
+}
+
+// Git lists a worktree until somebody prunes it, also when its folder was deleted by hand and is a worktree of another
+// repository by now. MCPScope wrote its access token there for the first one.
+func TestAWorktreeOfAnotherRepositoryInTheSamePlace(t *testing.T) {
+	r := newSharedRepo(t)
+	login, other := filepath.Join(r.home, "login"), filepath.Join(r.home, "api-server")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", login)
+	r.render(Options{})
+	r.has("../login", "notion")
+	r.must(os.RemoveAll(login))
+	r.must(os.MkdirAll(other, 0o755))
+	initGitRepo(t, other)
+	runGit(t, other, "worktree", "add", "-q", "-b", "login", login)
+	r.must(os.WriteFile(filepath.Join(login, ".mcp.json"), []byte(`{"mcpServers": {}}`), 0o600))
+	theirs := func() map[string]string {
+		files := r.files()
+		maps.DeleteFunc(files, func(path, _ string) bool { return strings.HasPrefix(path, r.dir+"/") })
+		return files
+	}
+	before := theirs()
+	if got := Folders(r.m, "web-app"); !slices.Equal(got, []string{r.dir}) {
+		t.Errorf("the repository has %v", got)
+	}
+	r.places("web-app", login)
+	r.render(Options{})
+	r.same("after a Render", theirs(), before)
+	r.clean()
+	r.same("after a clean", theirs(), before)
 }
 
 // Git tells a hook its repository in the environment, and each Git command in the hook goes by that. When MCPScope

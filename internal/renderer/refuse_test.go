@@ -459,6 +459,9 @@ func TestAFileThatNobodyCanReadIsRefused(t *testing.T) {
 			pluginDir + "/plugin.json", "MCPScope cannot read this file (it is a folder and not a file)"},
 		{"the plugin of B3", func(r *sharedRepo) { r.write(b3PluginDir+"/mcp_config.json", "{") },
 			b3PluginDir + "/mcp_config.json", damaged},
+		{"the plugin of B3 with a server twice", func(r *sharedRepo) {
+			r.write(b3PluginDir+"/mcp_config.json", `{"mcpServers": {"figma": {"command": "my-figma"}, "figma": {"command": "our-figma"}}}`)
+		}, b3PluginDir + "/mcp_config.json", "it has the entry figma twice, so MCPScope cannot take over the servers in it"},
 		{"what an old version kept", func(r *sharedRepo) {
 			r.write(".local/mcpscope/claude.mcp.json", `{"_comment":"mcpscope-generated: old","mcpServers":{}}`)
 			r.write(".local/mcpscope/claude.passthrough.json", "[]")

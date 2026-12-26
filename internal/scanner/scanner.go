@@ -571,17 +571,15 @@ func ParseCodexMCPTableServerID(section string) (string, bool) {
 
 // LinkedWorktrees returns realpaths of all linked git worktrees OTHER than repoAbs.
 func LinkedWorktrees(repoAbs string) []string {
-	realMain, _ := filepath.EvalSymlinks(repoAbs)
-	if realMain == "" {
-		realMain = repoAbs
-	}
+	main, _ := os.Stat(repoAbs)
 	var wts []string
 	for _, line := range worktreeList(repoAbs) {
 		wt, ok := strings.CutPrefix(line, "worktree ")
 		if !ok {
 			continue
 		}
-		if realWT, err := filepath.EvalSymlinks(wt); err == nil && realWT != realMain {
+		fi, err := os.Stat(wt)
+		if realWT, e := filepath.EvalSymlinks(wt); err == nil && e == nil && !os.SameFile(fi, main) {
 			wts = append(wts, realWT)
 		}
 	}

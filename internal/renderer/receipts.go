@@ -18,6 +18,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // receipt says what MCPScope wrote into one file. Servers has a hash of each entry that is
@@ -33,12 +34,12 @@ type receipt struct {
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
-	From     string            `json:"from_sha256,omitempty"` // the last text by somebody else that MCPScope wrote into
 	Marker   string            `json:"managed_marker"`
 	Preimage string            `json:"preimage_sha256,omitempty"` // empty when MCPScope made the file
 	Mode     uint32            `json:"mode,omitempty"`            // of the file before MCPScope wrote its access token into it
 	Link     string            `json:"link,omitempty"`            // where a link led that the file, or its folder, replaced
 	Servers  map[string]string `json:"server_hashes,omitempty"`
+	Joined   bool              `json:"joined,omitempty"`        // Servers has what another name wrote there too. Version 0.3 did not look at that
 	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
@@ -198,7 +199,7 @@ func (r *reconciler) run() (retErr error) {
 		return err // files that are not here now stay hidden from Git
 	}
 	if legacy != nil && !r.report.Refused { // a link that has to stay can lead to them
-		if _, err := RemoveLegacy(r.root, legacy); err != nil {
+		if err := r.RemoveLegacy(r.root, legacy); err != nil {
 			return err
 		}
 	}
@@ -223,9 +224,7 @@ func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 // attachEach saves the receipts after each change, so that after a kill only the last file has to tell what
 // came of it. Somebody can remove a worktree at any moment, and it must not come back.
 func (r *reconciler) attachEach(dir string, agents []string) error {
-	if !r.CheckOnly && !r.DryRun {
-		r.lock = gitrepo.Settled(dir, time.Second)
-	}
+	r.settle(dir)
 	if r.gone(dir) {
 		return nil
 	}
@@ -262,6 +261,14 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 		return nil
 	}
 	return r.dropLateAnswers(dir)
+}
+
+// settle waits for Git before the work in a folder, because it replaces the files there during a switch to another
+// branch. r.lock is what it still holds after that.
+func (r *reconciler) settle(dir string) {
+	if !r.CheckOnly && !r.DryRun {
+		r.lock = gitrepo.Settled(dir, time.Second)
+	}
 }
 
 // soonest are the agents in the order in which they read their files in a new worktree. A Codex that
@@ -347,7 +354,7 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][
 				r.files[key] = rec
 				continue
 			}
-			if _, err := AddExcludeLines(key, rec.Lines...); err != nil {
+			if err := r.AddExcludeLines(key, rec.Lines...); err != nil {
 				return err
 			}
 			r.note(key, rec.Lines...)
@@ -380,7 +387,7 @@ func Knows(receipts []byte, dir, agent string) bool {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read tells nothing
 	for key, rec := range files {
-		if rec.Vendor == agent && rec.folder(key) == dir {
+		if rec.Vendor == agent && SameFolder(rec.folder(key), dir) {
 			return true
 		}
 	}
@@ -400,12 +407,14 @@ func TakeReceipts(m *manifest.Manifest, from, slug string, opts Options) error {
 		return err
 	}
 	folders := Folders(m, slug)
+	find := finder(folders)
+	theirs.takeAll(find) // theirs are the newer ones, also when the folder had another name for them
 	theyWrote := func(_, key, folder string) bool {
 		rec, known := theirs.files[key]
 		if rec.Vendor == "git" {
-			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return p == key })
+			return slices.ContainsFunc(folders, func(dir string) bool { p, _, _ := ExcludeFile(dir, "claude"); return SameFolder(p, key) })
 		}
-		return known && slices.Contains(folders, folder)
+		return known && find(folder) != ""
 	}
 	for key, rec := range theirs.files {
 		if rec.Vendor == "git" { // a line that went away since then does not come back
@@ -439,34 +448,6 @@ func (rec receipt) outdated(key string) bool {
 	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
 }
 
-// Wrote reports whether a config file is still as MCPScope wrote it last, and whether nobody else worked on it since it
-// had one of the texts that known names by their digest. Of a folder it looks at all files.
-func Wrote(stateDir, path string, known func(file string) []string) bool {
-	last := map[string]bool{}
-	for key, rec := range everyReceipt(stateDir) {
-		if rec = rec.settled(key); rec.From != "" { // else an older version wrote it
-			last[key+" "+rec.SHA+" "+rec.From] = true
-		}
-	}
-	return filepath.WalkDir(path, func(file string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() || tempName.MatchString(e.Name()) {
-			return err
-		}
-		raw, err := os.ReadFile(file)
-		if err != nil || !e.Type().IsRegular() || !slices.ContainsFunc(known(file), func(from string) bool { return last[file+" "+digest(raw)+" "+from] }) {
-			return ErrFileChanged
-		}
-		return nil
-	}) == nil
-}
-
-// FromIn returns the last text by somebody else that MCPScope wrote into, as saved receipts say.
-func FromIn(receipts []byte, path string) string {
-	var files map[string]receipt
-	_ = json.Unmarshal(receipts, &files) // what nobody can read knows none
-	return files[path].From
-}
-
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
 func ServersIn(receipts []byte, path string) []string {
 	var files map[string]receipt
@@ -474,20 +455,21 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
-// and joins two receipts about one file, because MCPScope can have written into it under two names. The one that fits
-// better is the newer one, and it knows what the other name had written. Version 0.3 did not look at that. There, what is
-// still in the file as the other one says is MCPScope's too, and a plain command does not show it.
+// and joins two receipts about one file, because MCPScope can have written into it under two names. rec is the newer one,
+// and it knows what the other name had written. Version 0.3 did not look at that. There the one that fits better is the
+// newer one, and what is still in the file as the other one says is MCPScope's too: a plain command does not show it.
 func (rec receipt) and(other receipt, key string) receipt {
+	if rec.Joined && other.Joined {
+		return rec
+	}
 	fits, more := rec.fit(key), other.fit(key)
 	if len(more) > len(fits) {
-		rec, other, more = other, rec, fits
+		rec, more = other, fits
 	}
-	if rec.From == "" || other.From == "" {
-		all := map[string]string{}
-		maps.Copy(all, rec.Servers)
-		maps.Copy(all, more)
-		rec.Servers = all
-	}
+	all := map[string]string{}
+	maps.Copy(all, rec.Servers)
+	maps.Copy(all, more)
+	rec.Servers = all
 	return rec
 }
 
@@ -547,7 +529,8 @@ func (r *reconciler) folders() []string {
 			continue // The service writes there as soon as it is complete.
 		}
 		dir, err := filepath.EvalSymlinks(wt.Folder)
-		if _, linked := gitrepo.CommonDir(dir); err == nil && linked && dir != r.root && r.ownEntry(dir) == "" {
+		its, linked := gitrepo.CommonDir(dir) // Git also lists a folder that belongs to another repository by now
+		if err == nil && linked && SameFolder(its, common) && !SameFolder(dir, r.root) && r.ownEntry(dir) == "" {
 			folders = append(folders, dir)
 		}
 	}
@@ -580,7 +563,7 @@ func Keeper(m *manifest.Manifest, dir string) string {
 // entry of its own.
 func KeptBy(m *manifest.Manifest, dir string) string {
 	slug := Keeper(m, dir)
-	if folders := Folders(m, slug); len(folders) > 1 && slices.ContainsFunc(folders[1:], func(kept string) bool { return SameFolder(kept, dir) }) {
+	if folders := Folders(m, slug); len(folders) > 1 && finder(folders[1:])(dir) != "" {
 		return slug
 	}
 	return ""
@@ -652,22 +635,12 @@ func KnownAs(stateDir, name, folder string) (other string) {
 	return other
 }
 
-// SameFolder reports whether two paths lead to the same folder. Their text can differ, because of
-// links and because most Mac disks ignore upper and lower case in names.
-func SameFolder(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	x, errA := os.Stat(a)
-	y, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(x, y)
-}
-
 // cleanRest takes MCPScope's entries out of the places that only the receipts still know,
 // such as Claude Code's settings for a worktree that is gone.
 func (r *reconciler) cleanRest(done []string) error {
 	var told []string
-	away := awayWorktrees(commonDir(r.root))
+	var last string
+	away := finder(awayWorktrees(commonDir(r.root)))
 	for _, key := range slices.Sorted(maps.Keys(r.files)) {
 		rec, open := r.files[key]
 		dir := rec.folder(key)
@@ -676,7 +649,7 @@ func (r *reconciler) cleanRest(done []string) error {
 		}
 		_, _, settings := rec.split(key)
 		_, gone := os.Stat(dir)
-		if gone != nil && !settings && (r.root == "" || slices.Contains(away, dir)) {
+		if gone != nil && !settings && (r.root == "" || away(dir) != "") {
 			// It can come back, with the access token in it. So the receipt stays, and with it the
 			// lines that hide the files: see DropExcludeLines.
 			if r.root != "" && !slices.Contains(told, dir) {
@@ -700,8 +673,12 @@ func (r *reconciler) cleanRest(done []string) error {
 			})
 			continue
 		}
+		if dir != last {
+			last = dir
+			r.settle(dir)
+		}
 		err := r.removeTemps(writtenIn(dir)...)
-		if err == nil && gone == nil { // run did this already for a folder that is gone for good
+		if err == nil && gone == nil && r.lock == "" { // run did this already for a folder that is gone for good
 			err = r.keepLost(dir)
 		}
 		if err == nil {
@@ -789,7 +766,7 @@ func marked(v, p string, raw []byte) bool {
 		Comment           string `json:"_comment"`
 		Name, Description string
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(scanner.WithoutMark(raw), &doc) != nil {
 		return false
 	}
 	if filepath.Base(p) == "plugin.json" {
@@ -808,10 +785,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
-		if was := digest(old); was != rec.SHA || rec.From == "" {
-			rec.From = was
-		}
-		rec.Path, rec.Vendor, rec.SHA, rec.Next, rec.Was = p, v, digest(next), nil, ""
+		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
@@ -828,22 +802,33 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err != nil {
 			return err
 		}
-		if status, err = r.write(p, old, next, r.mode(rec, next)); err != nil {
+		if status, err = r.write(v, p, old, next, r.mode(rec, next)); err != nil {
 			return err
 		}
 	}
 	if len(next) == 0 {
 		r.emptied = p
 	}
-	if r.clean {
-		delete(r.files, key)
-	} else {
+	if !r.clean {
 		r.files[key] = rec
+		return r.action(v, p, status, note)
 	}
-	if status == "unchanged" && note == "" && r.clean {
+	delete(r.files, key)
+	if status != "unchanged" || note != "" {
+		_ = r.action(v, p, status, note)
+	}
+	return r.tokenLeft(v, key, p, next, rec)
+}
+
+// tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
+// time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
+func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
+	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
+	before, _, there := bytes.Cut(text, []byte(token))
+	if _, _, settings := rec.split(key); token == "" || !there || settings {
 		return nil
 	}
-	return r.action(v, p, status, note)
+	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope. It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
 }
 
 // announce notes what a file is about to be. Without that, one that is written just before somebody kills the
@@ -874,7 +859,7 @@ func (rec receipt) settled(key string) receipt {
 	return rec
 }
 
-func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status string, err error) {
+func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode) (status string, err error) {
 	switch {
 	case r.CheckOnly:
 		return "drift", nil
@@ -883,19 +868,27 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 	case r.begins:
 		r.fresh = append(r.fresh, newFile{p, next})
 		return "updated", nil
-	case next != nil:
-		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
-		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
-		// one that takes the place of a link has the servers that were behind it.
-		return "updated", writeFile(p, next, mode, old != nil || r.unlinked, func() error { return r.ready(p, old) })
 	}
-	if err = r.ready(p, old); err == nil {
-		err = os.Remove(p)
-	}
-	if err != nil {
+	ready := func() error { return r.ready(p, old) }
+	err = r.writing(Write{Agent: v, Path: p, Text: next, Mode: mode}, func() error {
+		if next != nil {
+			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
+			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
+			// one that takes the place of a link has the servers that were behind it.
+			return writeFile(p, next, mode, old != nil || r.unlinked, ready)
+		}
+		if err := ready(); err != nil {
+			return err
+		}
+		return os.Remove(p)
+	})
+	switch {
+	case err != nil:
 		return "", FileError(p, err)
+	case next == nil:
+		return "removed", nil
 	}
-	return "removed", nil
+	return "updated", nil
 }
 
 // ready has the last word before a change. It asks the caller last, because a drive that does not
@@ -1044,20 +1037,19 @@ func LegacyFiles(root string) (map[string]string, error) {
 	return result, nil
 }
 
-func RemoveLegacy(root string, files map[string]string) ([]string, error) {
-	var removed []string
-	for p, sum := range files {
+// RemoveLegacy removes these files, unless somebody changed one of them since LegacyFiles found it.
+func (o Options) RemoveLegacy(root string, files map[string]string) error {
+	for _, p := range sortedKeys(files) {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return removed, err
+			return err
 		}
-		if digest(data) != sum {
-			return removed, fmt.Errorf("legacy file changed: %s", p)
+		if digest(data) != files[p] {
+			return fmt.Errorf("legacy file changed: %s", p)
 		}
-		if err := os.Remove(p); err != nil {
-			return removed, err
+		if err := o.writing(Write{Path: p}, func() error { return os.Remove(p) }); err != nil {
+			return err
 		}
-		removed = append(removed, p)
 	}
 	base := filepath.Join(root, ".local", "mcpscope")
 	for _, rel := range []string{"agy/mcpscope-repo", "agy", "codex", "."} {
@@ -1069,8 +1061,8 @@ func RemoveLegacy(root string, files map[string]string) ([]string, error) {
 			continue
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, syscall.ENOTEMPTY) {
-			return removed, err
+			return err
 		}
 	}
-	return removed, nil
+	return nil
 }
