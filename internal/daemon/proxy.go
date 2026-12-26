@@ -622,15 +622,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	}
 
 	defer d.asks(u)()
-	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "initialize", handshake, false)
-	if err == nil { // a server can still refuse the account or drop the connection here
-		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, "notifications/initialized")
-	}
-	if err != nil {
-		d.failed(serverID, st, err, func() { st.connected = false })
-		return err
-	}
-
+	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "", "initialize", handshake, false)
 	var initRes struct {
 		ProtocolVersion string                     `json:"protocolVersion"`
 		Instructions    string                     `json:"instructions"`
@@ -641,6 +633,13 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	proto := initRes.ProtocolVersion
 	if proto == "" {
 		proto = "2025-11-25"
+	}
+	if err == nil { // a server can still refuse the account or drop the connection here
+		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, "notifications/initialized")
+	}
+	if err != nil {
+		d.failed(serverID, st, err, func() { st.connected = false })
+		return err
 	}
 	var tools struct{ ListChanged bool }
 	_ = json.Unmarshal(initRes.Capabilities["tools"], &tools)
@@ -684,11 +683,15 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	if err := d.ensureUpstreamSession(ctx, u); err != nil {
 		return nil, err
 	}
-	st.mu.Lock()
-	sessID := st.upstreamSession
-	st.mu.Unlock()
-
-	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
+	var sessID string
+	post := func() (json.RawMessage, string, error) {
+		st.mu.Lock()
+		session, proto := st.upstreamSession, st.upstreamProto
+		st.mu.Unlock()
+		sessID = session
+		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, req.Params, false)
+	}
+	raw, newSess, err := post()
 	if err != nil {
 		// If upstream session expired (404/400), re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
@@ -703,10 +706,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 			if u.epoch != nil { // this list comes from the new session
 				*u.epoch = d.cache.Epoch(serverID)
 			}
-			st.mu.Lock()
-			sessID = st.upstreamSession
-			st.mu.Unlock()
-			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, req.Method, req.Params, false)
+			raw, newSess, err = post()
 		}
 	}
 	if newSess != "" && newSess != sessID { // the server goes on in another session by itself
@@ -825,7 +825,19 @@ func (d *Daemon) send(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
+// inSession names the session of a request, and the revision of the standard on which the server and the service agreed. A
+// server that speaks several ones takes the one of March 2025 when it does not hear that, and refuses the request when it
+// does not speak that one. Before the answer to initialize there is neither.
+func inSession(req *http.Request, sessID, proto string) {
+	if sessID != "" {
+		req.Header.Set("Mcp-Session-Id", sessID)
+	}
+	if proto != "" {
+		req.Header.Set("MCP-Protocol-Version", proto)
+	}
+}
+
+func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string, params json.RawMessage, refreshed bool) (json.RawMessage, string, error) {
 	if len(bytes.TrimSpace(params)) == 0 {
 		params = json.RawMessage(`{}`)
 	}
@@ -847,9 +859,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
 		return nil, "", err
 	}
-	if sessID != "" {
-		req.Header.Set("Mcp-Session-Id", sessID)
-	}
+	inSession(req, sessID, proto)
 
 	resp, err := d.send(req)
 	if err != nil {
@@ -865,7 +875,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	if resp.StatusCode == http.StatusUnauthorized && !refreshed && srv.EffectiveAuthTier() == "broker" {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return d.postUpstreamOnce(ctx, serverID, srv, sessID, method, params, true)
+		return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, true)
 	}
 	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest) && sessID != "" {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -911,7 +921,7 @@ func sentKeys(req *http.Request, srv manifest.ServerConfig) []string {
 	return keys
 }
 
-func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, method string) error {
+func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string) error {
 	for refreshed := false; ; refreshed = true {
 		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
@@ -923,9 +933,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		if err = d.applyUpstreamAuth(req, serverID, srv, refreshed); err != nil {
 			return err
 		}
-		if sessID != "" {
-			req.Header.Set("Mcp-Session-Id", sessID)
-		}
+		inSession(req, sessID, proto)
 		resp, err := d.send(req)
 		if err != nil {
 			return err
@@ -934,6 +942,9 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
 			return &strangerRefused{resp.StatusCode}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 && resp.StatusCode != http.StatusUnauthorized {
+			return &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
 		}
 		if resp.StatusCode != http.StatusUnauthorized {
 			return nil
@@ -993,10 +1004,7 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 		if d.applyUpstreamAuth(req, id, srv, forceRefresh) != nil {
 			return
 		}
-		req.Header.Set("MCP-Protocol-Version", proto)
-		if sid != "" {
-			req.Header.Set("Mcp-Session-Id", sid)
-		}
+		inSession(req, sid, proto)
 		resp, err := d.httpClient.Do(req)
 		if err == nil {
 			switch {
