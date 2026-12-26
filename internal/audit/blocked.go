@@ -27,7 +27,13 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 			continue
 		}
 		exposed := 0
+		var refused, old []string
 		for _, a := range plan.Actions {
+			if strings.HasPrefix(a.Status, "refused") {
+				refused = append(refused, words.Path(a.Path))
+			} else if a.Status == "would_update" {
+				old = append(old, words.Path(a.Path))
+			}
 			if !a.Exposed && (!strings.HasPrefix(a.Status, "refused") || r.names(a)) {
 				continue
 			}
@@ -43,6 +49,11 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 			r.Explanation = strings.Replace(r.Explanation, allFine, "But Git sees the access token of MCPScope in one of its files.", 1)
 		} else if exposed > 1 {
 			r.Explanation = strings.Replace(r.Explanation, allFine, fmt.Sprintf("But Git sees the access token of MCPScope in %d of its files.", exposed), 1)
+		} else if len(refused) > 0 {
+			r.Explanation = strings.Replace(r.Explanation, allFine, fmt.Sprintf("But MCPScope cannot change %s.", words.Printable(words.Some(refused))), 1)
+		} else if len(old) > 0 {
+			r.Explanation = strings.Replace(r.Explanation, allFine, fmt.Sprintf("But not all of its config files are up to date: %s. Write them again with `mcpscope render --repo %s`.",
+				words.Printable(words.Some(old)), r.Slug), 1)
 		}
 	}
 }
