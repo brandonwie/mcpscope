@@ -516,3 +516,32 @@ func TestARollbackWaitsForTheExcludeLines(t *testing.T) {
 	s.hidden("after the restore", web, login)
 	s.same("after the restore", s.work(), before)
 }
+
+// A temporary copy can be the only file that did not go back. A folder kept because
+// somebody made another one in its place must stay hidden even after a restore.
+func TestARollbackKeepsTemporaryCopiesHidden(t *testing.T) {
+	for _, name := range []string{".mcpscope-17.tmp", ".mcpscope-bk-17-kept.tmp/config.toml"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			left := filepath.Join(web, name)
+			err := s.failingLast(4, func() {
+				s.write(left, s.read(filepath.Join(web, ".mcp.json")))
+			}, func(int) {}, func() error {
+				_, err := Adopt(s.options(web, with("notion")))
+				return err
+			})
+			s.hidden("after the rollback", web)
+			if _, stat := os.Stat(left); os.IsNotExist(stat) && name == ".mcpscope-17.tmp" {
+				return
+			}
+			s.mentions(err, "the disk is full", ".git/info/exclude", "temporary files")
+			s.restore(s.last().ID)
+			s.hidden("after the restore", web)
+			if _, err := os.Stat(left); os.IsNotExist(err) != (name == ".mcpscope-17.tmp") {
+				t.Errorf("after the restore: %s: %v", left, err)
+			}
+		})
+	}
+}

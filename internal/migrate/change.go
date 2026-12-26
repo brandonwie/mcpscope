@@ -348,7 +348,9 @@ func (c *change) rollback() error {
 		switch {
 		case reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal):
 			note = renderer.FileError(item.OriginalPath, reason).Error()
-		case len(hidden) > 0:
+		case len(hidden) == 1:
+			note = renderer.Tilde(item.OriginalPath) + " still hides temporary files from Git"
+		case len(hidden) > 1:
 			note = renderer.Tilde(item.OriginalPath) + " still hides " + inWords(hidden[1:]) + " from Git"
 		}
 		if c.keepsToken(item) {
@@ -387,17 +389,25 @@ func (c *change) stillHidden(exclude *BackedUpItem) (lines []string) {
 	if exclude.Kind != "exclude" {
 		return nil
 	}
+	var folders []string
 	for i := range c.Items {
 		item := &c.Items[i]
-		if item.Kind != "repo_stub" || !c.keepsToken(item) {
+		if item.Kind != "repo_stub" {
 			continue
 		}
-		path, line, err := renderer.ExcludeFile(item.folder(), item.Vendor)
-		if err == nil && path == exclude.OriginalPath && !slices.Contains(lines, line) {
+		dir := item.folder()
+		path, line, err := renderer.ExcludeFile(dir, item.Vendor)
+		if err != nil || path != exclude.OriginalPath {
+			continue
+		}
+		if !slices.Contains(folders, dir) {
+			folders = append(folders, dir)
+		}
+		if c.keepsToken(item) && !slices.Contains(lines, line) {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) > 0 {
+	if len(lines) > 0 || slices.ContainsFunc(folders, renderer.NeedsTempLine) {
 		lines = append([]string{renderer.TempLine}, lines...)
 	}
 	return lines
@@ -410,6 +420,8 @@ func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
 func (item *BackedUpItem) rank() int {
 	_, err := os.Readlink(item.OriginalPath)
 	switch {
+	case item.Kind == "manifest":
+		return 2
 	case item.Kind == "exclude": // only after we know which files could go back
 		return 1
 	case item.EntryType == "dir":

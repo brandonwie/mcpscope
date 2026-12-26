@@ -27,11 +27,25 @@ var tempName = regexp.MustCompile(`^\.mcpscope-(bk-)?[0-9]+\.tmp$`)
 // tempsIn returns what stopped commands left in some folders. Nobody needs it any more, whatever its age is,
 // because the caller has the lock of the manifest. Only Begin writes without it, and where its file does not come
 // the caller writes one.
-func tempsIn(dirs ...string) (paths []string) {
+func tempsIn(dirs ...string) []string {
+	return temporaryPaths(false, dirs...)
+}
+
+// NeedsTempLine counts the folders that RemoveFolder kept for their owner too.
+// No later command may delete them, but Git must not see their contents either.
+func NeedsTempLine(dir string) bool {
+	return len(temporaryPaths(true, writtenIn(dir)...)) > 0
+}
+
+func temporaryPaths(includeKept bool, dirs ...string) (paths []string) {
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if tempName.MatchString(e.Name()) {
+			name := e.Name()
+			if stem, kept := strings.CutSuffix(name, "-kept.tmp"); includeKept && kept {
+				name = stem + ".tmp"
+			}
+			if tempName.MatchString(name) {
 				paths = append(paths, filepath.Join(dir, e.Name()))
 			}
 		}

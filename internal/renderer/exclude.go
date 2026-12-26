@@ -480,7 +480,7 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 			left = append(left, line)
 		}
 	}
-	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
+	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, NeedsTempLine)
 	return left, o.EditExclude(path, func(text string) string {
 		return WithoutLines(text, func(line string) bool {
 			return slices.Contains(lines, line) && !needed[line] && !slices.Contains(left, line)
