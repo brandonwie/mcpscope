@@ -823,6 +823,21 @@ func TestAChangeOfPromptsOrResourcesReachesTheAgent(t *testing.T) {
 	}
 }
 
+// The service starts no tasks, so an agent that saw a tool that runs only as one would get an error for each call.
+func TestAToolThatRunsOnlyAsATask(t *testing.T) {
+	server := &wireServer{}
+	server.special = func(w http.ResponseWriter, msg message) bool {
+		if msg.Method == "tools/list" {
+			rpcAnswer(`"result":{"tools":[{"name":"look"},{"name":"export","execution":{"taskSupport":"required"}},
+				{"name":"count","execution":{"taskSupport":"optional"}},{"name":"draw","execution":"soon"}]}`)(w, msg.ID)
+		}
+		return msg.Method == "tools/list"
+	}
+	if _, agent := startWire(t, server); agent.tools() != "look count draw" {
+		t.Errorf("the agent gets %q", agent.tools())
+	}
+}
+
 // startLocal starts a service with a local server that answers each request with its number. cases are the lines of a shell for
 // what it does in another way.
 func startLocal(t *testing.T, cases string) *Daemon {

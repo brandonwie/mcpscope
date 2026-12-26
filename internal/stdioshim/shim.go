@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -153,21 +152,6 @@ func hasTasks(hello json.RawMessage) bool {
 		}
 	}
 	return json.Unmarshal(hello, &p) == nil && p.Capabilities.Tasks.Requests.Tools.Call != nil
-}
-
-// withoutTasks takes the tools out of a list that run only as a task.
-func withoutTasks(list json.RawMessage) json.RawMessage {
-	var page map[string]json.RawMessage
-	var tools []json.RawMessage
-	if json.Unmarshal(list, &page) != nil || json.Unmarshal(page["tools"], &tools) != nil {
-		return list
-	}
-	page["tools"], _ = json.Marshal(slices.DeleteFunc(tools, func(tool json.RawMessage) bool {
-		var t struct{ Execution struct{ TaskSupport string } }
-		return json.Unmarshal(tool, &t) == nil && t.Execution.TaskSupport == "required"
-	}))
-	list, _ = json.Marshal(page)
-	return list
 }
 
 // command returns the command of the server. For a key, the settings and the config file have only the name
@@ -315,7 +299,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 		case r := <-replies:
 			reply = r.reply
 			if r.request.Method == "tools/list" && !tasks {
-				reply.Result = withoutTasks(reply.Result)
+				reply.Result = stdio.WithoutTasks(reply.Result)
 			}
 			if r.grant.Err() != nil && r.request.Method != "initialize" {
 				if isNotificationID(r.request.ID) {

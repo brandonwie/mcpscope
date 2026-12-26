@@ -481,6 +481,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 		began := time.Now()
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
+			raw = stdio.WithoutTasks(raw) // the service offers no tasks, see initializeMCP
 			d.learnTools(u, cursor, raw, err)
 		} else if atStart(req) {
 			d.keepPrompts(u, raw, time.Since(began) >= d.agentLimit())
