@@ -13,15 +13,21 @@ import (
 )
 
 // DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
-// them first, so that a mistyped ID deletes nothing.
+// them first, so that a mistyped ID deletes nothing. What a command that was stopped left goes away too. It does not ask
+// whether somebody still needs one: see OnlyCopies.
 func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
 	deleted = []string{}
+	leftovers, stay := dropLeftovers(stateDir)
+	defer func() { err = errors.Join(err, stay) }()
 	records := map[string]*BackupRecord{}
 	locks := map[string]string{} // the settings that a restore of the backup would lock
 	for _, id := range ids {
+		if slices.Contains(leftovers, id) {
+			continue
+		}
 		rec, err := readReceipt(stateDir, id)
 		if err == nil && rec.ID != id { // so that no strange name can mean another folder
 			err = fmt.Errorf("the backup in %s calls itself %q", id, rec.ID)
@@ -34,6 +40,10 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 	}
 	for _, id := range ids {
 		if slices.Contains(deleted, id) { // named twice
+			continue
+		}
+		if slices.Contains(leftovers, id) {
+			deleted = append(deleted, id)
 			continue
 		}
 		remove := func() error {
@@ -86,9 +96,11 @@ func BackupSize(stateDir, id string) (bytes int64) {
 	return bytes
 }
 
+const rolledBack = "nothing was changed, because the change failed and was rolled back: "
+
 // dropRolledBack ends a change that failed and that went back completely. Its backup would say for
 // ever that a change did not finish, although there is nothing to restore.
 func dropRolledBack(stateDir, id string, cause error) error {
-	return errors.Join(fmt.Errorf("nothing was changed, because the change failed and was rolled back: %w", cause),
+	return errors.Join(fmt.Errorf(rolledBack+"%w", cause),
 		deleteBundle(filepath.Join(backupsRoot(stateDir), id)))
 }

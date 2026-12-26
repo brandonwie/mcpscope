@@ -55,7 +55,7 @@ func (s *sandbox) lostNow() (notes []string) {
 }
 
 func (s *sandbox) lostIn(id string) string {
-	return figmaIsGone + " A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + "`."
+	return figmaIsGone + " A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + " --confirm lost`."
 }
 
 // What Git took away was gone for good, and no command said a word.

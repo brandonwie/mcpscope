@@ -56,7 +56,7 @@ func TestLostServers(t *testing.T) {
 
 	out := succeeds(t, "render", "  note: "+gone+" A backup has a copy: `mcpscope restore ")
 	id := backupIDs(t)[0]
-	way := "A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + "`."
+	way := "A backup has a copy: `mcpscope restore " + id + "` puts it back, or says where it is. To go on without it: `mcpscope backups delete " + id + " --confirm lost`."
 	succeeds(t, "audit mobile-app", gone, way)
 	if out := health("doctor"); !strings.Contains(out, gone) || !strings.Contains(out, way) {
 		t.Error(out)
@@ -70,7 +70,10 @@ func TestLostServers(t *testing.T) {
 		t.Error(text)
 	}
 	succeeds(t, "restore "+undo)
-	succeeds(t, "backups delete "+id)
+	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
+	ageBackup(t, id, 31)
+	refuses(t, "backups delete --older-than 30d", "nothing was deleted", id)
+	succeeds(t, "backups delete "+id+" --confirm lost")
 	if text := readFile(t, file); strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
 		t.Error(text)
 	}

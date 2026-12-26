@@ -51,6 +51,9 @@ func setupDisallow(fs *flag.FlagSet) action {
 			}
 		} else {
 			r.print()
+			if len(r.ChangedRepos) > 0 {
+				sayUnfinished(manifest.DefaultStateDir(), *path, foldersOf(m, r.ChangedRepos...)...)
+			}
 		}
 		if late != nil {
 			return fmt.Errorf("the command of %s can still run, because %w", args[0], late)

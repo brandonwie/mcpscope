@@ -49,6 +49,10 @@ func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id stri
 		}
 	}
 	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		return "", err
+	}
+	defer holdBundle(bundle)()
 	for i, f := range files {
 		err = errors.Join(err, writePrivateFile(filepath.Join(bundle, rec.Items[i].SnapshotRel), f.Text, 0o600))
 	}
@@ -206,7 +210,7 @@ func lostBefore(stateDir string) (list []LostServers) {
 	backups, _ := ListBackups(stateDir) // `mcpscope backups` says when nobody can read them
 	for _, rec := range backups {
 		if files := rec.stillLost(); rec.Kind == "lost" && rec.RestoredAt == "" && len(files) > 0 {
-			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s`.", rec.ID, rec.ID)
+			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s --confirm lost`.", rec.ID, rec.ID)
 			list = append(list, lostIn(rec.RepoPath, files, repair))
 		}
 	}

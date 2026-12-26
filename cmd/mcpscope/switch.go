@@ -124,6 +124,9 @@ func (s serverSwitch) run(asJSON bool) error {
 	if res.Render != nil {
 		sayNotes(res.Render.News())
 	}
+	if m, err := loadManifest(s.manifestPath); err == nil && m.Repos[s.repo].Path != "" {
+		sayUnfinished(manifest.DefaultStateDir(), s.manifestPath, foldersOf(m, s.repo)...)
+	}
 	if res.stale != nil {
 		fmt.Fprintln(os.Stderr, cleanLines(res.stale.Error()))
 	}

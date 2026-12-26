@@ -244,6 +244,17 @@ func TestLater(t *testing.T) {
 	stopped := change("stopped", "2026-01-02", func(rec *BackupRecord) {
 		rec.CompletedAt, rec.Items = "", []BackedUpItem{{Kind: "receipt"}}
 	})
+	importOf := func(servers ...string) func(*BackupRecord) {
+		return func(rec *BackupRecord) {
+			item := BackedUpItem{Kind: "global_config", OriginalPath: "/.claude.json", EntryType: "file", SHA256: "before", AfterSHA256: "after"}
+			for _, name := range servers {
+				item.Removed = append(item.Removed, EntryRef{Object: []string{"mcpServers"}, Name: name})
+			}
+			rec.Kind, rec.RepoPath, rec.Items = "import", "", []BackedUpItem{{Kind: "manifest", AfterRel: "objects/after"}, {Kind: "vault"}, item}
+		}
+	}
+	stoppedImport := change("stopped", "2026-01-02", importOf("notion", "linear"))
+	stoppedImport.CompletedAt = ""
 	for name, c := range map[string]struct {
 		others []BackupRecord
 		want   string
@@ -257,7 +268,18 @@ func TestLater(t *testing.T) {
 		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},
 		"servers were lost after it": {[]BackupRecord{change("lost", "2026-01-03", func(rec *BackupRecord) { rec.Kind = "lost" })}, ""},
 		"that restore was the first": {[]BackupRecord{change("undo", "2026-01-03", undoOf("stopped"))}, "undo"},
+		"one with nothing to do": {[]BackupRecord{change("same", "2026-01-03", func(rec *BackupRecord) {
+			rec.Items = []BackedUpItem{{Kind: "manifest", EntryType: "file", SHA256: "a", AfterRel: "objects/a"}, {Kind: "vault", EntryType: "absent"},
+				{Kind: "receipt", EntryType: "absent"}, {Kind: "repo_stub", EntryType: "file", SHA256: "b", AfterSHA256: "b"}}
+		}), change("new", "2026-01-04", nil)}, "new"},
+		"an import of other servers":    {[]BackupRecord{change("other", "2026-01-03", importOf("figma"))}, ""},
+		"an import of one of them":      {[]BackupRecord{change("again", "2026-01-03", importOf("figma", "linear"))}, "again"},
+		"an import that took no server": {[]BackupRecord{change("other", "2026-01-03", importOf())}, ""},
 	} {
+		stopped := stopped
+		if strings.HasPrefix(name, "an import") {
+			stopped = stoppedImport
+		}
 		later, id := stopped.Later(append(c.others, stopped)), ""
 		if later != nil {
 			id = later.ID
@@ -377,8 +399,8 @@ func TestAStoppedDisconnect(t *testing.T) {
 	}
 }
 
-// Other agents are a change too, and it can keep no backup of its own. Then the next one still finds the change that
-// was stopped.
+// Other agents are a change too, and it can keep no backup of its own. Then the next one finds the change that was
+// stopped as well.
 func TestOtherAgentsAfterAStop(t *testing.T) {
 	for name, opens := range map[string]bool{"no server opens": false, "a server opens": true} {
 		t.Run(name, func(t *testing.T) {
@@ -399,7 +421,7 @@ func TestOtherAgentsAfterAStop(t *testing.T) {
 			said := slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
 				return a.Path == web && strings.Contains(a.Detail, "the server notion in ~/web-app/.mcp.json") && strings.Contains(a.Detail, "mcpscope restore "+first)
 			})
-			if (id != "") != opens || said != opens {
+			if (id != "") != opens || !said {
 				t.Errorf("the backup %q, %+v", id, rep.Actions)
 			}
 			if named := namedBackups(s.connect(web).Notes); slices.Contains(named, first) == opens {
