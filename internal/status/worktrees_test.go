@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 	"github.com/brandonwie/mcpscope/internal/testenv"
 )
@@ -52,7 +53,7 @@ func TestWorktrees(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	login, review := Worktree{at("login"), "feature/login"}, Worktree{at("review"), "detached"}
+	login, review := Worktree{Path: at("login"), Branch: "feature/login"}, Worktree{Path: at("review"), Branch: "detached"}
 	check := func(name, root string, want ...Worktree) {
 		t.Helper()
 		got := worktrees(root)
@@ -65,15 +66,15 @@ func TestWorktrees(t *testing.T) {
 	}
 	check("main folder", at("web-app"), login, review)
 	check("through a symlink", at("link"), login, review)
-	check("a linked worktree lists the main folder, not itself", at("login"), review, Worktree{at("web-app"), "main"})
-	check("a bare repo has no main folder", at("bare/main"), Worktree{at("bare/fix"), "fix"})
+	check("a linked worktree lists the main folder, not itself", at("login"), review, Worktree{Path: at("web-app"), Branch: "main"})
+	check("a bare repo has no main folder", at("bare/main"), Worktree{Path: at("bare/fix"), Branch: "fix"})
 	check("a folder inside a repo is not a Git root", at("web-app/docs"))
 	check("a missing folder", at("nowhere"))
 
 	// The status must name the folders that MCPScope really keeps up to date.
 	roots := []string{at("web-app"), at("login"), at("empty-fix")}
 	if _, err := os.Stat(at("LOGIN")); err == nil { // the disk takes this for the same name, and so do the settings
-		check("with other letters", at("LOGIN"), review, Worktree{at("web-app"), "main"})
+		check("with other letters", at("LOGIN"), review, Worktree{Path: at("web-app"), Branch: "main"})
 		roots = append(roots, at("LOGIN"), at("WEB-APP"))
 	}
 	for _, root := range roots {
@@ -96,11 +97,45 @@ func TestWorktrees(t *testing.T) {
 		}
 	}
 	check("relative path to a worktree", at("web-app"), login, review)
-	check("relative path to the main repo", at("login"), review, Worktree{at("web-app"), "main"})
+	check("relative path to the main repo", at("login"), review, Worktree{Path: at("web-app"), Branch: "main"})
 
 	// In a repo with the reftable format, git writes this instead of the branch.
 	if err := os.WriteFile(at("web-app/.git/worktrees/login/HEAD"), []byte("ref: refs/heads/.invalid\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check("branch that git hides", at("web-app"), Worktree{at("login"), ""}, review)
+	check("branch that git hides", at("web-app"), Worktree{Path: at("login"), Branch: ""}, review)
+}
+
+func TestWorktreeScopes(t *testing.T) {
+	dir := realPath(t.TempDir())
+	root, one, two := filepath.Join(dir, "web"), filepath.Join(dir, "one"), filepath.Join(dir, "two")
+	gitRepo(t, root)
+	git(t, root, "worktree", "add", "-q", "-b", "one", one)
+	git(t, root, "worktree", "add", "-q", "-b", "two", two)
+	m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{
+		"web": {Path: root, Vendors: []string{"codex"}},
+		"fix": {Path: two, Vendors: []string{"claude"}, Worktrees: "none"},
+	}}
+	check := func(shared string) {
+		t.Helper()
+		s := Snapshot{Repos: []Repo{
+			{Slug: "web", AbsPath: root, Worktrees: worktrees(root)},
+			{Slug: "fix", AbsPath: two, Worktrees: worktrees(two)},
+		}}
+		s.setWorktreeScopes(m)
+		want := map[string]string{root: "web", one: shared, two: "fix"}
+		for _, row := range s.Repos {
+			if len(row.Worktrees) != 2 {
+				t.Fatalf("%s: missing worktrees: %+v", row.Slug, row.Worktrees)
+			}
+			for _, wt := range row.Worktrees {
+				if wt.Scope != want[wt.Path] {
+					t.Errorf("%s: %s belongs to %q, want %q", row.Slug, wt.Path, wt.Scope, want[wt.Path])
+				}
+			}
+		}
+	}
+	check("web")
+	m.Repos["web"] = manifest.RepoConfig{Path: root, Vendors: []string{"codex"}, Worktrees: "none"}
+	check("")
 }

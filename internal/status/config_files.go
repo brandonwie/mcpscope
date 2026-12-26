@@ -29,7 +29,7 @@ func (s *Snapshot) addConfigFiles(inCodex []subject) {
 				f.Agent == "codex" && !f.Gone && f.Problem == "" && offInCodex(inCodex, r.Slug) {
 				continue
 			}
-			if f.Folder == r.AbsPath || slices.ContainsFunc(r.Worktrees, func(w Worktree) bool { return w.Path == f.Folder }) ||
+			if f.Folder == r.AbsPath || slices.ContainsFunc(r.Worktrees, func(w Worktree) bool { return w.Path == f.Folder && w.Scope == r.Slug }) ||
 				renderer.SameFolder(r.AbsPath, f.Folder) {
 				r.files = append(r.files, f)
 			}

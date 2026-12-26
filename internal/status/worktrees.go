@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -14,6 +15,7 @@ import (
 type Worktree struct {
 	Path   string `json:"path"`
 	Branch string `json:"branch"` // "detached" without a branch, empty when Git hides it
+	Scope  string `json:"scope"`  // the connected slug whose settings apply here, or "" if unmanaged
 }
 
 // worktrees lists the other checkouts of the repo at root, the same folders as
@@ -63,4 +65,35 @@ func realPath(path string) string {
 		return real
 	}
 	return filepath.Clean(path)
+}
+
+// Git lists siblings even when they have independent switches. Ask the renderer once per
+// connected repository with worktrees, never once per checkout. A read-only entry also
+// has its own page, but it cannot supply settings to any other folder.
+func (s *Snapshot) setWorktreeScopes(m *manifest.Manifest) {
+	owners := map[string]string{}
+	for _, repo := range s.Repos {
+		if len(repo.Worktrees) == 0 || repo.TrackOnly {
+			continue
+		}
+		for _, dir := range renderer.Folders(m, repo.Slug) {
+			owners[dir] = repo.Slug
+		}
+	}
+	for _, repo := range s.Repos {
+		for i, wt := range repo.Worktrees {
+			slug, found := owners[wt.Path]
+			if !found {
+				// The manifest can use a symlink or spell the folder with different case.
+				for _, other := range s.Repos {
+					if renderer.SameFolder(other.AbsPath, wt.Path) {
+						slug = other.Slug
+						break
+					}
+				}
+				owners[wt.Path] = slug
+			}
+			repo.Worktrees[i].Scope = slug
+		}
+	}
 }

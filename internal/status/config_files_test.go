@@ -109,7 +109,7 @@ func TestWordsForConfigFiles(t *testing.T) {
 		r.Vendors = renderer.Agents
 		for _, f := range tc.files {
 			if f.Folder != main {
-				r.Worktrees = append(r.Worktrees, Worktree{Path: f.Folder})
+				r.Worktrees = append(r.Worktrees, Worktree{Path: f.Folder, Scope: r.Slug})
 			}
 			if strings.HasSuffix(f.Repair, " --shadow") {
 				r.Vendors = []string{"claude"}
@@ -205,11 +205,15 @@ func TestOneCommandForTwoBrokenFiles(t *testing.T) {
 
 func TestAWorktreeLeftAfterTheCheck(t *testing.T) {
 	r := repo("web-app")
-	r.Worktrees = []Worktree{{Path: "/code/web-app-fix"}}
+	r.Worktrees = []Worktree{{Path: "/code/web-app-fix", Scope: r.Slug}}
 	s := online(nil, r)
 	s.configFiles = []broker.ConfigFile{{Repo: r.Slug, Agent: "claude", Folder: "/code/web-app-fix", Path: "/code/web-app-fix/.mcp.json", Gone: true}}
 	if got := attention(s); len(got) != 1 || got[0].Code != "files_old" {
 		t.Fatalf("the worktree is still there, got %+v", got)
+	}
+	s.Repos[0].Worktrees[0].Scope = "hotfix"
+	if got := attention(s); len(got) != 0 {
+		t.Errorf("the worktree has its own settings now, got %+v", got)
 	}
 	s.Repos[0].Worktrees = []Worktree{}
 	if got := attention(s); len(got) != 0 {

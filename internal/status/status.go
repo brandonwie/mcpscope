@@ -478,6 +478,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		s.Repos = append(s.Repos, row)
 	}
+	s.setWorktreeScopes(m)
 }
 
 // repairOfOldKeys returns the command that gives the config files of a repository the key of now, or "" when they have

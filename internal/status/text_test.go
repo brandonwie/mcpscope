@@ -41,7 +41,7 @@ func mixed() *Snapshot {
 	docs, old, web := repo("docs-site", "linear", "notion"), repo("mobile-app", "linear"), repo("web-app", "notion")
 	docs.TrackOnly, docs.Vendors, old.PathExists = true, nil, false
 	web.Vendors = []string{"codex", "claude"}
-	web.Worktrees = []Worktree{{"/code/login", "feature/login"}, {"/code/review", "detached"}}
+	web.Worktrees = []Worktree{{Path: "/code/login", Branch: "feature/login"}, {Path: "/code/review", Branch: "detached"}}
 	repos := []Repo{api, docs, old, web}
 	for _, r := range repos {
 		for i := range r.Servers {

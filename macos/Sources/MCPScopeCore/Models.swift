@@ -232,12 +232,14 @@ public struct RepoRow: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A linked Git worktree of a connected repo. MCPScope keeps its config files up to date too.
+/// Another checkout of the same Git repository. It can have a separate connection.
 public struct Worktree: Codable, Equatable, Identifiable, Sendable {
     public var id: String { path }
     public let path: String
     /// `detached` without a branch, nil or empty when Git does not say.
     public let branch: String?
+    /// The connected slug for this folder, empty if unmanaged. Older tools omit this field.
+    public let scope: String?
 }
 
 public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerFacts {
