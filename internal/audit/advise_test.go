@@ -345,7 +345,7 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 
 		{"broken JSON", files{".mcp.json": `{"mcpServers":{`}, nil, "unmanaged_direct", false, "Repair .mcp.json"},
 		{"broken TOML", files{".codex/config.toml": "[mcp_servers.notion\nurl = 1"}, nil, "clean", false, "Repair .codex/config.toml: line 1: "},
-		{"TOML from Windows", files{".codex/config.toml": "\ufeff" + codexLocal}, nil, "clean", false, "Repair .codex/config.toml: the file starts with a byte order mark (BOM)"},
+		{"files from Windows", files{".codex/config.toml": "\ufeff" + codexLocal, ".opencode/opencode.json": "\ufeff{}"}, nil, "clean", true, "Stays as it is: postgres-local (local server)."},
 		{"a list that does not end", files{".codex/config.toml": strings.Replace(codexTextArgs, `"postgres-mcp"`, `["postgres-mcp"`, 1)}, nil, "clean", false, "Repair .codex/config.toml: line 3: the list of args has no ] at its end"},
 		{"a list in place of the servers", files{".mcp.json": `{"mcpServers":[]}`}, nil, "unmanaged_direct", false, "Repair .mcp.json: mcpServers must be a group."},
 		{"comments", files{".opencode/opencode.json": "{\n// mine\n\"mcp\":{}}"}, nil, "clean", false, "Remove the comments"},

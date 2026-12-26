@@ -1,7 +1,6 @@
 package migrate
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -26,7 +25,8 @@ func init() { renderer.KeepLost = keepLost }
 
 // keepLost makes a backup of lost servers. When a command that was stopped made it already, that one is enough.
 func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id string, err error) {
-	rec := BackupRecord{SchemaVersion: 1, Kind: "lost", ID: newBackupID(slug), RepoSlug: slug, RepoPath: folder}
+	place, _ := gitrepo.Locate(folder)
+	rec := BackupRecord{SchemaVersion: 1, Kind: "lost", ID: newBackupID(slug), RepoSlug: slug, RepoPath: folder, GitFolder: place.Common}
 	for i, f := range files {
 		g, err := parseGlobal(f.Path, f.Text)
 		if err != nil {
@@ -72,12 +72,13 @@ func (r *restoration) restoreServers() error {
 		if len(r.files) == 0 {
 			return errors.New("nothing was restored. " + strings.Join(r.rep.Skipped, " "))
 		}
-		undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, ManifestPath: settings}
-		id, err := withBackup(r.state, undo, r.captureServers, func() error { return inOrder(r.changeServers, r.markRestored) })
+		undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: r.rec.RepoSlug, RepoPath: r.rec.RepoPath, GitFolder: r.rec.GitFolder, ManifestPath: settings}
+		id, err := withBackup(r.state, undo, r.captureServers, r.changeServers)
 		if err != nil {
 			return fmt.Errorf("the restore failed: %w", err)
 		}
 		r.rep.UndoBackupID = id
+		r.markRestored(len(r.files) == len(r.rec.Items)) // else the rest is still lost
 		if m, err := manifest.Load(settings); err == nil && connectedAt(m, r.rec.RepoPath) != "" {
 			// The receipts have to know these servers too, because Git can take them away again.
 			opts := renderer.Options{RepoFilter: connectedAt(m, r.rec.RepoPath), EnsureExclude: true, StateDir: r.state}
@@ -94,7 +95,7 @@ func (r *restoration) planServers() {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
 		path := renderer.Tilde(item.OriginalPath)
-		switch why := item.inTheWay(); {
+		switch why := r.inTheWay(item); {
 		case why == "":
 			r.files = append(r.files, item)
 		case len(item.Removed) > 0:
@@ -114,10 +115,13 @@ func namesOf(refs []EntryRef) string {
 }
 
 // inTheWay says why MCPScope may not change a config file any more, or "".
-func (item *BackedUpItem) inTheWay() string {
+func (r *restoration) inTheWay(item *BackedUpItem) string {
 	path, dir := item.OriginalPath, item.folder()
 	if _, err := os.Stat(dir); err != nil {
 		return "its folder is gone"
+	}
+	if why := r.moved(dir); why != "" {
+		return why
 	}
 	for at := path; at != dir; at = filepath.Dir(at) {
 		if fi, err := os.Lstat(at); err == nil && (at == path && !fi.Mode().IsRegular() || at != path && !fi.IsDir()) {
@@ -130,22 +134,19 @@ func (item *BackedUpItem) inTheWay() string {
 	return ""
 }
 
+// captureServers saves the files, and looks whether all of them can change.
 func (r *restoration) captureServers(c *change) error {
 	for _, item := range r.files {
 		if err := c.save(lostServers, item.Vendor, item.OriginalPath); err != nil {
 			return err
 		}
-		undo := c.at(item.OriginalPath)
-		now, err := undo.content(c.bundle)
-		if err != nil {
-			return err
+		now, err := c.at(item.OriginalPath).content(c.bundle)
+		if err == nil {
+			_, _, err = r.withServers(item, now)
 		}
-		next, notes, err := r.withServers(item, now)
 		if err != nil {
 			return fmt.Errorf("%s: %w", renderer.Tilde(item.OriginalPath), err)
 		}
-		undo.note(configFile{path: item.OriginalPath}, now, next)
-		r.rep.Skipped = append(r.rep.Skipped, notes...)
 	}
 	return nil
 }
@@ -159,32 +160,24 @@ func (r *restoration) withServers(item *BackedUpItem, now []byte) (next []byte, 
 	return configFile{path: item.OriginalPath}.takeBack(saved, now, takenEntries{item.Removed, item.Added})
 }
 
-func (r *restoration) changeServers() error {
+func (r *restoration) changeServers(c *change) error {
 	for _, item := range r.files {
-		path := item.OriginalPath
-		there, now, err := describe(path)
+		var text []byte
+		var notes []string
+		changed := false
+		err := c.editFile(item.OriginalPath, 0, func(now []byte) (_ []byte, err error) {
+			text, notes, err = r.withServers(item, now)
+			changed = !sameText(text, now)
+			return text, err
+		})
 		if err != nil {
 			return err
 		}
-		next, _, err := r.withServers(item, now)
-		switch {
-		case err != nil || bytes.Equal(now, next):
-		case item.EntryType == "absent" && len(next) == 0: // that restore made the file
-			r.rep.RemovedPaths = append(r.rep.RemovedPaths, path)
-			err = item.remove(there)
-		case there.EntryType == "absent":
-			r.rep.RestoredItems = append(r.rep.RestoredItems, path)
-			err = renderer.ReplaceFile(path, nil, next, 0o600)
-		default:
-			r.rep.RestoredItems = append(r.rep.RestoredItems, path)
-			err = editGlobal(path, func(now []byte) ([]byte, error) {
-				next, _, err := r.withServers(item, now)
-				return next, err
-			})
+		item.removeFolders()
+		if changed {
+			r.report(item.OriginalPath, text == nil)
 		}
-		if err != nil {
-			return err
-		}
+		r.rep.Skipped = append(r.rep.Skipped, notes...)
 	}
 	return nil
 }

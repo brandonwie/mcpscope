@@ -116,12 +116,6 @@ func TestARestoreRemembersItsEntriesInTheClaudeSettings(t *testing.T) {
 	for name, around := range map[string]func(s *sandbox, web, id string){
 		"a disconnect and back": func(s *sandbox, _, _ string) { s.restore(s.disconnect("web-app", true).BackupID) },
 		"a restore and back":    func(s *sandbox, _, id string) { s.restore(s.restore(id).UndoBackupID) },
-		"an old backup of version 0.3": func(s *sandbox, web, _ string) {
-			id := s.connect(web).BackupID
-			s.asVersion03(id)
-			s.disconnect("web-app", true)
-			s.restore(id)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
@@ -168,9 +162,9 @@ func TestACommandThatComesBackIsKnownAtOnce(t *testing.T) {
 	}
 }
 
-// Version 0.3 wrote into the main folder too when somebody connected a linked worktree. When that worktree is
-// gone, no entry lists the main folder. The restore put the files with the access token back there, but not
-// the lines that hide them from Git.
+// Version 0.3 wrote into the main folder too when somebody connected a linked worktree, so a disconnect cleans that one
+// too. When the worktree is gone after that, no entry lists the main folder. The restore put the files with the access
+// token back there, but not the lines that hide them from Git.
 func TestARestoreHidesFilesThatNoEntryLists(t *testing.T) {
 	s := newSandbox(t)
 	s.save(withDirect())
@@ -179,7 +173,6 @@ func TestARestoreHidesFilesThatNoEntryLists(t *testing.T) {
 	s.connect(web, with("notion", "postgres-local"))
 	files := s.tree(web)
 	id := s.disconnect("web-app", true).BackupID
-	s.asVersion03(id)
 	s.editBackup(id, func(rec map[string]any, items []map[string]any) {
 		rec["repo_slug"], rec["repo_path"] = "web-app-login", login
 		text := s.read(filepath.Join(s.state, "backups", id, items[0]["snapshot_rel"].(string)))

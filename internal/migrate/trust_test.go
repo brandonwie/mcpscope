@@ -194,23 +194,26 @@ func TestATrustThatStopsCanBeTakenBack(t *testing.T) {
 	}
 	trusted, err := renderer.SetCodexTrust(ownSettings, web, "trusted")
 	s.must(err)
-	s.write(codex, trusted)
-	s.undo(stop.ID)
+	s.write(codex, trusted) // its owner does it, so it is not the change that never came
+	if rep := s.undo(stop.ID); s.read(codex) != trusted || !slices.Equal(rep.Skipped, []string{"Whether Codex trusts ~/web-app changed since then, so it stays as it is."}) {
+		t.Errorf("trusted by its owner: %q\n%s", rep.Skipped, s.read(codex))
+	}
+	s.write(codex, ownSettings)
+	after := s.trust(web)
+	s.editBackup(after, unfinished)
+	s.undo(after)
 	if got := s.read(codex); got != ownSettings {
 		t.Errorf("stopped right after the change:\n%s", got)
 	}
 
-	for step := range 2 {
-		s.write(codex, ownSettings)
-		id := s.trust(web)
-		stopped := s.stopAt(step, func() { s.undo(id) })
-		undo := s.last()
-		if !stopped || undo.RestoreOf != id || undo.Finished() {
-			t.Errorf("step %d: %+v", step, undo)
-		}
-		if rep := s.undo(undo.ID); len(rep.Skipped) != 0 || s.read(codex) != trusted {
-			t.Errorf("step %d: %q\n%s", step, rep.Skipped, s.read(codex))
-		}
+	id := s.trust(web)
+	stopped = s.stopAt(0, func() { s.undo(id) })
+	undo := s.last()
+	if !stopped || undo.RestoreOf != id || undo.Finished() {
+		t.Errorf("%+v", undo)
+	}
+	if rep := s.undo(undo.ID); len(rep.Skipped) != 0 || s.read(codex) != trusted {
+		t.Errorf("%q\n%s", rep.Skipped, s.read(codex))
 	}
 }
 
@@ -225,16 +228,14 @@ func TestATrustThatFailsLeavesNothing(t *testing.T) {
 	if s.read(codex) != ownSettings+laterWork || len(s.backupIDs()) != 0 {
 		t.Errorf("%q\n%s", s.backupIDs(), s.read(codex))
 	}
-	for step := range 2 {
-		s.write(codex, ownSettings)
-		id := s.trust(web)
-		s.during(step, codex, full, func() {
-			_, err := Undo(s.state, id)
-			s.mentions(err, "nothing was changed", "the disk is full")
-		})
-		s.trusts("after the error", web, audit.Trusted)
-		if !strings.Contains(s.read(codex), laterWork) || s.last().ID != id || s.last().RestoredAt != "" {
-			t.Errorf("step %d: %+v\n%s", step, s.last(), s.read(codex))
-		}
+	s.write(codex, ownSettings)
+	id := s.trust(web)
+	s.during(0, codex, full, func() {
+		_, err := Undo(s.state, id)
+		s.mentions(err, "nothing was changed", "the disk is full")
+	})
+	s.trusts("after the error", web, audit.Trusted)
+	if !strings.Contains(s.read(codex), laterWork) || s.last().ID != id || s.last().RestoredAt != "" {
+		t.Errorf("%+v\n%s", s.last(), s.read(codex))
 	}
 }

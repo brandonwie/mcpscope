@@ -53,10 +53,11 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			add("global_config", "claude", ClaudeConfigPath(opts.ClaudeConfigDir))
 		}
 	}
+	find := finder(folders)
 	for _, key := range sortedKeys(r.files) { // also of worktrees that are gone
 		rec := r.files[key]
 		dir := rec.folder(key)
-		kept := slices.Contains(folders, dir)
+		kept := find(dir) != ""
 		if r.foreign(key, rec) || !kept && r.handedOver(key) {
 			continue
 		}
@@ -73,7 +74,7 @@ func Places(m *manifest.Manifest, slug string, agents []string, opts Options) ([
 			}
 		}
 	}
-	for _, old := range r.oldNames(folders) {
+	for _, old := range r.oldNames(find) {
 		add("receipt", "", filepath.Join(filepath.Dir(receipts), old.slug+".json"))
 	}
 	if r.root != "" {

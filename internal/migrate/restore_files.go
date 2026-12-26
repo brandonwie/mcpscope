@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -20,6 +22,9 @@ import (
 
 // folder returns the folder of the repository or worktree that a config file belongs to.
 func (item *BackedUpItem) folder() string {
+	if dir, _, old := strings.Cut(item.OriginalPath, oldFolder+"/"); old {
+		return dir
+	}
 	depth := map[string]int{"claude": 1, "codex": 1, "opencode": 2, "agy": 3}[item.Vendor]
 	switch base := filepath.Base(item.OriginalPath); {
 	case item.Vendor == "codex" && base == "config.toml", item.Vendor == "agy" && filepath.Ext(base) == ".json":
@@ -31,6 +36,9 @@ func (item *BackedUpItem) folder() string {
 	}
 	return dir
 }
+
+// oldFolder is where old versions of MCPScope kept their files in a repository, behind links.
+const oldFolder = "/.local/mcpscope"
 
 // isConfig reports whether an item is the file with the servers of an agent in a repository. It can also be
 // a link, a folder, or the file that names the plugin of Antigravity, and those go back as a whole.
@@ -73,14 +81,10 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	}
 	path := item.OriginalPath
 	now, text, err := describe(path)
-	left := err == nil && r.isAsLeft(item, now)
-	if left {
+	if err == nil && isLeft(item.AfterSHA256, now) {
 		r.asLeft = append(r.asLeft, path)
 	}
-	if left || err == nil && item.sameAs(now) {
-		r.rest[path] = text
-	}
-	if item.Kind == "legacy" || r.now == nil { // without settings, a backup is only about its files
+	if r.now == nil { // without settings, a backup is only about its files
 		return true
 	}
 	if item.RealDir != "" && item.RealDir != filepath.Dir(path) {
@@ -90,8 +94,8 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 		_, gone := os.Stat(item.folder()) // then MCPScope still has to know what it wrote there
 		return gone == nil
 	}
-	if r.rec.Finished() && !item.touched() { // a change that stopped can have cleaned a file that it was going to leave as it was
-		return false // so what is there now is later work
+	if !item.touched() { // what is there now is later work
+		return false
 	}
 	if err == nil && r.madeAgain(item, now) {
 		return false
@@ -103,9 +107,11 @@ func (r *restoration) goesBack(item *BackedUpItem) bool {
 	return about == ""
 }
 
-// isAsLeft reports whether a file is still as the change left it. One that was stopped could not note that.
-func (r *restoration) isAsLeft(item *BackedUpItem, now BackedUpItem) bool {
-	return now.sum() != "" && (now.sum() == item.AfterSHA256 || !r.rec.Finished() && renderer.Wrote(r.state, item.OriginalPath, r.known))
+// onlyOurs reports whether nobody but MCPScope wrote into a file since the change, or since the backup. now is its text.
+func (r *restoration) onlyOurs(item *BackedUpItem, now []byte) bool {
+	undo := r.undo.at(item.OriginalPath)
+	was := undo.target().sum()
+	return sumOf(now) == undo.AfterSHA256 && (was == item.AfterSHA256 || was == item.target().sum())
 }
 
 // madeAgain reports whether somebody made a saved folder again after the change, such as B3 its plugin.
@@ -122,22 +128,23 @@ func (r *restoration) madeAgain(item *BackedUpItem, now BackedUpItem) bool {
 	return true
 }
 
-// behindLink reports whether what a saved link leads to goes back with it: when it is gone, or when it
-// is in a folder where old versions of MCPScope kept their files. Anything else belongs to the owner,
-// who can use it in other places too, and no change touched it.
+// behindLink reports whether what a saved link leads to goes back with it: when it is gone and Git does not share it.
+// Anything else belongs to the owner, who can use it in other places too, and no change touched it. When nobody noted
+// what the change did, it also goes back in a folder where old versions of MCPScope kept their files.
 func (r *restoration) behindLink(item *BackedUpItem) bool {
 	if item.Referent == nil {
 		return false
 	}
-	path := item.Referent.OriginalPath
+	path, dir := item.Referent.OriginalPath, realPath(item.folder())
 	if _, err := os.Lstat(path); err != nil {
-		return true
+		tracked, _ := renderer.GitTracked(dir, strings.TrimPrefix(path, dir+"/"))
+		return !tracked || !within([]string{dir}, path)
 	}
 	ours := []string{realPath("~/.local/state/mcpscope/rendered"), realPath(filepath.Join(r.state, "rendered"))}
-	for _, dir := range append(slices.Clone(r.folders), realPath(item.folder())) {
-		ours = append(ours, filepath.Join(dir, ".local", "mcpscope"))
+	for _, dir := range append(slices.Clone(r.folders), dir) {
+		ours = append(ours, dir+oldFolder)
 	}
-	return within(ours, path)
+	return item.AfterSHA256 == "" && within(ours, path)
 }
 
 // within reports whether a path is below one of the folders.
@@ -154,6 +161,9 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
+	}
+	if why := r.moved(dir); why != "" {
+		return dir, why + ", so its files stay as they are."
 	}
 	if r.hasOwnEntry(dir) {
 		return dir, fmt.Sprintf("%s has an entry of its own now, so its files stay as they are.", renderer.Tilde(dir))
@@ -188,10 +198,13 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	case now.EntryType == "file" && item.EntryType == "dir" && !left:
 		return path, item.unlikeBefore() + ", because it is a file now."
 	}
-	if now.EntryType != "absent" { // else there is nothing that Git could see change
-		if tracked, _ := renderer.GitTracked(dir, rel); tracked {
-			return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
-		}
+	tracked, _ := renderer.GitTracked(dir, rel)
+	switch {
+	case !tracked, now.EntryType == "absent" && item.EntryType == "dir" && item.AfterSHA256 == "": // version 0.3 took such a plugin away
+	case now.EntryType == "absent": // a deletion is a change too, and somebody can still take it back in Git
+		return path, item.unlikeBefore() + ", because Git shares it now."
+	default:
+		return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
 	}
 	if item.EntryType == "file" {
 		saved, _ := item.content(r.bundle)
@@ -209,15 +222,24 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 			return path, r.stays(item)
 		}
 	}
-	if item.EntryType == "symlink" {
-		entries, _ := os.ReadDir(path)
-		for _, e := range entries {
-			if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
-				return path, item.unlikeBefore() + ", because there are other files in it now."
-			}
-		}
+	if why := item.crowded(); why != "" {
+		return path, why
 	}
 	return "", ""
+}
+
+// crowded says that a link cannot come back, because somebody else has files in the folder that is there now, or "".
+func (item *BackedUpItem) crowded() string {
+	if item.EntryType != "symlink" {
+		return ""
+	}
+	entries, _ := os.ReadDir(item.OriginalPath)
+	for _, e := range entries {
+		if !slices.Contains(ownFiles[item.Vendor], e.Name()) {
+			return item.unlikeBefore() + ", because there are other files in it now."
+		}
+	}
+	return ""
 }
 
 // unlikeBefore is the first half of the sentence about an item that stays as it is now.
@@ -250,6 +272,34 @@ func (r *restoration) otherOwner(dir string) string {
 	return ""
 }
 
+// moved says where a folder belongs when that is not the repository of the change any more: somebody removed the
+// worktree, and put something else in its place. It is "" when nobody did, when the folder is gone, or when the backup
+// does not tell.
+func (r *restoration) moved(dir string) string {
+	was := []string{r.rec.GitFolder}
+	for _, item := range r.rec.Items {
+		if item.Kind == "exclude" {
+			was = append(was, filepath.Dir(filepath.Dir(item.OriginalPath)))
+		}
+	}
+	place, _ := gitrepo.Locate(dir)
+	same := func(folder string) bool {
+		return folder != "" && place.Common != "" && renderer.SameFolder(folder, place.Common)
+	}
+	_, gone := os.Stat(dir)
+	switch {
+	case gone != nil, len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
+		return ""
+	case place.Common == "" && realPath(dir) == realPath(r.rec.RepoPath): // it can be without Git for a while
+		return ""
+	case place.Common == "":
+		return renderer.Tilde(dir) + " is no worktree of this repository any more"
+	case !place.Linked():
+		return renderer.Tilde(dir) + " is another repository now"
+	}
+	return renderer.Tilde(dir) + " belongs to " + renderer.Tilde(place.Main) + " now"
+}
+
 // hasOwnEntry reports whether a folder is connected on its own now, and is not the one that the change was about.
 func (r *restoration) hasOwnEntry(dir string) bool {
 	return r.rec.RepoPath != "" && realPath(dir) != realPath(r.rec.RepoPath) && connectedAt(r.now, dir) != ""
@@ -262,47 +312,6 @@ func (r *restoration) linkGoesAway(path string) bool {
 	return slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
 		return item.OriginalPath == path && item.EntryType == "dir" && item.AfterSHA256 == now.sum()
 	})
-}
-
-// planFile notes in the backup what the restore is going to do with a file. After a stop, nothing else
-// would tell which entries came back into it.
-func (r *restoration) planFile(c *change, item *BackedUpItem) error {
-	undo := c.at(item.OriginalPath)
-	undo.AfterSHA256, undo.AfterMode = item.sum(), item.Mode
-	if !item.isConfig() {
-		return nil
-	}
-	now, err := undo.content(c.bundle)
-	if err != nil {
-		return err
-	}
-	saved, err := item.content(r.bundle)
-	_, comes, _ := item.config().compare(now, saved)
-	undo.Added = refsOf(comes)
-	return err
-}
-
-// noteCleaned finds out what the cleaning took out of a config file. before is its text at that time.
-func (r *restoration) noteCleaned(f configFile, before []byte) {
-	now, _ := readFile(f.path)
-	gone, _, ok := f.compare(before, now)
-	for _, e := range gone {
-		r.cleaned[f.path] = append(r.cleaned[f.path], e.key())
-	}
-	rest, left := r.rest[f.path]
-	if !left {
-		return
-	}
-	only := sameText(before, now)
-	if !only && ok {
-		after, _ := f.parse(now)
-		only = f.replayed(before, takenEntries{removed: refsOf(gone)}, nil).same(after)
-	}
-	if only && sameText(rest, before) {
-		r.rest[f.path] = now
-	} else { // somebody changed it at this moment
-		delete(r.rest, f.path)
-	}
 }
 
 // sameText reports whether two files are the same. nil is no file, and that is not an empty one.
@@ -332,9 +341,13 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 		return r.putEntriesBack(item, takenEntries{item.Removed, item.Added})
 	}
 	if !item.sameAs(now) {
-		if !r.mayGo(item, now) {
+		why := item.crowded() // somebody can have worked there since the plan
+		if why == "" && !r.mayGo(item, now) {
+			why = r.stays(item)
+		}
+		if why != "" {
 			if _, said := r.notes[path]; !said {
-				r.notes[path] = r.stays(item)
+				r.notes[path] = why
 			}
 			return nil
 		}
@@ -343,12 +356,16 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 				return err
 			}
 		}
-		if err := item.putBack(r.bundle, now); err != nil {
+		text, err := item.content(r.bundle)
+		if err == nil {
+			err = r.undo.putBack(r.undo.at(path).place(), item, text, r.bundle, now)
+		}
+		if err != nil {
 			return err
 		}
 		r.report(path, item.EntryType == "absent")
 	}
-	delete(r.notes, path)
+	maps.DeleteFunc(r.notes, func(about, _ string) bool { return about == path || within([]string{path}, about) })
 	if f, saved, now, err := item.around(r.bundle); err == nil && f.hasAll(saved, now) { // behind a link there can be less now
 		r.inPlace = append(r.inPlace, path)
 	}
@@ -373,6 +390,8 @@ func (r *restoration) mayGo(item *BackedUpItem, now BackedUpItem) bool {
 	path := item.OriginalPath
 	asLeft := now.EntryType == "absent" || slices.Contains(r.asLeft, path)
 	switch {
+	case item.Kind == "legacy" && item.AfterSHA256 != "": // nothing in it says whose it is, so only the notes count
+		return asLeft
 	case item.Kind != "repo_stub":
 		return item.EntryType != "absent" || now.EntryType != "dir" || asLeft
 	case filepath.Base(path) == "plugin.json" && item.EntryType == "absent": // servers of the owner beside it can need it
@@ -428,8 +447,8 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	}
 	var text []byte
 	var notes []string
-	changed := len(r.cleaned[path]) > 0 // the entries of MCPScope went out of it at first
-	err = editFile(path, mode, func(now []byte) (_ []byte, err error) {
+	changed := len(r.took(path)) > 0 // the entries of MCPScope went out of it at first
+	err = r.undo.editFile(path, mode, func(now []byte) (_ []byte, err error) {
 		text, notes, err = r.textBack(item, taken, saved, now)
 		changed = changed || err == nil && !sameText(text, now)
 		return text, err
@@ -441,9 +460,7 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	if err != nil {
 		return err
 	}
-	if text == nil {
-		item.removeFolders()
-	}
+	item.removeFolders()
 	if changed && (text == nil || saved != nil || global) { // else it stays, and a sentence says why
 		r.report(path, text == nil)
 	}
@@ -460,28 +477,32 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 // MCPScope.
 func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, now []byte) (text []byte, notes []string, err error) {
 	f, global := item.config(), item.Kind == "global_config"
-	if rest, left := r.rest[f.path]; left && sameText(rest, now) {
+	if !global && r.onlyOurs(item, now) {
 		return saved, nil, nil // nobody changed it, so everything is as it was
 	}
-	if now == nil && (!global || item.AfterSHA256 == "absent") {
+	if now == nil && r.wentAway(item) {
+		return nil, nil, nil // see nameGone
+	}
+	whole := r.rec.Finished() || item.AfterSHA256 == "" || slices.Contains(r.asLeft, item.OriginalPath) // else its owner took his part away
+	if now == nil && (!global && whole || item.AfterSHA256 == "absent") {
 		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
 	}
-	taken.removed = r.missing(item, taken, saved, now)
-	if global && !taken.any() {
-		return now, nil, nil
-	}
-	if global && now == nil && len(taken.removed) > 0 {
+	taken.removed, notes = r.missing(item, taken, saved, now)
+	switch {
+	case global && !taken.any(), now == nil && len(taken.removed) == 0:
+		return now, notes, nil
+	case global && now == nil:
 		return nil, nil, fmt.Errorf("%w: it is gone", errNoGlobal)
 	}
-	text, notes, err = f.takeBack(saved, now, taken)
-	if err != nil || global {
+	text, stay, err := f.takeBack(saved, now, taken)
+	if notes = append(notes, stay...); err != nil || global {
 		return text, notes, err
 	}
 	if saved == nil {
-		if notes = nil; text != nil {
-			notes = []string{r.stays(item)}
+		if text == nil {
+			return nil, nil, nil
 		}
-		return text, notes, nil
+		return text, append([]string{r.stays(item)}, notes...), nil
 	}
 	servers, _ := f.later(saved, now, taken)
 	for _, name := range servers {
@@ -490,12 +511,23 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	return text, notes, nil
 }
 
+// wentAway reports whether a file was gone already when this restore began, after a change that was stopped and that
+// did not take it away. When the change reached its end, a file that is gone comes back.
+func (r *restoration) wentAway(item *BackedUpItem) bool {
+	return !r.rec.Finished() && item.AfterSHA256 != "" && item.AfterSHA256 != "absent" && r.undo.at(item.OriginalPath).target().EntryType == "absent"
+}
+
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
-// those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or
-// to the entries for its folder in the settings of Claude Code, all of them do.
-func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef) {
+// those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or to the
+// entries for its folder in the settings of Claude Code, those come back that it can have replaced. notes names the
+// others.
+func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef, notes []string) {
 	f := item.config()
 	gone, _, _ := f.compare(saved, now)
+	there := map[string]globalEntry{}
+	if g, err := f.parse(now); err == nil {
+		there = g.byKey()
+	}
 	for _, e := range gone {
 		unknown := f.whole && !item.ByEntry
 		if len(e.Object) > 1 && !f.whole {
@@ -504,12 +536,41 @@ func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now
 			}
 			unknown = item.AfterSHA256 == "" && !r.guessed && slices.Contains(r.folders, e.Object[1])
 		}
-		took := slices.ContainsFunc(taken.removed, func(ref EntryRef) bool { return ref.key() == e.key() })
-		if unknown || took || slices.Contains(r.cleaned[f.path], e.key()) {
+		took := slices.ContainsFunc(slices.Concat(taken.removed, r.took(f.path)), func(ref EntryRef) bool { return ref.key() == e.key() })
+		_, changed := there[e.key()]
+		if unknown && !took && !changed && len(e.Object) > 0 && !e.server().AlreadyBrokered && !servedAs(r.answered(), e) {
+			notes = append(notes, item.notTraced(e))
+			continue
+		}
+		if unknown || took {
 			refs = append(refs, e.EntryRef)
 		}
 	}
-	return refs
+	return refs, notes
+}
+
+// notTraced says why an entry that is missing stays away, when the backup does not say what the change did.
+func (item *BackedUpItem) notTraced(e globalEntry) string {
+	return fmt.Sprintf("%s was in %s before this change and is not there now. It did not come back, because nothing says that the change removed it.", e.Name, renderer.Tilde(item.OriginalPath))
+}
+
+// answered returns the servers of MCPScope that the repository of the change had before it or after it, or all of them
+// when that is not known.
+func (r *restoration) answered() map[string]manifest.ServerConfig {
+	list, all := map[string]manifest.ServerConfig{}, map[string]manifest.ServerConfig{}
+	for _, m := range []*manifest.Manifest{r.before, r.after} {
+		if m == nil {
+			continue
+		}
+		maps.Copy(all, m.Servers)
+		for name := range m.Repos[connectedAt(m, realPath(r.rec.RepoPath))].Servers {
+			list[name] = m.Servers[name]
+		}
+	}
+	if len(list) == 0 {
+		return all
+	}
+	return list
 }
 
 // later finds what somebody did in a config file after a change: the servers that came, and whether there

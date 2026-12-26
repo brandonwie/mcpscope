@@ -73,6 +73,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 	changed.CacheMode = "off"
 	m.Servers["notion"] = changed
 	m.Broker.BaseURL = "http://127.0.0.1:18787" // the usual port is taken
+	m.Cache.Tier1TTLSec = 60
 	s.save(m)
 	s.connect(web, with("notion"))
 	s.must(os.Rename(shop, shop+"-away")) // else its files keep the name
@@ -87,7 +88,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 			t.Errorf("%s is %+v, want it with %q", slug, repo, want)
 		}
 	}
-	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Servers["notion"].CacheMode != "off" || m.Broker.BaseURL != "http://127.0.0.1:18787" {
+	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Cache.Tier1TTLSec != 60 || m.Servers["notion"].CacheMode != "off" || m.Broker.BaseURL != "http://127.0.0.1:18787" {
 		t.Errorf("%+v", m)
 	}
 	if _, ok := m.Servers["figma"]; !ok {

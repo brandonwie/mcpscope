@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,15 +114,21 @@ func TestARestoreBringsBackOnlyWhatTheChangeTook(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
 	web := s.newRepo("web-app")
-	file := filepath.Join(web, ".mcp.json")
+	file, codex := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".codex", "config.toml")
 	playwright := `"playwright": {"command": "playwright-mcp"}`
+	postgres, notion := "[mcp_servers.postgres-local]\ncommand = \"postgres-mcp\"\n", "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n"
 	s.write(file, "{\n  \"mcpServers\": {\n    "+notionEntry+",\n    "+postgresEntry+",\n    "+playwright+"\n  },\n  \"note\": \"mine\"\n}\n")
+	s.write(codex, postgres+notion)
 	id := s.connect(web, takeover).BackupID
 	s.edit("web-app/.mcp.json", postgresEntry+",\n    ", "")
 	s.edit("web-app/.mcp.json", ",\n  \"note\": \"mine\"", "")
+	s.edit("web-app/.codex/config.toml", postgres, "") // now only MCPScope has something in it
 	rep := s.restore(id)
 	if got, want := s.read(file), "{\n  \"mcpServers\": {\n    "+notionEntry+",\n    "+playwright+"\n  }\n}\n"; got != want || len(rep.Skipped) != 0 {
 		t.Errorf("%q\n got  %s\n want %s", rep.Skipped, got, want)
+	}
+	if got := s.read(codex); strings.TrimSpace(got) != strings.TrimSpace(notion) {
+		t.Errorf("got  %s\nwant %s", got, notion)
 	}
 }
 
@@ -190,4 +197,167 @@ func TestARestoreLeavesAFileThatItCannotEdit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(web, ".codex")); !os.IsNotExist(err) {
 		t.Errorf("one file kept the others from going back: %v", err)
 	}
+}
+
+// Somebody else can write into a file in the same second as MCPScope. The backup said that MCPScope did that too, so a
+// restore took it away, and nobody heard of it.
+func TestARestoreKeepsWhatCameDuringTheChange(t *testing.T) {
+	for when, step := range map[string]int{"before MCPScope wrote": 2, "after it": 4} {
+		t.Run(when, func(t *testing.T) {
+			s, connect, work, _ := busy(t)
+			want := s.theirs(work)
+			var id string
+			s.meanwhile(step, work, func() {
+				rep, err := connect()
+				s.must(err)
+				id = rep.BackupID
+			})
+			connected := s.work()
+			rep := s.restore(id)
+			if s.same("after the restore", s.work(), want); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), connected)
+		})
+	}
+}
+
+// A connect can write into the settings of Claude Code two times, and Claude Code writes there in between.
+func TestARestoreKeepsWhatCameBetweenTwoWrites(t *testing.T) {
+	for name, linked := range map[string]bool{"a file": false, "a link": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+			s.git(web, "add", ".mcp.json")
+			if linked {
+				s.must(errors.Join(os.Mkdir(s.at("dotfiles"), 0o755), os.Symlink(s.at("dotfiles/claude.json"), s.at(".claude.json"))))
+			}
+			s.write(s.at(".claude.json"), `{"mcpServers": {`+notionEntry+`}, "numStartups": 1}`)
+			work := func() {
+				s.edit(".claude.json", `}, "numStartups": 1`, `, "playwright": {"command": "playwright-mcp"}}, "numStartups": 2`)
+			}
+			want, id := s.theirs(work), ""
+			s.meanwhile(4, work, func() {
+				id = s.connect(web, with("notion"), func(o *AdoptOptions) {
+					o.ClaudeLocalFallback, o.PruneGlobal, o.Confirm = true, true, []string{"prune"}
+				}).BackupID
+			})
+			if text := s.read(s.at(".claude.json")); !strings.Contains(text, "/s/notion") || strings.Contains(text, "mcp.notion.com") {
+				t.Fatalf("not two writes: %s", text)
+			}
+			rep := s.restore(id)
+			if s.same("after the restore", s.work(), want); len(rep.Skipped) != 0 {
+				t.Errorf("%q", rep.Skipped)
+			}
+		})
+	}
+}
+
+// In .git/info/exclude the last line that fits a file counts, and the owner writes there too. A restore gave the file the
+// old text back when it had the same lines in another order, and it took a line of the owner away that MCPScope could have
+// written.
+func TestARestoreTakesOnlyItsLinesOutOfTheExcludeFile(t *testing.T) {
+	const before = "*.log\n!important.log\n"
+	for name, c := range map[string]struct {
+		before string
+		later  func(text string) string
+		want   string
+	}{
+		"nothing came later": {before, func(text string) string { return text }, before},
+		"another order": {before, func(text string) string {
+			return strings.Replace(text, before, "!important.log\n*.log\n", 1)
+		}, "!important.log\n*.log\n"},
+		"a line twice":             {before, func(text string) string { return text + "*.log\n" }, before + "*.log\n"},
+		"a line for another agent": {before, func(text string) string { return "/.codex/config.toml\n" + text }, "/.codex/config.toml\n" + before},
+		"a line that was there":    {"/.mcp.json\n" + before, func(text string) string { return text + "# mine\n" }, "/.mcp.json\n" + before + "# mine\n"},
+		"without a last newline":   {"*.log", func(text string) string { return text }, "*.log"},
+		"without its line":         {before, func(text string) string { return strings.Replace(text, "/.mcp.json\n", "", 1) }, before},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			file := filepath.Join(web, ".git", "info", "exclude")
+			s.write(file, c.before)
+			id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} }).BackupID
+			s.write(file, c.later(s.read(file)))
+			now := s.read(file)
+			rep := s.restore(id)
+			if got := s.read(file); got != c.want || len(rep.Skipped) != 0 {
+				t.Errorf("%q\n got  %q\n want %q", rep.Skipped, got, c.want)
+			}
+			s.restore(rep.UndoBackupID)
+			if got := s.read(file); !slices.Equal(lineSet([]byte(got)), lineSet([]byte(now))) && name != "without its line" {
+				t.Errorf("after the undo\n got  %q\n want %q", got, now)
+			}
+			s.hidden("after the undo", web)
+		})
+	}
+}
+
+// The receipts can know a line that is not in the file any more: a disconnect left the files, and then their owner cleaned
+// one of them up. A restore put that line back, so Git did not see the file of the owner.
+func TestARestoreBringsNoOldLineBack(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	s.disconnect("web-app", false)
+	s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+	s.edit("web-app/.git/info/exclude", "/.codex/config.toml\n", "")
+	before := s.work()
+	rep := s.restore(s.connect(web, with("notion"), onlyClaude).BackupID)
+	if len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
+}
+
+// The lines of MCPScope need no order among each other. Still the file goes back word for word when only they have another
+// place: some of them were there again before the restore.
+func TestTheLinesOfMCPScopeGoBackToTheirPlace(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".git", "info", "exclude")
+	s.write(file, "*.log\n")
+	s.connect(web, with("notion"))
+	s.write(file, s.read(file)+"!important.log\n")
+	before := s.work()
+	id := s.disconnect("web-app", true).BackupID
+	s.write(file, s.read(file)+"/.mcp.json\n")
+	if rep := s.restore(id); len(rep.Skipped) != 0 {
+		t.Errorf("%q", rep.Skipped)
+	}
+	s.same("after the restore", s.work(), before)
+}
+
+// An empty group says something too. A restore took those of the owner away, together with those that MCPScope had made.
+func TestARestoreLeavesTheEmptyGroupsOfTheOwner(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	made, had, global := filepath.Join(web, ".mcp.json"), filepath.Join(web, ".opencode", "opencode.json"), s.at(".claude.json")
+	s.write(had, "{\n  \"mcp\": {},\n  \"theme\": \"dark\"\n}\n")
+	s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+	id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }).BackupID
+	s.edit("web-app/.mcp.json", "{\n", "{\n  \"mySettings\": {},\n")
+	s.edit("web-app/.opencode/opencode.json", `"theme": "dark"`, `"theme": "dark", "keybinds": {}`)
+	s.edit(".claude.json", "{", `{"projects": {"/new": {}}, `)
+	before := s.work()
+	rep := s.restore(id)
+	for path, want := range map[string]string{
+		made:   "{\n  \"mySettings\": {}\n}\n",
+		had:    "{\n  \"mcp\": {},\n  \"theme\": \"dark\", \"keybinds\": {}\n}\n",
+		global: `{"projects": {"/new": {}}, "mcpServers": {` + notionEntry + `}}`,
+	} {
+		if got := s.read(path); got != want {
+			t.Errorf("%s\n got  %s\n want %s", path, got, want)
+		}
+	}
+	s.restore(rep.UndoBackupID)
+	s.same("after the undo", s.work(), before)
 }

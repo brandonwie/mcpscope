@@ -76,25 +76,21 @@ func (r serverRestore) run() error {
 		return err
 	}
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
-	id, err := withBackup(r.state, rec, r.capture, func() error {
+	id, err := withBackup(r.state, rec, r.capture, func(*change) error {
 		return inOrder(slices.Concat(
 			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.saveSettings, r.writeEntries, r.showFiles},
 		)...)
-	})
-	if err == nil {
-		err = r.changeKeys(id)
-	}
+	}, r.changeKeys)
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
-	if err := r.markRestored(); err != nil {
-		r.skip("The list of backups does not show this restore, because MCPScope cannot write into the backup: %v.", err)
-	}
+	r.markRestored(true)
 	r.reportAccount()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
 	}
+	r.nameGone()
 	return nil
 }
 
@@ -249,10 +245,7 @@ func (r serverRestore) planFiles() {
 
 // capture saves everything that the restore can touch.
 func (r serverRestore) capture(c *change) error {
-	if err := c.save("manifest", "", r.rec.item("manifest").OriginalPath); err != nil {
-		return err
-	}
-	if err := c.plan(r.next); err != nil {
+	if err := r.captureSettings(c); err != nil {
 		return err
 	}
 	if srv, goes := r.gone[r.name]; goes && r.keys != nil {
@@ -270,7 +263,7 @@ func (r serverRestore) capture(c *change) error {
 
 // changeKeys brings the keys of the server back, or deletes them when the server goes away again. This is
 // the last step and one write, so an error leaves the key store as it was, and everything else goes back.
-func (r serverRestore) changeKeys(id string) error {
+func (r serverRestore) changeKeys() error {
 	if r.keys == nil {
 		return nil
 	}
@@ -286,7 +279,7 @@ func (r serverRestore) changeKeys(id string) error {
 		back = slices.DeleteFunc(saved, func(rec oauth.TokenRecord) bool { return !uses(rec) })
 	}
 	if err := r.keys.Swap(gone, back); err != nil {
-		return rollbackError(r.state, id, fmt.Errorf("cannot write the key store: %w", err))
+		return fmt.Errorf("cannot write the key store: %w", err)
 	}
 	return nil
 }
@@ -294,7 +287,7 @@ func (r serverRestore) changeKeys(id string) error {
 // writeEntries brings all other config files of these repositories in line with the settings.
 func (r serverRestore) writeEntries() error {
 	for _, repo := range r.repos {
-		rep, err := renderer.Render(r.next, renderer.Options{RepoFilter: repo.slug, EnsureExclude: true, StateDir: r.state})
+		rep, err := renderer.Render(r.next, r.options(repo.slug))
 		if err != nil {
 			return err
 		}

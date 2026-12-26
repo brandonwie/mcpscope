@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -31,7 +30,7 @@ type configFile struct {
 
 // config says how to read an item that is a config file.
 func (item *BackedUpItem) config() configFile {
-	return configFile{item.OriginalPath, item.Kind != "global_config" || item.Moved}
+	return configFile{item.OriginalPath, item.Moved || item.Kind != "global_config" && item.Kind != lostServers}
 }
 
 // EntryRef names one entry in a config file.
@@ -147,6 +146,27 @@ func (g *globalConfig) byKey() map[string]globalEntry {
 	return out
 }
 
+// twice reports whether an entry of a JSON config is there more than once: see renderer.JSONDoc.
+func (g *globalConfig) twice(e EntryRef) bool {
+	return g.doc != nil && slices.Contains(g.doc.Twice(e.Object...), e.Name)
+}
+
+// covers reports whether an entry is in a JSON config above another one with its name. Its agent does not use it, but it
+// belongs to the owner.
+func (g *globalConfig) covers(e EntryRef) bool {
+	if g.doc == nil {
+		return false
+	}
+	doc := *g.doc
+	for doc.Drop(e.Object, e.Name) {
+		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && entrySum(values[e.Name]) == e.SHA256 {
+			return true
+		}
+	}
+	return false
+}
+
+// drop takes an entry out. When there is another one with its name, that one stays.
 func (g *globalConfig) drop(e EntryRef) error {
 	if g.doc != nil {
 		g.doc.Drop(e.Object, e.Name)
@@ -161,6 +181,15 @@ func (g *globalConfig) drop(e EntryRef) error {
 		g.toml = text
 	}
 	return err
+}
+
+// dropGroups takes out the empty groups that came with an entry, because an old text does not have them.
+func (g *globalConfig) dropGroups(e EntryRef, old *globalConfig) {
+	if g.doc != nil {
+		doc := *old.doc
+		made, _ := doc.Set(e.Object, e.Name, nil)
+		g.doc.DropEmpty(e.Object, made)
+	}
 }
 
 // put adds an entry that is not there, behind those that came before it in the order.
@@ -180,36 +209,36 @@ func (g *globalConfig) put(e globalEntry, order []string) error {
 	return err
 }
 
-// same reports whether two configs say the same, whatever their layout is. A group with nothing in it
-// says nothing.
-func (g *globalConfig) same(o *globalConfig) bool {
+// same reports whether two configs say the same, whatever their layout is, and apart from the empty groups that a
+// change can leave.
+func (g *globalConfig) same(o *globalConfig, taken takenEntries) bool {
 	if g.doc == nil || o.doc == nil {
 		return g.marks == o.marks && strings.TrimSpace(g.toml) == strings.TrimSpace(o.toml)
 	}
-	return reflect.DeepEqual(g.content(), o.content())
+	says, words := g.content(taken)
+	other, count := o.content(taken)
+	return words == count && reflect.DeepEqual(says, other)
 }
 
-// empty reports whether nothing is in a config but the groups around its servers.
-func (g *globalConfig) empty() bool {
+// empty reports whether nothing is in a config but the empty groups that a change can leave.
+func (g *globalConfig) empty(taken takenEntries) bool {
 	if g.doc == nil {
 		return g.marks == "" && strings.TrimSpace(g.toml) == ""
 	}
-	return len(g.content()) == 0
+	_, words := g.content(taken)
+	return words == len("{}")
 }
 
-// content returns what a JSON config says, without empty groups.
-func (g *globalConfig) content() map[string]any {
-	top, _ := decodeJSON(g.doc.Bytes()).(map[string]any)
-	dropEmpty(top)
-	return top
-}
-
-func dropEmpty(group map[string]any) {
-	for name, member := range group {
-		if inner, ok := member.(map[string]any); ok {
-			if dropEmpty(inner); len(inner) == 0 {
-				delete(group, name)
-			}
+// content returns what a JSON config says, and in how many words: a name that is there twice says nothing new, but it is
+// not from the change. An empty group says something too, except where the entries of the change are, or were.
+func (g *globalConfig) content(taken takenEntries) (says any, words int) {
+	doc := *g.doc
+	for _, e := range slices.Concat(taken.removed, taken.added) {
+		doc.DropEmpty(e.Object, len(e.Object))
+	}
+	for dec := json.NewDecoder(bytes.NewReader(doc.Bytes())); ; words++ {
+		if _, err := dec.Token(); err != nil {
+			return decodeJSON(doc.Bytes()), words
 		}
 	}
 }
@@ -293,20 +322,24 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 	removed := slices.DeleteFunc(slices.Clone(taken.removed), func(e EntryRef) bool {
 		return is[e.key()].SHA256 == was[e.key()].SHA256 // it is there already, or nowhere
 	})
-	if f.replayed(saved, takenEntries{removed, taken.added}, is).same(g) {
+	if f.replayed(saved, takenEntries{removed, taken.added}, is).same(g, taken) {
 		return saved, nil, nil // nothing else changed since then, so even the layout comes back
 	}
 	for _, e := range taken.added {
 		there, ok := is[e.key()]
-		if _, had := was[e.key()]; ok && there.SHA256 != e.SHA256 {
-			if !had { // else the next loop says it
-				notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(f.path)))
-			}
-		} else if ok {
+		switch _, had := was[e.key()]; {
+		case !ok, old.covers(e): // it only looks as if it came, because the change took out the one below it
+		case there.SHA256 != e.SHA256 && g.twice(e):
+			notes = append(notes, fmt.Sprintf("%s: %s.", renderer.Tilde(f.path), renderer.TwiceReason([]string{e.Name})))
+		case there.SHA256 != e.SHA256 && had: // the next loop says it
+		case there.SHA256 != e.SHA256:
+			notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(f.path)))
+		default:
 			if err := g.drop(e); err != nil {
 				return nil, nil, err
 			}
-			delete(is, e.key())
+			g.dropGroups(e, old)
+			is = g.byKey() // its owner can have another one with this name
 		}
 	}
 	order := map[string][]string{}
@@ -324,7 +357,7 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 			return nil, nil, err
 		}
 	}
-	if saved == nil && g.empty() {
+	if saved == nil && g.empty(taken) {
 		return nil, notes, nil
 	}
 	return g.bytes(), notes, nil
@@ -348,8 +381,8 @@ func (f configFile) replayed(saved []byte, taken takenEntries, now map[string]gl
 var errNoGlobal = errors.New("the file cannot be changed")
 
 // editGlobal changes the servers in a global config that is there.
-func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
-	return editFile(path, 0, func(now []byte) ([]byte, error) {
+func (c *change) editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
+	return c.editFile(path, 0, func(now []byte) ([]byte, error) {
 		if now == nil {
 			return nil, fmt.Errorf("%w: it is gone", errNoGlobal)
 		}
@@ -360,10 +393,9 @@ func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
 // editFile changes a config file in one write. The agent can write the file at the same time, and then
 // the edit starts again from the new text. The text is nil without a file: edit can make one, and it can
 // take one away. The file gets the given mode, and 0 keeps the one that it has.
-func editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, error)) error {
-	for try := 1; ; try++ {
-		target := realPath(path) // a write must not replace a link of the owner
-		file, now, err := describe(target)
+func (c *change) editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, error)) error {
+	return renderer.Again(func() error {
+		file, now, err := describe(realPath(path)) // a write must not replace a link of the owner
 		if err != nil {
 			return err
 		}
@@ -377,37 +409,29 @@ func editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, erro
 		if err != nil {
 			return err
 		}
-		if err = file.replace(now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return c.replace(file, now, next, mode)
+	})
 }
 
-// replace writes a new text for a file, unless it has that already. The item says how the file is now.
-func (item *BackedUpItem) replace(now, next []byte, mode os.FileMode) error {
+// replace writes a new text for a file, unless it has that already. file says how it is now.
+func (c *change) replace(file BackedUpItem, now, next []byte, mode os.FileMode) error {
 	keep := mode == 0
 	if keep {
-		mode = os.FileMode(item.Mode)
+		mode = os.FileMode(file.Mode)
 	}
-	if mode == 0 || renderer.HasToken(next) {
+	if mode == 0 || renderer.HasToken(next) && !c.failed { // a change that goes back leaves the file as it was
 		mode = 0o600 // only the owner may read it
 	}
-	switch {
-	case next == nil && now == nil, next != nil && now != nil && bytes.Equal(now, next) && (keep || mode == os.FileMode(item.Mode)):
+	if sameText(now, next) && (next == nil || keep || mode == os.FileMode(file.Mode)) {
 		return nil
-	case next != nil:
-		return renderer.ReplaceFile(item.OriginalPath, now, next, mode)
 	}
-	if last, err := readFile(item.OriginalPath); err != nil || !bytes.Equal(last, now) {
-		return errors.Join(err, renderer.ErrFileChanged)
-	}
-	return os.Remove(item.OriginalPath)
+	return c.options().ReplaceFile(file.OriginalPath, now, next, mode)
 }
 
 // WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved
-// symlink referent has not swapped since snapshotting and preserves the referent's original file mode.
-func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, old, raw []byte) error {
+// symlink referent has not swapped since snapshotting and preserves the referent's original file mode. opts are those
+// of the change that it belongs to.
+func WriteGlobalConfigVerified(opts renderer.Options, path, expectedTarget string, mode os.FileMode, old, raw []byte) error {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -418,5 +442,5 @@ func WriteGlobalConfigVerified(path, expectedTarget string, mode os.FileMode, ol
 	if mode == 0 {
 		mode = 0600
 	}
-	return renderer.ReplaceFile(target, old, raw, mode)
+	return opts.ReplaceFile(target, old, raw, mode)
 }

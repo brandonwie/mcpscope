@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,11 +19,13 @@ func TestAnEditOfAGlobalConfigLosesNoOtherWrite(t *testing.T) {
 	path := filepath.Join(s.home, ".claude.json")
 	edit := func(writes int) (reads int, err error) {
 		s.write(path, "start 0")
-		err = editGlobal(path, func(now []byte) ([]byte, error) {
-			if reads++; reads <= writes {
-				s.write(path, fmt.Sprintf("start %d", reads))
-			}
-			return append(now, " and MCPScope"...), nil
+		_, err = withBackup(s.state, BackupRecord{}, func(c *change) error { return c.save("global_config", "claude", path) }, func(c *change) error {
+			return c.editGlobal(path, func(now []byte) ([]byte, error) {
+				if reads++; reads <= writes {
+					s.write(path, fmt.Sprintf("start %d", reads))
+				}
+				return append(now, " and MCPScope"...), nil
+			})
 		})
 		return reads, err
 	}
@@ -100,5 +103,92 @@ func TestARestoreSaysWhyAGlobalConfigCannotChange(t *testing.T) {
 		s.must(os.Remove(settings))
 		s.must(put(settings))
 		s.says(s.restore(id), "~/.claude.json did not come back", why)
+	}
+}
+
+// A name can be twice in one group of a JSON file, such as after a merge by hand. Its agent uses the last one, but the owner
+// can mean the other one. A prune took both, and a restore brought one back. Now both stay until a person has decided.
+func TestAServerThatIsThereTwiceStays(t *testing.T) {
+	const own = `"notion": {"command": "my-notion"}`
+	const why = "the file has the entry notion twice, and MCPScope does not know which one counts for you. Delete the other one"
+	prune := func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
+	claude := func(o *AdoptOptions) { o.Vendors = []string{"claude"} }
+	for name, test := range map[string]func(s *sandbox, web, file, global string){
+		"a prune": func(s *sandbox, web, _, global string) {
+			s.write(global, `{"mcpServers": {`+own+`, `+notionEntry+`, `+linearEntry+`}}`)
+			before := s.work()
+			rep := s.connect(web, with("notion", "linear"), prune)
+			if s.read(global) != `{"mcpServers": {`+own+`, `+notionEntry+`}}` || !slices.Equal(rep.PrunedGlobal, []string{global + ":linear"}) ||
+				!slices.Contains(rep.Notes, "~/.claude.json: "+why+". Until then they stay.") {
+				s.Errorf("%q %q: %s", rep.PrunedGlobal, rep.Notes, s.read(global))
+			}
+			s.restore(rep.BackupID)
+			s.same("after the restore", s.work(), before)
+		},
+		"one that comes in the middle of a prune": func(s *sandbox, web, _, global string) {
+			s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+			work := func() { s.edit(".claude.json", notionEntry, own+", "+notionEntry) }
+			want := s.theirs(work)
+			var rep *AdoptReport
+			s.meanwhile(4, work, func() { rep = s.connect(web, with("notion"), prune) })
+			if got := s.read(global); got != `{"mcpServers": {`+own+`, `+notionEntry+`}}` || len(rep.PrunedGlobal) != 0 {
+				s.Errorf("%q: %s", rep.PrunedGlobal, got)
+			}
+			s.restore(rep.BackupID)
+			s.same("after the restore", s.work(), want)
+		},
+		"the removal of a server": func(s *sandbox, web, file, _ string) {
+			s.connect(web, with("notion"), claude)
+			s.write(file, strings.TrimSuffix(s.read(file), "\n  }\n}\n")+",\n    "+own+"\n  }\n}\n")
+			before := s.read(file)
+			rep := s.remove("notion")
+			if want := []FileNote{{Agent: "claude", Path: file, Status: "kept", Reason: "kept the entry notion, because " + why}}; !slices.Equal(rep.Left, want) || s.read(file) != before {
+				s.Errorf("%+v\n got  %s\n want %s", rep.Left, s.read(file), before)
+			}
+		},
+		"the restore of a connect": func(s *sandbox, web, file, _ string) {
+			id := s.connect(web, with("notion"), claude).BackupID
+			s.write(file, strings.TrimSuffix(s.read(file), "\n  }\n}\n")+",\n    "+own+"\n  }\n}\n")
+			rep := s.restore(id)
+			if s.says(rep, "~/web-app/.mcp.json: "+why); strings.Count(s.read(file), `"notion"`) != 2 {
+				s.Errorf("%s", s.read(file))
+			}
+		},
+		"the restore of a disconnect": func(s *sandbox, web, file, _ string) {
+			s.connect(web, with("notion"), claude)
+			s.edit("web-app/.mcp.json", `"notion": {`, own+`, "notion": {`)
+			connected := s.work()
+			id := s.disconnect("web-app", true).BackupID
+			undo := s.restore(id).UndoBackupID
+			s.same("after the restore", s.work(), connected)
+			s.restore(undo)
+			s.edit("web-app/.mcp.json", `"mcpServers": {`, `"mcpServers": {`+postgresEntry+", ")
+			rep := s.restore(id)
+			if got := s.read(file); !strings.Contains(got, own) || !strings.Contains(got, postgresEntry) {
+				s.Errorf("%s", got)
+			}
+			s.says(rep, "notion is in ~/web-app/.mcp.json again, so that entry stays as it is now.")
+		},
+		"another one that comes after the change": func(s *sandbox, web, file, global string) {
+			s.write(file, `{"mcpServers": {`+postgresEntry+`}}`)
+			s.write(global, `{"mcpServers": {`+notionEntry+`, `+postgresEntry+`}}`)
+			id := s.connect(web, with("notion"), prune).BackupID
+			both := `"postgres-local": {"command": "my-postgres"}, ` + postgresEntry
+			s.edit("web-app/.mcp.json", postgresEntry, both)
+			s.edit(".claude.json", postgresEntry, both)
+			rep := s.restore(id)
+			for path, want := range map[string]string{file: `{"mcpServers": {` + both + `}}`, global: `{"mcpServers": {` + notionEntry + `,` + both + `}}`} {
+				if got := s.read(path); got != want || len(rep.Skipped) > 0 {
+					s.Errorf("%q\n got  %s\n want %s", rep.Skipped, got, want)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion", "linear"))
+			web := s.newRepo("web-app")
+			test(s, web, filepath.Join(web, ".mcp.json"), s.at(".claude.json"))
+		})
 	}
 }

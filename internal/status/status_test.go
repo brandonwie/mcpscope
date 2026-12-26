@@ -374,7 +374,7 @@ func TestAnAgentWithAnOldKey(t *testing.T) {
 	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
-	// A file from a backup or a stash is not the one that MCPScope wrote last, and render refuses it.
+	// Somebody set something for the server in a file from a backup or a stash, and render refuses that.
 	dir, err := filepath.EvalSymlinks(m.Repos["web-app"].Path)
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +382,8 @@ func TestAnAgentWithAnOldKey(t *testing.T) {
 	file := filepath.Join(dir, ".mcp.json")
 	text, err := os.ReadFile(file)
 	if err == nil {
-		err = os.WriteFile(file, bytes.ReplaceAll(text, []byte("Bearer "), []byte("Bearer older-")), 0o600)
+		text = bytes.ReplaceAll(text, []byte("Bearer "), []byte("Bearer older-"))
+		err = os.WriteFile(file, bytes.Replace(text, []byte(`"type"`), []byte(`"timeout": 5, "type"`), 1), 0o600)
 	}
 	if err != nil {
 		t.Fatal(err)
