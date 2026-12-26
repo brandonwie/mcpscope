@@ -551,6 +551,8 @@ extension MCPScopeSmoke {
         try await eventually("a new list to review") { store.imports.value?.plan.planSHA256 == "plan-2" }
         try expect(names() == [] && store.imports.value?.removesGlobalEntries == false, "the same choices, but the user must agree again")
         try await eventually("the reason") { store.notices.last?.kind == .warning }
+        // The button is off until then, and the store takes no second import.
+        try await eventually("the end of that import") { !store.isPending(.global(.importing)) }
 
         store.setImport(try candidate("sentry"), selected: true)
         (cli.importWarnings, cli.importSkips) = (["MCPScope does not keep timeout of sentry in ~/.claude.json."], ["github"])
