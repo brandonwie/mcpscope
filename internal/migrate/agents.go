@@ -18,7 +18,8 @@ import (
 // SetAgents keeps its backup and returns the ID.
 //
 // The caller holds the lock of the settings. After an error everything is as it was. When the files
-// of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them.
+// of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them. There is no
+// report when one of them came into the way only after the change had begun.
 func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents []string) (rep *renderer.Report, backupID string, err error) {
 	next := cloneManifest(m)
 	repo := next.Repos[slug]
