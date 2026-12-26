@@ -78,8 +78,9 @@ type rpcResponse struct {
 }
 
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpcRequest, bool) {
@@ -842,11 +843,49 @@ func restOf(answer http.Header) time.Duration {
 type upstreamRPCError struct {
 	Code    int
 	Message string
+	Data    json.RawMessage // what is wrong with the request, in the words of the server for the agent. No other text has it
 }
 
 // fromServer is the error of a server without the keys that it got.
 func (e *rpcError) fromServer(keys []string) *upstreamRPCError {
-	return &upstreamRPCError{Code: e.Code, Message: failure.Hide(e.Message, keys...)}
+	return &upstreamRPCError{Code: e.Code, Message: failure.Hide(e.Message, keys...), Data: hide(e.Data, keys)}
+}
+
+// hide does the same as failure.Hide in each text of a JSON value.
+func hide(raw json.RawMessage, keys []string) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if dec.Decode(&value) != nil {
+		return nil
+	}
+	clean, _ := json.Marshal(hideIn(value, keys))
+	return clean
+}
+
+func hideIn(value any, keys []string) any {
+	switch value := value.(type) {
+	case string:
+		return failure.Hide(value, keys...)
+	case json.Number:
+		if text := failure.Hide(value.String(), keys...); text != value.String() {
+			return text
+		}
+	case []any:
+		for i := range value {
+			value[i] = hideIn(value[i], keys)
+		}
+	case map[string]any:
+		clean := make(map[string]any, len(value))
+		for name, field := range value {
+			clean[failure.Hide(name, keys...)] = hideIn(field, keys)
+		}
+		return clean
+	}
+	return value
 }
 
 func (e *upstreamRPCError) Error() string {
@@ -864,7 +903,7 @@ func (e *upstreamRPCError) aboutTheRequest() bool {
 func writeUpstreamError(w http.ResponseWriter, id json.RawMessage, err error, words failure.Words) {
 	var rpcErr *upstreamRPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code != 0 {
-		writeRPCError(w, id, rpcErr.Code, rpcErr.Message)
+		writeRefusal(w, id, &rpcError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data})
 		return
 	}
 	writeRPCError(w, id, -32002, "MCPScope: "+words.String())
@@ -1279,7 +1318,11 @@ func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result json.RawMe
 }
 
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
-	resp := rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: msg}}
+	writeRefusal(w, id, &rpcError{Code: code, Message: msg})
+}
+
+func writeRefusal(w http.ResponseWriter, id json.RawMessage, refusal *rpcError) {
+	resp := rpcResponse{JSONRPC: "2.0", ID: id, Error: refusal}
 	var buf bytes.Buffer
 	_ = json.NewEncoder(&buf).Encode(resp)
 	w.Header().Set("Content-Type", "application/json")

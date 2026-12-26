@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
@@ -168,6 +169,17 @@ func TestAServerThatRefusesTheEndOfTheGreeting(t *testing.T) {
 	if err := d.warmUpstreamTools(t.Context(), "notion"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Errorf("the service connects with %v", err)
 	}
+}
+
+// useKey connects the service again, with another key for the server.
+func useKey(t *testing.T, d *Daemon, key string) {
+	t.Helper()
+	d.mu.RLock()
+	st := d.states["notion"]
+	d.mu.RUnlock()
+	noErr(t, d.oauth.Store.PutHeader(sentryRef, st.srv.URL, key))
+	d.changeServer("notion", st, func() { st.connected = false })
+	noErr(t, d.warmUpstreamTools(t.Context(), "notion"))
 }
 
 // gatewayChat is an agent that uses the servers of web-app through the gateway.
@@ -435,7 +447,7 @@ func TestHTTP400IsAnAnswerOfTheServer(t *testing.T) {
 		calls    int
 		expected string
 	}{
-		"a wrong parameter":        {400, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Missing query"}}`, 1, `"error":{"code":-32602,"message":"Missing query"}`},
+		"a wrong parameter":        {400, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Missing query","data":{"field":"query"}}}`, 1, `"error":{"code":-32602,"message":"Missing query","data":{"field":"query"}}`},
 		"another code":             {400, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Missing query"}}`, 1, `"error":{"code":-32000,"message":"Missing query"}`},
 		"no JSON":                  {400, `Missing query`, 1, "HTTP 400"},
 		"a parameter named so":     {400, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Missing session ID"}}`, 1, `"message":"Missing session ID"`},
@@ -502,5 +514,30 @@ func TestCallsThatLoseTheirSessionTogether(t *testing.T) {
 	}
 	if n := len(server.heard("initialize")); n != 2 {
 		t.Errorf("the service begins %d sessions, want 2", n)
+	}
+}
+
+// Data says which field of a request is wrong and what fits there. A server can repeat a key of the service in it, as in the
+// message. The status and the activity have only the message.
+func TestTheDataOfAnErrorReachesTheAgent(t *testing.T) {
+	const key = "0123456789abcdef"
+	server := &wireServer{special: func(w http.ResponseWriter, msg message) bool {
+		if msg.Method != "prompts/get" {
+			return false
+		}
+		rpcAnswer(`"error":{"code":-32602,"message":"Invalid arguments","data":{"allowed":["en","ko"],"id":9007199254740993,"sent":["key %s"],"%s":true}}`, key, key)(w, msg.ID)
+		return true
+	}}
+	d, agent := startWire(t, server)
+	useKey(t, d, key)
+	got := answerOf(t, agent.calling(t, "5", "prompts/get", `{"name":"translate"}`))
+	const want = `"error":{"code":-32602,"message":"Invalid arguments","data":{"[REDACTED]":true,"allowed":["en","ko"],"id":9007199254740993,"sent":["key [REDACTED]"]}}`
+	if !strings.Contains(got, want) {
+		t.Errorf("the agent gets %s", got)
+	}
+	client, err := broker.NewClient(manifest.BrokerConfig{SocketPath: d.SocketPath()})
+	noErr(t, err)
+	if ev := lastActivity(t, client); ev.Error != "upstream RPC error -32602: Invalid arguments" {
+		t.Errorf("the activity has %q", ev.Error)
 	}
 }
