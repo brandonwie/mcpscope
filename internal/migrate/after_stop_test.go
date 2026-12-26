@@ -237,7 +237,8 @@ func TestStoppedChangesThatDoNotCount(t *testing.T) {
 // Of two changes that are over, the one that nobody took back since then tells how things are.
 func TestLater(t *testing.T) {
 	change := func(id, at string, edit func(*BackupRecord)) BackupRecord {
-		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at}
+		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at,
+			Items: []BackedUpItem{{Kind: "config", OriginalPath: "/web-app/.mcp.json", EntryType: "absent", AfterSHA256: "new"}}}
 		if edit != nil {
 			edit(&rec)
 		}
@@ -256,6 +257,7 @@ func TestLater(t *testing.T) {
 		"nothing":                    {nil, ""},
 		"one before it":              {[]BackupRecord{change("old", "2026-01-01", nil)}, ""},
 		"one after it":               {[]BackupRecord{change("newest", "2026-01-04", nil), change("new", "2026-01-03", nil)}, "new"},
+		"one that changed nothing":   {[]BackupRecord{change("newest", "2026-01-04", nil), change("new", "2026-01-03", func(rec *BackupRecord) { rec.Items[0].AfterSHA256 = "absent" })}, "newest"},
 		"of another folder":          {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RepoPath = "/api-server" })}, ""},
 		"it is taken back":           {[]BackupRecord{change("new", "2026-01-03", func(rec *BackupRecord) { rec.RestoredAt = "2026-01-04" }), change("undo", "2026-01-04", undoOf("new"))}, ""},
 		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},
@@ -567,4 +569,21 @@ func TestAFileThatTheServiceWroteAgain(t *testing.T) {
 			t.Errorf("%s: %s", name, text)
 		}
 	}
+}
+
+// Version 0.3 did not note what it took out of the global settings. After a stop of it, nobody said that a server is gone
+// there, and an undo of the next connect does not bring it back.
+func TestAStopOfVersion03NamesTheGlobalServers(t *testing.T) {
+	s, web, connect := ownWork(t)
+	before := s.work()
+	first := connect().BackupID
+	s.asVersion03(first)
+	s.editBackup(first, unfinished)
+	rep := connect(func(o *AdoptOptions) { o.Servers = nil })
+	want := "The last change of this folder was stopped in the middle, and it can have taken this away: the server linear in ~/.claude.json and the server linear in ~/.codex/config.toml. After an undo of this change, `mcpscope restore " + first + "` brings it back."
+	if !slices.Contains(rep.Notes, want) {
+		t.Errorf("the notes are %q, and none is %q", rep.Notes, want)
+	}
+	s.restore(rep.BackupID)
+	s.ownWorkIsBack(web, before, []string{first})
 }

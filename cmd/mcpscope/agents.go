@@ -126,7 +126,7 @@ func (r *agentsReport) change(path string, agents []string) error {
 			return nil
 		}
 		rep, id, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
-		if errors.Is(err, renderer.ErrRefused) {
+		if errors.Is(err, renderer.ErrRefused) && rep != nil { // without a report the change had begun, and the error says how that ended
 			r.Render = rep
 			return agentsInTheWay(r.Repo, repo.Path, agents, rep)
 		}

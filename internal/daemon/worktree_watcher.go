@@ -221,6 +221,15 @@ func (d *Daemon) tellUnwritten(syncs map[string]*repoSync) {
 			now = append(now, u)
 		}
 	}
+	d.folderMu.Lock()
+	for _, path := range slices.Sorted(maps.Keys(d.folders)) {
+		for _, b := range d.folders[path].begun {
+			if s := d.folders[path].stuck[b]; s != nil && s.lasting.Problem != "" {
+				now = append(now, s.lasting)
+			}
+		}
+	}
+	d.folderMu.Unlock()
 	d.mu.Lock()
 	changed := !slices.Equal(d.unwritten, now)
 	d.unwritten = now
@@ -288,6 +297,11 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 		p.right, p.codex = nil, true
 		p.fail("", err, "")
 	}
+	d.passEnded(slug, s, p)
+}
+
+// passEnded tells what is new after a pass, and says when the folders that are wrong get the next one.
+func (d *Daemon) passEnded(slug string, s *repoSync, p *syncPass) {
 	d.recordSync(slug, p)
 	s.right, s.wrong, s.git = p.right, p.wrong, p.git
 	if p.emptied {
@@ -418,7 +432,10 @@ func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped 
 	case !over: // What still waits is no folder that gets files.
 		clear(p.first)
 	}
-	d.forgetBegun(m.Repos[slug].Path, begun)
+	for _, dir := range slices.Sorted(maps.Keys(rep.Stuck)) {
+		p.fail(dir, rep.Stuck[dir], "")
+	}
+	d.forgetBegun(m.Repos[slug].Path, slices.DeleteFunc(begun, func(b *renderer.Begun) bool { return rep.Stuck[b.Folder] != nil }))
 	if over || len(first) > 0 { // The other folders have the next turn.
 		return errTurnOver
 	}

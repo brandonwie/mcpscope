@@ -38,7 +38,7 @@ type change struct {
 func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) error, last ...func() error) (id string, err error) {
 	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
 	c := &change{BackupRecord: &rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), wrote: map[string]string{}, first: map[string]BackedUpItem{}}
-	if err := os.MkdirAll(c.bundle, 0o700); err != nil {
+	if err := errors.Join(manifest.PrivateDir(backupsRoot(stateDir)), os.MkdirAll(c.bundle, 0o700)); err != nil {
 		return "", fmt.Errorf("create backup bundle: %w", err)
 	}
 	err = capture(c)
@@ -117,13 +117,17 @@ func (c *change) save(kind, vendor, path string) error {
 // locked are the kinds of files in which nobody writes without a lock.
 var locked = []string{"manifest", "vault", "receipt"}
 
-// savePlaces saves all that MCPScope may change for the config of some agents of a repository.
-func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, opts renderer.Options) error {
+// savePlaces saves all that MCPScope may change for the config of some agents of a repository. With folders, those are
+// the only ones of the repository in which it changes something.
+func (c *change) savePlaces(m *manifest.Manifest, slug string, agents []string, opts renderer.Options, folders ...string) error {
 	places, err := renderer.Places(m, slug, agents, opts)
 	if err != nil {
 		return err
 	}
 	for _, p := range places {
+		if len(folders) > 0 && slices.Contains([]string{"repo_stub", "legacy"}, p.Kind) && !within(folders, p.Path) {
+			continue
+		}
 		if err := c.save(p.Kind, p.Agent, p.Path); err != nil {
 			return err
 		}
@@ -461,6 +465,9 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 		mode := os.FileMode(item.Mode)
 		if mode == 0 {
 			mode = 0o600
+		}
+		if now.EntryType == "absent" {
+			return renderer.NewFile(item.OriginalPath, raw, mode)
 		}
 		return writePrivateFile(item.OriginalPath, raw, mode)
 	case "dir":

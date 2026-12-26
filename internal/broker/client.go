@@ -127,6 +127,9 @@ type ActivityEvent struct {
 	Blocked     string    `json:"blocked,omitempty"` // why MCPScope itself refused: paused, off, signed_out or key_missing
 }
 
+// MaxAnswer is how large one answer of a server can be. The service reads no more of it.
+const MaxAnswer = 16 << 20
+
 // MCPProbeResult captures a direct Streamable HTTP loopback probe against a local MCP endpoint.
 type MCPProbeResult struct {
 	GatewayServerPresent bool     `json:"gateway_server_present,omitempty"`
@@ -224,14 +227,21 @@ func NewClient(cfg manifest.BrokerConfig) (*Client, error) {
 		apiKey = strings.TrimSpace(os.Getenv(cfg.APIKeyEnv))
 	}
 
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	c := &Client{BaseURL: baseURL, SocketPath: sockPath, APIKey: apiKey, Transport: "unix",
 		HTTPClient: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "unix", sockPath)
+				return dialSocket(ctx, sockPath, 3*time.Second)
 			},
 		}}}
 	return c, nil
+}
+
+// dialSocket connects to the control socket.
+func dialSocket(ctx context.Context, socket string, patience time.Duration) (net.Conn, error) {
+	if err := manifest.CheckSocketPath(socket); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: "unix", Err: err} // as when nobody listens
+	}
+	return (&net.Dialer{Timeout: patience}).DialContext(ctx, "unix", socket)
 }
 
 func (c *Client) endpoint(path string) string {
@@ -547,7 +557,10 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 			return nil, nil, err
 		}
 		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
+		if err == nil && len(raw) > MaxAnswer {
+			err = fmt.Errorf("the answer is larger than %d MB", MaxAnswer>>20)
+		}
 		return resp, raw, err
 	}
 
@@ -627,11 +640,11 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 	_, _, _ = postRPC(res.SessionID, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 
 	// 3. tools/list, with all its pages
-	params, asked := map[string]any{}, map[string]bool{}
+	params, asked := map[string]any{}, map[string]bool{"": true}
 	for more := true; more; {
 		listResp, listRaw, err := postRPC(res.SessionID, map[string]any{
 			"jsonrpc": "2.0",
-			"id":      2 + len(asked),
+			"id":      1 + len(asked),
 			"method":  "tools/list",
 			"params":  params,
 		})
@@ -667,9 +680,6 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		res.ToolCount += len(listDoc.Result.Tools)
 		for _, t := range listDoc.Result.Tools {
-			if t.Name == "describe_tool" {
-				continue
-			}
 			res.UpstreamToolCount++
 			if len(res.SampleTools) < 6 {
 				res.SampleTools = append(res.SampleTools, t.Name)
@@ -677,7 +687,11 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		// Some servers write null or an empty text behind the last page, and one can go round in circles.
 		next := string(listDoc.Result.NextCursor)
-		more = next != "" && next != "null" && next != `""` && !asked[next] && len(asked) < 100
+		more = next != "null" && next != `""` && !asked[next]
+		if more && len(asked) == 100 { // the service reads no more either
+			res.Error = "the server has more than 100 pages of tools"
+			return res
+		}
 		asked[next], params = true, map[string]any{"cursor": listDoc.Result.NextCursor}
 	}
 	if server == "" {
@@ -743,6 +757,8 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 				Tools []struct {
 					Name string `json:"name"`
 				} `json:"tools"`
+				Matches       int               `json:"matches"`        // also the ones that found no place in Tools
+				SkippedErrors map[string]string `json:"skipped_errors"` // why tools of a server are missing
 			} `json:"structuredContent"`
 		} `json:"result"`
 		Error *struct {
@@ -765,8 +781,12 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		}
 		return res
 	}
-	res.UpstreamToolCount = len(searchDoc.Result.StructuredContent.Tools)
-	for _, t := range searchDoc.Result.StructuredContent.Tools {
+	found := searchDoc.Result.StructuredContent
+	res.UpstreamToolCount = max(found.Matches, len(found.Tools)) // an older service does not count them
+	if why := found.SkippedErrors[server]; why != "" {
+		res.Error = "MCPScope: " + why
+	}
+	for _, t := range found.Tools {
 		if len(res.SampleTools) < 6 {
 			res.SampleTools = append(res.SampleTools, t.Name)
 		}
@@ -779,14 +799,10 @@ func extractSSEOrJSON(ct string, body []byte) []byte {
 	if !strings.Contains(strings.ToLower(ct), "text/event-stream") && !bytes.HasPrefix(trimmed, []byte("event:")) && !bytes.HasPrefix(trimmed, []byte("data:")) {
 		return trimmed
 	}
-	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	var last []byte
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "data:") {
-			d := bytes.TrimSpace([]byte(strings.TrimPrefix(line, "data:")))
-			if len(d) > 0 && d[0] == '{' {
+	for line := range bytes.Lines(body) {
+		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			if d := bytes.TrimSpace(data); len(d) > 0 && d[0] == '{' {
 				last = d
 			}
 		}

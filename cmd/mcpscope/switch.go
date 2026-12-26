@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
@@ -37,13 +38,13 @@ type switchResult struct {
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
 	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
+	Problem  string           `json:"problem,omitempty"` // why the service does not have the switch yet, and what to do
 
 	agents   []string // that can use the server in this repository
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
 	stopped  string   // why Codex does not start there, and what to do
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
-	problem  string   // why the service does not have the switch yet, and what to do
 	stale    error    // the config files that still say something else
 }
 
@@ -116,7 +117,7 @@ func (s serverSwitch) run(asJSON bool) error {
 		return err
 	}
 	blocked := ""
-	if s.enabled && res.unseen == nil && res.problem == "" {
+	if s.enabled && res.unseen == nil && res.Problem == "" {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
@@ -196,8 +197,8 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 		p.Printf("%s\n", blocked)
 	case r.Applies == "live":
 		p.Printf("%s\n", r.noticed())
-	case r.problem != "":
-		p.Printf("Agents do not see it yet, because %s\n", r.problem)
+	case r.Problem != "":
+		p.Printf("Agents do not see it yet, because %s\n", r.Problem)
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
@@ -343,8 +344,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	if served && res.unseen == nil && (res.Exposure == "gateway" || nativeLive) {
 		res.Applies = "live"
 	}
-	if reason, fix := outage(err); needsService(srv, res.Exposure) || !notRunning(err) {
-		res.problem = reason + fix
+	if err != nil && (needsService(srv, res.Exposure) || !notRunning(err)) {
+		res.Problem = serviceError(err).Error()
 	}
 	if res.stale != nil {
 		res.stale = fmt.Errorf("The service blocks it, but %w", res.stale)
@@ -401,13 +402,18 @@ func notServed(m *manifest.Manifest, slug, server string) error {
 // noAgents says why no agent gets anything from MCPScope in a repository, or returns nil.
 func noAgents(m *manifest.Manifest, slug string) error {
 	repo := m.Repos[slug]
-	if len(repo.Vendors) == 0 {
-		return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. To change that: mcpscope adopt %s", slug, shellPath(repo.Path))
-	}
-	if _, err := repoFolder(repo.Path); err != nil {
+	dir, err := repoFolder(repo.Path)
+	if err != nil {
 		return fmt.Errorf("the folder of %s is gone: %s. If it moved, connect the new place with mcpscope adopt <folder>. To forget it: mcpscope remove-repo %s", slug, tilde(repo.Path), slug)
 	}
-	return nil
+	if len(repo.Vendors) > 0 {
+		return nil
+	}
+	change := "To change that: mcpscope adopt " + shellPath(repo.Path)
+	if _, err := locate(dir); errors.Is(err, gitrepo.ErrNotGit) {
+		change = "It writes config files only in a repository with a work tree, and " + tilde(dir) + " is none"
+	}
+	return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. %s", slug, change)
 }
 
 func (s serverSwitch) change(m *manifest.Manifest) error {
@@ -478,6 +484,5 @@ func (s serverSwitch) tell(m *manifest.Manifest, exposure string) (served bool, 
 	if reason, _ := outage(err); err == nil || reason != "" {
 		return err == nil, err
 	}
-	tellService(s.manifestPath, manifest.DefaultStateDir()) // it does not know this server yet
-	return false, nil
+	return false, reloadService(m.Broker, manifest.DefaultStateDir(), switchTimeout) // it does not know this server yet
 }

@@ -462,3 +462,139 @@ func TestTakesBackWhatNobodyWantsAnyMore(t *testing.T) {
 		}
 	})
 }
+
+// closed makes a folder read only until open is called. Nobody can stop root that way.
+func closed(t *testing.T, folder string, mode os.FileMode) (open func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	open = func() {
+		if err := os.Chmod(folder, 0o755); err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(open)
+	if err := os.Chmod(folder, mode); err != nil {
+		t.Fatal(err)
+	}
+	return open
+}
+
+// What cannot go away now has to go later, so TakeBack must not say that it is done.
+func TestTakesBackTheRestLater(t *testing.T) {
+	for name, tc := range map[string]struct {
+		folder string // the one that nobody can write to
+		mode   os.FileMode
+		left   []string
+	}{
+		"the folder of one agent": {".codex", 0o500, []string{"codex"}},
+		"the worktree":            {".", 0o500, []string{"claude"}},
+		"nobody can look inside":  {".", 0, Agents},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := withNewWorktree(t)
+			begun := w.begin(nil)
+			open := closed(t, filepath.Join(w.folder, tc.folder), tc.mode)
+			for range 2 {
+				err := begun.TakeBack(nil)
+				if err == nil || !strings.HasPrefix(err.Error(), "MCPScope cannot take its config files out of "+Tilde(w.folder)+": ") || !strings.Contains(err.Error(), ": permission denied") {
+					t.Fatal(err)
+				}
+			}
+			if open(); !slices.Equal(here(w.folder), tc.left) {
+				t.Errorf("the files of %v are left, want %v", here(w.folder), tc.left)
+			}
+			if err := begun.TakeBack(nil); err != nil || len(here(w.folder)) > 0 {
+				t.Errorf("then those of %v are left, %v", here(w.folder), err)
+			}
+		})
+	}
+	t.Run("a file that MCPScope cannot edit", func(t *testing.T) {
+		w := withNewWorktree(t)
+		begun, path := w.begin(nil), filepath.Join(w.folder, OpenCodeConfigRel)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.owner(path, string(raw)+`"http://127.0.0.1:8787/mcp/r/web-app/s/notion"`)
+		if err := begun.TakeBack(nil); !errors.Is(err, ErrRefused) || !slices.Equal(here(w.folder), []string{"opencode"}) {
+			t.Errorf("the files of %v are left, %v", here(w.folder), err)
+		}
+	})
+}
+
+// In the meantime somebody else can look after the files.
+func TestWhoseTheFirstFilesAre(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(w *newWorktree, m *manifest.Manifest) error
+		ours   bool
+	}{
+		"nobody":               {func(*newWorktree, *manifest.Manifest) error { return nil }, true},
+		"the worktree is gone": {func(w *newWorktree, _ *manifest.Manifest) error { return os.RemoveAll(w.folder) }, false},
+		"the repository has a new name": {func(w *newWorktree, m *manifest.Manifest) error {
+			m.Repos["docs-site"] = w.m.Repos["web-app"]
+			return nil
+		}, false},
+		"the worktree has the old name": {func(w *newWorktree, m *manifest.Manifest) error {
+			m.Repos["web-app"] = manifest.RepoConfig{Path: w.folder, Vendors: []string{"claude"}}
+			return nil
+		}, false},
+		"another repository": {func(w *newWorktree, m *manifest.Manifest) error {
+			m.Repos["web-app"] = manifest.RepoConfig{Path: filepath.Dir(w.root), Vendors: []string{"claude"}}
+			return nil
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := withNewWorktree(t)
+			begun, now := w.begin(nil), *w.m
+			now.Repos = map[string]manifest.RepoConfig{}
+			if err := tc.change(w, &now); err != nil {
+				t.Fatal(err)
+			}
+			if got := begun.Ours(&now); got != tc.ours {
+				t.Errorf("ours: %v", got)
+			}
+		})
+	}
+}
+
+// A folder that Git gave up can be read only. It held up all others, and nobody heard of it.
+func TestAStuckFolderHoldsUpNoOther(t *testing.T) {
+	w := withNewWorktree(t)
+	folders := []string{w.folder}
+	for _, name := range []string{"a", "z"} { // before and after it
+		folders = append(folders, filepath.Join(filepath.Dir(w.root), name))
+		runGit(t, w.root, "worktree", "add", "--detach", folders[len(folders)-1])
+	}
+	w.render(Options{})
+	for _, folder := range folders {
+		for _, path := range []string{filepath.Join(folder, "README.md"), filepath.Join(folder, ".git"), filepath.Join(w.root, ".git", "worktrees", filepath.Base(folder))} {
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	open := closed(t, w.folder, 0o500)
+	rep := w.render(Options{})
+	if err := rep.Stuck[w.folder]; len(rep.Stuck) != 1 || err == nil || !strings.Contains(err.Error(), ": permission denied") {
+		t.Errorf("stuck: %v", rep.Stuck)
+	}
+	if !slices.ContainsFunc(rep.Actions, func(a Action) bool {
+		return strings.HasPrefix(a.Path, w.folder+"/") && a.Status == "kept" && a.Detail != ""
+	}) {
+		t.Errorf("the report does not tell it: %+v", rep.Actions)
+	}
+	if got := here(w.folder); !slices.Equal(got, []string{"claude"}) || len(w.receipts(w.folder)) != 1 {
+		t.Errorf("the files of %v are left, and receipts for %v", got, w.receipts(w.folder))
+	}
+	for _, folder := range folders[1:] {
+		if _, err := os.Stat(folder); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", folder)
+		}
+	}
+	open()
+	if rep := w.render(Options{}); len(rep.Stuck) > 0 || len(here(w.folder)) > 0 {
+		t.Errorf("the files of %v are left: %v", here(w.folder), rep.Stuck)
+	}
+}

@@ -25,7 +25,8 @@ func TestPlacesListsAllThatChanges(t *testing.T) {
 	files := func() map[string]string {
 		out := map[string]string{}
 		err := filepath.WalkDir(r.home, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || strings.Contains(p, "/objects/") || strings.HasSuffix(p, "local.token") {
+			if err != nil || d.IsDir() || strings.Contains(p, "/objects/") || strings.HasSuffix(p, "local.token") ||
+				strings.HasPrefix(p, filepath.Join(r.home, "state")) && d.Name() == ".gitignore" {
 				return err
 			}
 			raw, err := os.ReadFile(p)

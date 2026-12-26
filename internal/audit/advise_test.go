@@ -362,6 +362,14 @@ func TestReviewTellsWhatConnectDoes(t *testing.T) {
 		{"a file in place of the plugin", files{".agents/plugins/mcpscope-repo": "mine"}, nil, "clean", false, "Remove .agents/plugins/mcpscope-repo, because MCPScope needs a folder with that name."},
 		{"a folder in place of a file", files{".mcp.json/mine": "mine"}, nil, "unmanaged_direct", false, "Remove .mcp.json, because MCPScope needs a file with that name."},
 		{"a folder that nobody may change", nil, chmod(".", 0o500), "clean", false, "Give your user the right to write in ~/"},
+		{"lines for Git that nobody may write", nil, func(repo string) error {
+			info := filepath.Join(repo, ".git", "info")
+			t.Cleanup(func() { _ = os.Chmod(info, 0o700) })
+			if err := os.MkdirAll(info, 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(info, 0o500)
+		}, "clean", false, "/.git/info/exclude, where it hides its files from Git. Allow it with: `chmod u+rwx ~/"},
 		{"a file that nobody may read", files{".mcp.json": mcpJSON(notionEntry)}, chmod(".mcp.json", 0), "unmanaged_direct", false, "Repair .mcp.json: your user may not read it."},
 		// The last one, because it leaves the settings of Codex behind.
 		{"a server that would stop Codex", files{".mcp.json": mcpJSON(notionEntry)}, func(string) error {

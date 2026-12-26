@@ -101,7 +101,8 @@ func (rec *BackupRecord) Finished() bool {
 
 // Later returns the first change of the same thing that finished after a change that did not. A restore
 // of the older one would only break what works since then. It is nil when there is none. One that is taken back
-// does not count, and neither does the restore that did this. Lost servers are no change at all.
+// does not count, and neither does the restore that did this. Nor does one that changed nothing: nobody can take it
+// back. Lost servers are no change at all.
 func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	if rec.Finished() {
 		return nil
@@ -110,7 +111,7 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	for i, b := range all {
 		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
 		undone := b.Kind == "lost" || b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
-		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) {
+		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) && b.changedAnything() {
 			later = &all[i]
 		}
 	}
@@ -124,6 +125,9 @@ func backupsRoot(stateDir string) string {
 	return manifest.BackupsDir(stateDir)
 }
 
+// backupTime is how the name of a backup begins.
+const backupTime = "20060102-150405"
+
 func newBackupID(slug string) string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
@@ -136,7 +140,7 @@ func newBackupID(slug string) string {
 	if len(safeSlug) > 24 {
 		safeSlug = safeSlug[:24]
 	}
-	return fmt.Sprintf("%s-%s-%s", time.Now().UTC().Format("20060102-150405"), safeSlug, hex.EncodeToString(b[:]))
+	return fmt.Sprintf("%s-%s-%s", time.Now().UTC().Format(backupTime), safeSlug, hex.EncodeToString(b[:]))
 }
 
 // describe tells what is at a path. It returns the content of a file too, so that a copy and its
@@ -271,33 +275,51 @@ func saveReceipt(bundleDir string, rec *BackupRecord) error {
 	return writePrivateFile(filepath.Join(bundleDir, "receipt.json"), raw, 0o600)
 }
 
-// ListBackups returns all saved backup receipts sorted newest-first.
+// ListBackups returns all saved backup receipts sorted newest-first. It leaves out what it cannot read: see
+// DamagedSince.
 func ListBackups(stateDir string) ([]BackupRecord, error) {
+	list, _, err := readBackups(stateDir)
+	return list, err
+}
+
+// DamagedSince returns the folders of the backups that MCPScope cannot read and that can be newer than another one.
+// Without an id, these are all.
+func DamagedSince(stateDir, id string) (dirs []string, err error) {
+	began := func(name string) string { return name[:min(len(name), len(backupTime))] }
+	_, dirs, err = readBackups(stateDir)
+	return slices.DeleteFunc(dirs, func(dir string) bool { return began(filepath.Base(dir)) < began(id) }), err
+}
+
+// readBackups returns the receipts, and the folders with one that nobody can read. A folder without a receipt is no
+// backup: its change never began, or somebody is just deleting it.
+func readBackups(stateDir string) (out []BackupRecord, damaged []string, err error) {
 	root := backupsRoot(stateDir)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return []BackupRecord{}, nil
+			return []BackupRecord{}, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	out := make([]BackupRecord, 0, len(entries))
+	out = make([]BackupRecord, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(root, e.Name(), "receipt.json"))
-		if err != nil {
+		if noFile(err) {
 			continue
 		}
 		var rec BackupRecord
-		if json.Unmarshal(raw, &rec) == nil && rec.ID != "" {
-			rec.Kind = rec.kindOf()
-			out = append(out, rec)
+		if err != nil || json.Unmarshal(raw, &rec) != nil || rec.ID == "" {
+			damaged = append(damaged, filepath.Join(root, e.Name()))
+			continue
 		}
+		rec.Kind = rec.kindOf()
+		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
-	return out, nil
+	return out, damaged, nil
 }
 
 // at returns the item for a path, or nil.
