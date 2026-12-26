@@ -58,6 +58,18 @@ func (d *Daemon) noteKey(r *http.Request, right bool) {
 // for reading.
 func (d *Daemon) hasOldKeyLocked(slug string) bool { return time.Since(d.oldKeys[slug]) < oldKeyTime }
 
+// ageOldKeys tells the clients when an old key does not count any more.
+func (d *Daemon) ageOldKeys() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for slug := range d.oldKeys {
+		if !d.hasOldKeyLocked(slug) {
+			delete(d.oldKeys, slug)
+			d.events.publish(topicConfig)
+		}
+	}
+}
+
 // oldKeysLocked lists these repositories for the status. It needs d.mu for reading, too.
 func (d *Daemon) oldKeysLocked() []broker.OldKey {
 	list := []broker.OldKey{}

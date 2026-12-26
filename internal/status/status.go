@@ -127,7 +127,7 @@ type Repo struct {
 
 	unwritten broker.Unwritten // the config files that the daemon cannot write
 	oldKey    bool             // an agent there has an old key
-	outdated  bool             // and its config files are not right, so a new start alone does not help
+	repair    string           // for its config files, which have an old key too. A new start alone does not help then
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 }
 
@@ -412,8 +412,7 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 			row.unwritten = s.unwritten[i]
 		}
 		if slices.ContainsFunc(s.oldKeys, func(k broker.OldKey) bool { return k.Repo == slug }) {
-			files, err := renderer.Render(m, renderer.Options{RepoFilter: slug, CheckOnly: true})
-			row.oldKey, row.outdated = true, err == nil && files.Drifted
+			row.oldKey, row.repair = true, repairOfOldKeys(m, slug)
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{
@@ -425,6 +424,28 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		s.Repos = append(s.Repos, row)
 	}
+}
+
+// repairOfOldKeys returns the command that gives the config files of a repository the key of now, or "" when they have
+// it. The status comes often, so only a folder with an old key gets a whole check.
+func repairOfOldKeys(m *manifest.Manifest, slug string) (command string) {
+	_, _ = renderer.Render(m, renderer.Options{RepoFilter: slug, CheckOnly: true, EachFolder: func(dir string, check func() ([]renderer.Action, error)) error {
+		if !renderer.HasOldKey(m, slug, dir) {
+			return nil
+		}
+		actions, err := check()
+		for _, a := range actions {
+			if a.Repair != "" { // render refuses this file
+				command = a.Repair
+				return fs.SkipAll
+			}
+			if a.Status != "unchanged" {
+				command = "mcpscope render --repo " + slug
+			}
+		}
+		return err
+	}})
+	return command
 }
 
 // locate returns the absolute path of a repo and whether its folder is there. Status tells
