@@ -102,6 +102,17 @@ extension MCPScopeSmoke {
         try expectIcon(NSPoint(x: -500, y: 1500), 2303, 2130, main, "the known icon when the pointer is not in a menu bar")
         let bare = Screen(frame: left.frame, visible: left.frame)
         try expectIcon(NSPoint(x: -500, y: 1960), -516, 1952, bare, "the icon of a display whose menu bar hides by itself", left: bare)
+
+        let smallVisible = NSRect(x: 0, y: 57, width: 1024, height: 686)
+        try expect(WindowPlacement.fit(NSRect(x: -78, y: 4, width: 1180, height: 760), in: smallVisible) == smallVisible,
+                   "a window wider and taller than a small screen fits inside its visible area")
+        let wideVisible = NSRect(x: 0, y: 73, width: 1920, height: 982)
+        let normal = NSRect(x: 370, y: 160, width: 1180, height: 760)
+        try expect(WindowPlacement.fit(normal, in: wideVisible) == normal, "a window that already fits does not move")
+        try expect(WindowPlacement.fit(NSRect(x: 730, y: 290, width: 1000, height: 700), in: smallVisible) == NSRect(x: 24, y: 57, width: 1000, height: 686),
+                   "a saved window from a larger screen is pulled back inside the smaller one")
+        try expect(WindowPlacement.fit(NSRect(x: -200, y: 100, width: 600, height: 400), in: smallVisible) == NSRect(x: 0, y: 100, width: 600, height: 400),
+                   "a saved window off the left edge moves back on screen")
     }
 
     static func checkUndoStep() async throws {
