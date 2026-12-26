@@ -130,7 +130,7 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 		_, e := gitrepo.Locate(wt)
 		if !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), "")
+			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), repairWorktree(wt))
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
@@ -175,11 +175,12 @@ func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
 }
 
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
-// a file without them is none of its business.
+// a file without them is none of its business, unless it has the access token.
 func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 	if r.clean {
-		if !r.hasOwn(ConfigFile(wt, v)) {
-			return nil
+		if file := ConfigFile(wt, v); !r.hasOwn(file) {
+			text, _ := os.ReadFile(file)
+			return r.tokenLeft(v, file, text, "")
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
 	}
@@ -235,6 +236,7 @@ func (r *reconciler) projectFile(wt string, at place, settings bool) error {
 		t.target, t.effect = linkNote(path)
 	}
 	if settings { // Git sees this file too, so nothing of MCPScope may be in it any more
+		t.moves = !r.Takeover
 		out := *r
 		out.clean, out.Takeover = true, false
 		return out.reconcileShared(t, nil)
@@ -421,7 +423,20 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return RemoveFolder(b3Plugin, func(string) error { return nil }) })
+	return Again(func() error {
+		sum, err := TreeDigest(b3Plugin)
+		if err != nil {
+			return err
+		}
+		return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error {
+			return RemoveFolder(b3Plugin, func(folder string) error {
+				if now, err := TreeDigest(folder); err != nil || now != sum { // the backup does not have that
+					return errors.Join(ErrFileChanged, err)
+				}
+				return nil
+			})
+		})
+	})
 }
 
 // replacedPlugin says what goes away with the plugin of B3.
@@ -534,7 +549,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	var next []byte
 	if r.clean {
 		// A file that MCPScope did not make stays, also when nothing is left in it.
-		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
+		if rest := doc.without(doc.owned); strings.TrimSpace(strings.TrimPrefix(rest, scanner.ByteOrderMark)) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
 			next = []byte(rest)
 		}
 	} else {
@@ -598,7 +613,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		here := pointsHere(r.m, id, table) || r.clean && leadsHere(table)
 		file := t
 		file.unknown, file.whole = d.owned[id], t.whole && d.owned[id]
-		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
+		author := r.author(file, rec, nil, id, fileEntry{table, d.noted(id), []string{hashes[id]}})
 		if author == changed && !rec.Joined && notedElsewhere(r.StateDir, ConfigFile(t.wt, "codex"), id, hashes[id]) {
 			author = ours
 		}
@@ -676,8 +691,9 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		return target, nil
 	}
 	rec.Gone = ""
+	_, removed := os.Stat(wt)
 	switch entries, err := os.ReadDir(path); {
-	case target != "": // it never went away, or somebody put it back
+	case target != "", errors.Is(removed, os.ErrNotExist): // it is there, or the whole worktree is gone
 		r.files[key] = rec
 		return target, nil
 	case len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist): // the owner made something new there
@@ -699,12 +715,16 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 	return gone, r.action(v, path, status, "a command that was stopped had taken the link to "+Tilde(gone)+" away, so it comes back")
 }
 
-// relink puts a link back that unlink removed. Only an empty folder goes away for it.
+// relink puts a link back that unlink removed. Only an empty folder goes away for it, and Git can have removed the empty
+// ones around it since then.
 func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
 	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
 		_ = syscall.Rmdir(link)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			return err
+		}
 		return os.Symlink(rec.Gone, link)
 	})
 	if err != nil {

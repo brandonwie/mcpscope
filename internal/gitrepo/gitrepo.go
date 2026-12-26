@@ -104,8 +104,13 @@ func look(root string) (common string, linked bool, other string) {
 	if _, err := os.Stat(filepath.Join(own, "HEAD")); err != nil {
 		return "", false, ""
 	}
-	if common = ReadPath(filepath.Join(own, "commondir"), ""); common == "" {
+	way := filepath.Join(own, "commondir") // only a linked worktree has it
+	if _, err := os.Lstat(way); errors.Is(err, os.ErrNotExist) {
 		return own, false, owner(root, own, own)
+	}
+	common = ReadPath(way, "")
+	if _, err := os.Stat(common); err != nil { // the computer went down while Git wrote it, or nobody may read it
+		common = filepath.Dir(filepath.Dir(own)) // of .git/worktrees/<name>
 	}
 	if real, err := filepath.EvalSymlinks(common); err == nil {
 		common = real

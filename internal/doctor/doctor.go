@@ -127,6 +127,11 @@ func badSettings(path string, err error) CheckResult {
 	default:
 		c.Message, c.Remediation = damaged+words.Damage(path, err)+".", "Correct the file, or put back "+theCopy
 	}
+	if errors.Is(err, os.ErrNotExist) {
+		if copy := manifest.DamagedCopy(path); copy != "" {
+			c.Message += " An earlier start over kept a damaged settings file at " + words.Path(copy) + ". Check it for changes you need."
+		}
+	}
 	return c
 }
 
@@ -173,7 +178,7 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 	for _, a := range rep.Actions {
 		file, folder := words.Path(a.Path), words.ShellPath(m.Repos[a.Repo].Path)
 		switch {
-		case a.Status == "refused_drift":
+		case a.Status == "refused_drift" && !a.Exposed:
 			// The review knows whether connecting again repairs this file.
 			if review := look(m, a.Repo); review.InTheWay == "" {
 				changed.add(file, review.Again)

@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/words"
 )
@@ -131,6 +133,20 @@ func sentence(notes ...string) string {
 	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "; ")
 }
 
+// unusualNote says what a person may not expect from the first change of a file that was there.
+func unusualNote(path string) string {
+	var notes []string
+	if modeOf(path, 0o200)&0o200 == 0 {
+		notes = append(notes, "it was write-protected, and a disconnect makes it so again")
+	}
+	if fi, err := os.Stat(path); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			notes = append(notes, "it has another name on the disk too (a hard link), and the text there stays as it is")
+		}
+	}
+	return sentence(notes...)
+}
+
 func entryList(names []string) string {
 	if len(names) == 1 {
 		return "the entry " + names[0]
@@ -174,6 +190,20 @@ func OpenCommand(path string) string {
 		return "chmod u+rwx " + ShellPath(path)
 	}
 	return "chmod u+rw " + ShellPath(path)
+}
+
+// repairWorktree returns the command after which Git works in a linked worktree again, when the way from there to the shared
+// folder is lost. Else it returns "".
+func repairWorktree(wt string) string {
+	own := gitrepo.ReadPath(filepath.Join(wt, ".git"), "gitdir:")
+	way := filepath.Join(own, "commondir")
+	_, err := os.ReadFile(way)
+	if _, bad := os.Stat(gitrepo.ReadPath(way, "")); own == "" || errors.Is(err, os.ErrNotExist) || bad == nil {
+		return ""
+	} else if err != nil {
+		return OpenCommand(way)
+	}
+	return "echo ../.. > " + ShellPath(way)
 }
 
 // Advice says how to repair a file, at the end of a line about it. It is empty when there is no way.

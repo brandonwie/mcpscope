@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 type stop struct{}
@@ -500,6 +501,79 @@ func TestARestoreRemovesWhatAStoppedOneLeft(t *testing.T) {
 	s.restore(id)
 	if _, err := os.Lstat(left); !os.IsNotExist(err) || !strings.Contains(s.read(global), "notion") {
 		t.Errorf("after the restore of an import: %v %s", err, s.read(global))
+	}
+}
+
+// behindALink connects a repository, and then its owner moves the config file into a folder of his own and makes a link to it.
+// undo takes back a disconnect after that.
+func behindALink(t *testing.T) (s *sandbox, web, mine, undo string) {
+	t.Helper()
+	s = newSandbox(t)
+	s.save(catalog("notion"))
+	web, mine = s.newRepo("web-app"), s.at("dotfiles/config.toml")
+	config := filepath.Join(web, ".codex/config.toml")
+	s.write(config, "model = \"o3\"\n")
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
+	s.must(errors.Join(os.Mkdir(filepath.Dir(mine), 0o755), os.Rename(config, mine), os.Symlink(mine, config)))
+	return s, web, mine, s.disconnect("web-app", true).BackupID
+}
+
+// The backup of a restore did not say that such a file belongs to the repository. When somebody stopped the restore and made
+// it again, nobody could take that one back: MCPScope took the file for the settings of Codex for all work.
+func TestTheUndoOfARestoreBehindALink(t *testing.T) {
+	for _, step := range []int{3, 4} { // the receipts are back, and the settings are not
+		s, _, mine, undo := behindALink(t)
+		before := s.read(mine)
+		if !s.stopAt(step, func() { s.restore(undo) }) {
+			t.Fatal("the restore has no such step")
+		}
+		again := s.restore(undo).UndoBackupID
+		if s.read(mine) == before {
+			t.Error("the entries did not come back")
+		}
+		if s.restore(again); s.read(mine) != before {
+			t.Errorf("step %d: %s", step, s.read(mine))
+		}
+	}
+}
+
+// The owner can keep a config file in a folder of his own, with a link to it. A restore writes there too, and when it is
+// killed, a file with the access token stays there. No command looked into that folder again, and no line of MCPScope
+// hides it in his other repository.
+func TestWhatAStopLeavesBehindALink(t *testing.T) {
+	for name, next := range map[string]func(s *sandbox, web, id string){
+		"a render":     func(s *sandbox, _, _ string) { s.update() },
+		"a restore":    func(s *sandbox, _, id string) { s.restore(id) },
+		"a connect":    func(s *sandbox, web, _ string) { s.connect(web, with("notion"), onlyClaude) },
+		"another one":  func(s *sandbox, _, _ string) { s.connect(s.newRepo("api-server"), with("notion")) },
+		"a disconnect": func(s *sandbox, _, _ string) { s.disconnect("web-app", true) },
+		"backups delete": func(s *sandbox, _, id string) {
+			_, err := DeleteBackups(s.state, []string{id})
+			s.must(err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, web, mine, undo := behindALink(t)
+			id, bundle := s.cutOff(func() { s.restore(undo) })
+			notes := filepath.Join(bundle, notesFile)
+			before, there, ok := strings.Cut(s.read(notes), `{"path":"`+mine)
+			if !ok {
+				t.Fatalf("nothing was written behind the link: %s", before)
+			}
+			line, _, _ := strings.Cut(there, "\n")
+			s.write(notes, before+`{"path":"`+mine+line)
+			left := filepath.Join(filepath.Dir(mine), ".mcpscope-17.tmp")
+			s.write(left, "Bearer 1")
+
+			rep, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, CheckOnly: true})
+			if err != nil || !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool { return a.Path == left && a.Status == "drift" }) {
+				t.Errorf("a check does not name it: %+v %v", rep, err)
+			}
+			next(s, web, id)
+			if _, err := os.Lstat(left); !os.IsNotExist(err) {
+				t.Error("it is still there", err)
+			}
+		})
 	}
 }
 

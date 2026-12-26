@@ -13,6 +13,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // A config file that is still as the change left it goes back as a whole. In every other one a restore
@@ -163,13 +164,13 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		return dir, renderer.Tilde(dir) + " is gone, so its files did not come back."
 	}
 	if why := r.moved(dir); why != "" {
-		return dir, why + ", so its files stay as they are."
+		return dir, why + r.filesStay(dir)
 	}
 	if r.hasOwnEntry(dir) {
 		return dir, fmt.Sprintf("%s has an entry of its own now, so its files stay as they are.", renderer.Tilde(dir))
 	}
 	if r.rec.RepoPath == "" && !slices.Contains(r.folders, dir) {
-		return dir, renderer.Tilde(dir) + " is not connected now, so its files stay as they are."
+		return dir, renderer.Tilde(dir) + " is not connected now" + r.filesStay(dir)
 	}
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {
@@ -228,6 +229,22 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 	return "", ""
 }
 
+// filesStay is the end of the sentence about a folder in which no file goes back. It says what is with the entries of
+// MCPScope: a folder that is connected loses them all the same, see cleans, and nobody else keeps them up to date.
+func (r *restoration) filesStay(dir string) string {
+	has := slices.ContainsFunc(renderer.Agents, func(agent string) bool {
+		text, _ := os.ReadFile(renderer.ConfigFile(dir, agent))
+		return renderer.HasToken(text)
+	})
+	switch {
+	case !has || renderer.KeptBy(r.now, dir) != "":
+		return ", so its files stay as they are."
+	case connectedAt(r.now, dir) != "":
+		return ", so only the entries of MCPScope went out of its files."
+	}
+	return ", so its files stay as they are. The entries of MCPScope are still in them."
+}
+
 // crowded says that a link cannot come back, because somebody else has files in the folder that is there now, or "".
 func (item *BackedUpItem) crowded() string {
 	if item.EntryType != "symlink" {
@@ -274,7 +291,8 @@ func (r *restoration) otherOwner(dir string) string {
 
 // moved says where a folder belongs when that is not the repository of the change any more: somebody removed the
 // worktree, and put something else in its place. It is "" when nobody did, when the folder is gone, or when the backup
-// does not tell.
+// does not tell. The main folder can also have another place by now. Then its Git folder is gone, and the new one still
+// has the lines of MCPScope.
 func (r *restoration) moved(dir string) string {
 	was := []string{r.rec.GitFolder}
 	for _, item := range r.rec.Items {
@@ -286,9 +304,16 @@ func (r *restoration) moved(dir string) string {
 	same := func(folder string) bool {
 		return folder != "" && place.Common != "" && renderer.SameFolder(folder, place.Common)
 	}
-	_, gone := os.Stat(dir)
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	ours := func(agent string) bool {
+		path, line, _ := renderer.ExcludeFile(dir, agent)
+		text, _ := os.ReadFile(path)
+		return slices.Contains(lineSet(text), line)
+	}
 	switch {
-	case gone != nil, len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
+	case !there(dir), len(was) == 1 && was[0] == "", slices.ContainsFunc(was, same):
+		return ""
+	case !slices.ContainsFunc(was, there) && renderer.KeptBy(r.now, dir) == "" && slices.ContainsFunc(renderer.Agents, ours):
 		return ""
 	case place.Common == "" && realPath(dir) == realPath(r.rec.RepoPath): // it can be without Git for a while
 		return ""
@@ -487,12 +512,15 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	if now == nil && r.wentAway(item) {
 		return nil, nil, nil // see nameGone
 	}
-	whole := r.rec.Finished() || item.AfterSHA256 == "" || slices.Contains(r.asLeft, item.OriginalPath) // else its owner took his part away
-	if now == nil && (!global && whole || item.AfterSHA256 == "absent") {
-		return saved, nil, nil // it is gone, or there were only entries of MCPScope in it, so it comes back as a whole
+	// It was gone, or MCPScope made it again after that, or nobody noted what version 0.3 left. Else its owner took his part out.
+	gone := r.undo.at(item.OriginalPath).target().EntryType == "absent" || item.AfterSHA256 == "" || r.rec.Finished() && r.cameAgain(item.OriginalPath)
+	if now == nil && (!global && gone || item.AfterSHA256 == "absent") {
+		return saved, nil, nil // so it comes back as a whole
 	}
 	taken.removed, notes = r.missing(item, taken, saved, now)
 	switch {
+	case now == nil && len(taken.removed)+len(notes) == 0 && !gone && saved != nil && r.rec.Finished(): // of others, nameGone tells
+		return nil, []string{item.unlikeBefore() + ", because somebody took everything but the entries of MCPScope out of it since then." + r.copyOf(item)}, nil
 	case global && !taken.any(), now == nil && len(taken.removed) == 0:
 		return now, notes, nil
 	case global && now == nil:
@@ -518,6 +546,20 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	return text, notes, nil
 }
 
+// cameAgain reports whether MCPScope made a config file again since the change, because somebody had deleted it.
+func (r *restoration) cameAgain(path string) bool {
+	times := func(c *change) (n int) {
+		for i := range c.Items {
+			if item := &c.Items[i]; item.Kind == "receipt" {
+				text, _ := item.content(c.bundle) // what nobody can read counts nothing
+				n += renderer.MadeAgain(text, path)
+			}
+		}
+		return n
+	}
+	return times(r.undo) > times(&change{BackupRecord: r.rec, bundle: r.bundle})
+}
+
 // wentAway reports whether a file was gone already when this restore began, after a change that was stopped and that
 // did not take it away. When the change reached its end, a file that is gone comes back.
 func (r *restoration) wentAway(item *BackedUpItem) bool {
@@ -527,18 +569,20 @@ func (r *restoration) wentAway(item *BackedUpItem) bool {
 // missing returns the entries of a saved file that have to come back: those that the change took out, and
 // those that this restore cleaned away. When nobody noted what the change did to a file of a repository, or to the
 // entries for its folder in the settings of Claude Code, those come back that it can have replaced. notes names the
-// others.
+// others, and those with the access token of MCPScope that Git would share now.
 func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now []byte) (refs []EntryRef, notes []string) {
 	f := item.config()
+	var shared string
+	if item.Kind == "global_config" {
+		shared = renderer.WhyShared(realPath(f.path))
+	}
+	token, open := r.accessToken(), []string{}
 	gone, _, _ := f.compare(saved, now)
 	there := map[string]globalEntry{}
 	if g, err := f.parse(now); err == nil {
 		there = g.byKey()
 	}
 	for _, e := range gone {
-		if item.Kind == "global_config" && e.server().AlreadyBrokered && renderer.WhyShared(realPath(f.path)) != "" {
-			continue // the access token is in it, and writeEntries says why it stays away
-		}
 		unknown := f.whole && !item.ByEntry
 		if len(e.Object) > 1 && !f.whole {
 			if r.hasOwnEntry(e.Object[1]) {
@@ -552,9 +596,16 @@ func (r *restoration) missing(item *BackedUpItem, taken takenEntries, saved, now
 			notes = append(notes, item.notTraced(e))
 			continue
 		}
-		if unknown || took {
+		switch {
+		case !unknown && !took:
+		case shared != "" && token != "" && strings.Contains(e.text, token) && !slices.ContainsFunc(r.took(f.path), e.is): // it was not there right before
+			open = append(open, e.Name)
+		default:
 			refs = append(refs, e.EntryRef)
 		}
+	}
+	if slices.Sort(open); len(open) > 0 {
+		notes = append(notes, fmt.Sprintf("%s did not come back into %s: %s.", words.List(slices.Compact(open)), renderer.Tilde(realPath(f.path)), shared))
 	}
 	return refs, notes
 }
@@ -595,7 +646,7 @@ func (f configFile) later(saved, now []byte, taken takenEntries) (servers []stri
 	}
 	for _, e := range added {
 		switch {
-		case slices.ContainsFunc(taken.added, e.EntryRef.is):
+		case slices.ContainsFunc(taken.added, e.is):
 		case len(e.Object) == 0 || has(refsOf(removed), e) || has(taken.added, e): // it is not new, only different
 			more = true
 		default:

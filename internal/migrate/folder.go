@@ -183,13 +183,16 @@ func sanitizeSlug(s string) string {
 }
 
 // connectedAt returns the name under which a folder is connected, or "".
-func connectedAt(m *manifest.Manifest, folder string) string {
+func connectedAt(m *manifest.Manifest, folder string) (found string) {
 	for _, slug := range sortedKeys(m.Repos) {
-		if renderer.SameFolder(repoFolder(m.Repos[slug]), folder) {
+		switch dir := repoFolder(m.Repos[slug]); {
+		case dir == folder: // another one can have only other letters, and nobody can ask a disk that is away
 			return slug
+		case found == "" && renderer.SameFolder(dir, folder):
+			found = slug
 		}
 	}
-	return ""
+	return found
 }
 
 // repoFolder returns the folder of a connected repository without links.
