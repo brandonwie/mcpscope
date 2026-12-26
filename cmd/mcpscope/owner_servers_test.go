@@ -11,6 +11,39 @@ import (
 
 const theirNotion = `{"mcpServers": {"notion": {"type": "http", "url": "https://notion.example/own"}}}`
 
+// "Delete old ones" is the advice of the list and of doctor. It deleted the only copy of what a connect had replaced.
+func TestOldBackupsWithTheOnlyCopyStay(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	other := restoreID(t, succeeds(t, "adopt mobile-app"))
+	writeFile(t, "api-server/.mcp.json", theirNotion)
+	id := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
+	ageBackup(t, id, 31)
+	ageBackup(t, other, 31)
+	succeeds(t, "backups", "Delete old ones with: mcpscope backups delete --older-than 30d\nThat leaves "+id+", because servers of yours are only there.\n")
+	list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
+	if i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id }); i < 0 || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/api-server/.mcp.json"}) {
+		t.Errorf("%+v", list)
+	}
+	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n"+id+" stays, because only this backup has the server notion in ~/api-server/.mcp.json. To delete it too: mcpscope backups delete "+id+"\n")
+	got := decode[struct {
+		Deleted []string
+		Kept    []keptBackup
+	}](t, succeeds(t, "backups delete --older-than 30d --json"))
+	if len(got.Deleted) != 0 || len(got.Kept) != 1 || got.Kept[0].ID != id || len(got.Kept[0].OnlyCopyOf) != 1 {
+		t.Errorf("%+v", got)
+	}
+	succeeds(t, "remove-repo api-server --clean", "  note: Your own server is back: notion in ~/api-server/.mcp.json.\n")
+	if text := readFile(t, "api-server/.mcp.json"); !strings.Contains(text, "notion.example/own") {
+		t.Error(text)
+	}
+	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n") // nobody needs it any more
+	if slices.Contains(backupIDs(t), id) {
+		t.Error("it is still there")
+	}
+}
+
 // "Its own servers stay" was not true for a server that a connect had replaced.
 func TestAgentsNamesReplacedServers(t *testing.T) {
 	home := testHome(t)
