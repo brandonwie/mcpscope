@@ -1,9 +1,9 @@
 import Foundation
 import MCPScopeCore
 
-/// The question before a restore. A restore takes back what one change did and nothing that came later: the files
-/// of a repo get their saved content, all other files get only their entries back, and sign-ins, keys and other
-/// repos stay as they are now.
+/// The question before a restore. A restore takes back what one change did and nothing that came later: in a config file
+/// that somebody has edited since then, only the entries of the change go back. Sign-ins, keys and other repos stay as
+/// they are now.
 public struct RestoreQuestion: Equatable, Sendable {
     public let title: String
     public let message: String
@@ -66,8 +66,8 @@ private struct Words {
         case let .changedAgents(slug):
             effect = "\(slug) gets back the agents and switches that it had. A server that this change opened for an agent closes again, "
                 + "also in other repositories, unless a newer repository needs it."
-            // The backup can also have files of these other repositories, and they keep later edits.
-            parts = ["The config files of \(slug) go back to how they were, and later edits go away."]
+            // The backup can also have files of these other repositories, so nobody counts the files.
+            parts = ["The config files of \(slug) go back to how they were, but later edits stay."]
             kept = "Everything else stays as it is now."
         case let .lostServers(slug):
             title = "Put back the lost \(isOne ? "server" : "servers") of \(slug)"
@@ -91,7 +91,7 @@ private struct Words {
         case .movedHome, .restoredHome:
             // The new folder is in use, so only the repos go back.
             effect = nil
-            parts = ["The config files of your repositories go back to how they were before, and later edits go away."]
+            parts = ["The config files of your repositories go back to how they were before, but later edits stay."]
             kept = "MCPScope stays in its new folder, with all repositories, sign-ins and keys."
             done = "The config files are as they were before the move."
         case let .removedServer(name):
@@ -137,7 +137,7 @@ private struct Words {
         switch (saved > 0, saved < files.count) {
         case (false, false): return nil
         case (false, true): return new
-        case (true, let hasNew): return back + ", and later edits go away." + (hasNew ? " " + new : "")
+        case (true, let hasNew): return back + ", but later edits stay." + (hasNew ? " " + new : "")
         }
     }
 }

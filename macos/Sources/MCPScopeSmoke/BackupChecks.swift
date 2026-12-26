@@ -153,7 +153,7 @@ extension MCPScopeSmoke {
         let connect = try backup("web-app", path: "/tmp/web-app", [claude, codex, global])
         let repo = RestoreQuestion(connect)
         try expect(repo.title.hasPrefix("Take back “Connected web-app” (") && repo.title.hasSuffix(")?"), "the change in the title: \(repo.title)")
-        for part in ["1 config file goes back to how it was, and later edits go away. New config files go away, unless they have other entries now.",
+        for part in ["1 config file goes back to how it was, but later edits stay. New config files go away, unless they have other entries now.",
                      "In the global settings of Claude Code,", "web-app gets back the agents and switches that it had before",
                      "Other repositories, sign-ins and keys stay as they are now.", "You can undo this."] {
             try expect(repo.message.contains(part), "“\(part)” in: \(repo.message)")
@@ -173,7 +173,7 @@ extension MCPScopeSmoke {
         let undone = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", kind: "restore"))
         try expect(undone.title.hasPrefix("Undo this restore (") && undone.button == "Undo" && undone.done == "The restore is undone.", "a restore: \(undone)")
         let made = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", [claude, codex], kind: "restore")).message
-        try expect(made.contains("later edits go away. Config files that the restore made go away,") && !undone.message.contains("the restore made"),
+        try expect(made.contains("later edits stay. Config files that the restore made go away,") && !undone.message.contains("the restore made"),
                    "files that nobody can count: \(made)")
         let failed = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", kind: "disconnect", isFinished: false)).title
         try expect(failed.hasPrefix("Take back “Disconnecting web-app” ("), "no sentence inside the title: \(failed)")
@@ -224,7 +224,7 @@ extension MCPScopeSmoke {
             web-app gets back the agents and switches that it had. A server that this change opened for an agent closes again, also in other \
             repositories, unless a newer repository needs it.
 
-            The config files of web-app go back to how they were, and later edits go away.
+            The config files of web-app go back to how they were, but later edits stay.
 
             Everything else stays as it is now. You can undo this.
             """, "other agents: \(agents)")
