@@ -29,9 +29,9 @@ func TestGitSeesTheToken(t *testing.T) {
 			"Whoever gets a commit with it gets the token too.",
 	}, {
 		Code: "git_sees_token", Severity: Warning, Repo: "docs-site", Command: "git -C ~/docs-site rm --cached -f .codex/config.toml && mcpscope adopt ~/docs-site",
-		Title: "Git sees the access token of MCPScope in 2 files of docs-site",
-		Detail: "~/docs-site/.codex/config.toml: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. " +
-			"Commit the removal afterwards. Git then no longer has the file for anybody.",
+		Title:  "Git sees the access token of MCPScope in 2 files of docs-site",
+		Detail: "~/docs-site/.codex/config.toml: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it.",
+		Effect: "Commit the removal afterwards. Git then no longer has the file for anybody.",
 	}, {
 		Code: "git_sees_token", Severity: Warning, Repo: "web-app", Command: "mcpscope adopt '/code/web app' --vendors claude --claude-local-fallback",
 		Title: "Git sees the access token of MCPScope in 4 files of web-app",

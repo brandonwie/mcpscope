@@ -15,8 +15,8 @@ import (
 
 const (
 	trusted = "[projects.\"WEB\"]\ntrust_level = \"trusted\"\n"
-	stops   = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it. The command takes notion out of Codex in every folder, with its keys.||codex mcp remove notion"
-	stayed  = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope left an address for it there. The command takes that away.||mcpscope adopt ~/web-app"
+	stops   = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope has an address for it. + The command takes notion out of Codex in every folder, with its keys.||codex mcp remove notion"
+	stayed  = "codex_does_not_start|warning|notion||notion keeps Codex from starting|Codex does not start in web-app, because its own settings have a command for notion and MCPScope left an address for it there. + The command takes that away.||mcpscope adopt ~/web-app"
 	leftOut = "off_in_codex|warning|notion||notion is turned off in Codex|The settings of Codex turn it off, so Codex leaves it out in web-app. MCPScope turns it on there when it writes the config files again.||mcpscope render"
 )
 
