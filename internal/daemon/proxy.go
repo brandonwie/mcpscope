@@ -384,23 +384,26 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 	if len(reply.Error) > 0 {
 		rpcErr := &upstreamRPCError{Message: "an error without a text"}
 		_ = json.Unmarshal(reply.Error, rpcErr)
-		if !rpcErr.aboutTheRequest() {
+		if req.Method != "tools/list" && !rpcErr.aboutTheRequest() {
 			d.failed(u.key.server, u.local, rpcErr, nil)
 		}
 		return nil, rpcErr
 	}
-	if !u.listing {
-		d.works(u)
+	if req.Method != "tools/list" {
+		d.works(u, req.Method)
 	}
 	return reply.Result, nil
 }
 
 // works ends the problem of a server that answered. A check only asks for the tools, so it does not end
 // the problem of another request.
-func (d *Daemon) works(u upstream) {
+func (d *Daemon) works(u upstream, method string) {
 	st := cmp.Or(u.local, u.st)
+	var missing bool
 	d.changeServer(u.key.server, st, func() {
-		if !u.check || !d.proxy.kept[st] {
+		// A prompt or a call of one of the remaining tools says nothing about the missing page.
+		missing = method != "tools/list" && strings.HasPrefix(st.lastError, incompleteList)
+		if !missing && (!u.check || !d.proxy.kept[st]) {
 			st.lastError = ""
 		}
 		for _, asked := range d.proxy.questions[st] {
@@ -409,7 +412,9 @@ func (d *Daemon) works(u upstream) {
 			}
 		}
 	})
-	d.proxy.retries.answered(u.key.server)
+	if !missing {
+		d.proxy.retries.answered(u.key.server)
+	}
 }
 
 // failed keeps err as the last error of server id and makes the other changes that belong to it.
@@ -482,12 +487,14 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 		raw, err := d.forwardGranted(ctx, u, req)
 		if req.Method == "tools/list" {
 			raw = stdio.WithoutTasks(raw) // the service offers no tasks, see initializeMCP
-			d.learnTools(u, cursor, raw, err)
+			if err = d.learnTools(u, cursor, raw, err); err != nil {
+				raw = nil
+			}
 		} else if atStart(req) {
 			d.keepPrompts(u, raw, time.Since(began) >= d.agentLimit())
 		}
 		var refusal *upstreamRPCError
-		if cursor != "" && errors.As(err, &refusal) {
+		if cursor != "" && (errors.As(err, &refusal) || errors.Is(err, errBadToolPage)) {
 			// The server can have forgotten this cursor since a page with it came into the cache. With
 			// that page every agent would end here again.
 			d.cache.InvalidateServer(u.key.server)
@@ -676,7 +683,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID,
 		st.hasPrompts = initRes.Capabilities != nil && len(initRes.Capabilities["prompts"]) > 0 && string(initRes.Capabilities["prompts"]) != "null"
 		st.listChanged = tells
 		st.connected = true
-		if !u.listing && !d.proxy.kept[st] {
+		if !u.listing && !d.proxy.kept[st] && !strings.HasPrefix(st.lastError, incompleteList) {
 			st.lastError = ""
 		}
 		st.lastConnectedAt = time.Now()
@@ -736,7 +743,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		d.toolsChanged(serverID)
 	}
 	var refusal *upstreamRPCError
-	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
+	if errors.As(err, &refusal) && (req.Method == "tools/list" || refusal.aboutTheRequest()) {
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -759,8 +766,8 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	}
 	d.setRefused(serverID, 0)
 	d.changeServer(serverID, st, func() { st.callWorks(req.Method, u.tool) })
-	if !u.listing {
-		d.works(u)
+	if req.Method != "tools/list" {
+		d.works(u, req.Method)
 	}
 	return raw, nil
 }

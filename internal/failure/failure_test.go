@@ -144,6 +144,7 @@ func TestMatters(t *testing.T) {
 		{"EOF", true, 5, true},
 		{"EOF", false, 5, true},
 		{refused, true, 5, false},
+		{"incomplete tool list: " + refused, true, 5, true},
 		{refused, false, 5, true},
 		{refused, true, 0, true},
 		{noList, true, 0, false}, // it has no tools at all
@@ -167,6 +168,7 @@ func TestExplain(t *testing.T) {
 	)
 	onLinux(t)
 	for _, tc := range []struct{ what, raw, want string }{
+		{"missing page", "incomplete tool list: upstream RPC error -32602: cursor expired", `linear stopped listing its tools with "cursor expired". Try again later`},
 		{"name not found", `oauth discovery failed for https://linear.example/mcp: Get "https://linear.example/.well-known/openid-configuration": dial tcp: lookup linear.example on 1.1.1.1:53: no such host`,
 			"linear.example was not found. " + address + ", or your network"},
 		{"name not found on a Mac", "dial tcp: lookup linear.example: no such host", "linear.example was not found. " + address + ", or your network"},

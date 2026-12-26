@@ -292,7 +292,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 type gatewayTool struct {
 	Name, Description string
 	InputSchema       json.RawMessage
-	Annotations       struct{ ReadOnlyHint bool }
+	Annotations       struct{ ReadOnlyHint, DestructiveHint bool }
 }
 
 // gatewayTools lists the tools of one server behind the gateway. It can return some of them together

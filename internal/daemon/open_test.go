@@ -899,7 +899,7 @@ func TestWhatCountsAsAList(t *testing.T) {
 	}{
 		"no tools":               {map[string]string{"": `"result":{"tools":[]}`}, "none", "", 0},
 		"two pages":              {map[string]string{"": `"result":{"tools":[{"name":"a"}],"nextCursor":"2"}`, "2": `"result":{"tools":[{"name":"b"}]}`}, "none", "", 2},
-		"one of two pages":       {map[string]string{"": `"result":{"tools":[{"name":"a"}],"nextCursor":"2"}`, "2": `"error":{"code":-32000,"message":"not ready"}`}, "none", "upstream RPC error -32000: not ready", 1},
+		"one of two pages":       {map[string]string{"": `"result":{"tools":[{"name":"a"}],"nextCursor":"2"}`, "2": `"error":{"code":-32000,"message":"not ready"}`}, "none", "incomplete tool list: upstream RPC error -32000: not ready", 1},
 		"a sign-in for page two": {map[string]string{"": `"result":{"tools":[{"name":"a"}],"nextCursor":"401"}`}, "sign_in_required", "", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
