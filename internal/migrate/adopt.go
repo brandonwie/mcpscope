@@ -481,11 +481,11 @@ func (c *connection) cleanFiles() error {
 	if len(c.left)+len(c.rep.LeftFiles) == 0 {
 		return nil
 	}
-	cleaned, err := renderer.CleanAgents(c.m, c.folder.Name, c.others(), c.renderOptions())
+	cleaned, lost, err := CleanAgents(c.m, c.folder.Name, c.others(), c.renderOptions())
 	if err != nil {
 		return err
 	}
-	c.rep.LeftFiles = LeftFiles(cleaned)
+	c.rep.LeftFiles, c.rep.Notes = LeftFiles(cleaned), append(c.rep.Notes, lost...)
 	return nil
 }
 

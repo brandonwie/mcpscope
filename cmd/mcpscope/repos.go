@@ -447,10 +447,10 @@ func (r *newRepo) write(m *manifest.Manifest, opts renderer.Options) (*renderer.
 	if err != nil || len(leaving) == 0 {
 		return rendered, err
 	}
-	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, opts)
+	cleaned, lost, err := migrate.CleanAgents(m, r.slug, leaving, opts)
 	if cleaned != nil {
 		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
-		r.left = migrate.LeftFiles(cleaned)
+		r.left, r.notes = migrate.LeftFiles(cleaned), append(r.notes, lost...)
 	}
 	return rendered, err
 }
