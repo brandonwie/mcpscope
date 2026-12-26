@@ -355,7 +355,7 @@ func TestReconnectAnnouncesANewBackup(t *testing.T) {
 			first := restoreID(t, succeeds(t, line))
 			var changes atomic.Int32
 			fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/backups/changed" {
+				if r.URL.Path == "/api/v1/reload" && r.URL.Query().Get("backups") == "changed" {
 					changes.Add(1)
 				}
 				_, _ = w.Write([]byte(`{"success":true}`))

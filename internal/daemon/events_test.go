@@ -249,6 +249,7 @@ func TestEventStreamReportsEachChangeOnce(t *testing.T) {
 		shown  func() bool // what a reader must see as soon as it has the event
 	}{
 		{"delete a backup", func() error { return client.BackupsChanged(ctx) }, []string{"backups"}, nil},
+		{"connect again", func() error { return client.ReloadAfterBackup(ctx) }, []string{"backups"}, nil},
 		{"turn a server off", func() error { return toggle(false) }, []string{"config"}, nil},
 		{"turn it off again", func() error { return toggle(false) }, nil, nil},
 		{"turn it on", func() error { return toggle(true) }, []string{"config"}, nil},

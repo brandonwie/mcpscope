@@ -434,6 +434,11 @@ func (c *Client) BackupsChanged(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/backups/changed", nil, nil)
 }
 
+// ReloadAfterBackup reports the new backup in the same request as the settings change.
+func (c *Client) ReloadAfterBackup(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/reload?backups=changed", nil, nil)
+}
+
 // Reload tells the running daemon to re-read manifest.json immediately.
 func (c *Client) Reload(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/reload", nil, nil)

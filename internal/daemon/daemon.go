@@ -1254,6 +1254,9 @@ func (d *Daemon) handleReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.refreshFolders() // The first look at a new repository, so whatever happens there next is a change.
+	if r.URL.Query().Get("backups") == "changed" {
+		d.events.publish(topicBackups)
+	}
 	writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"reloaded": true}})
 }
 

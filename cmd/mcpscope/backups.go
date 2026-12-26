@@ -178,7 +178,7 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 		return nil
 	})
 	if len(deleted) > 0 {
-		backupsChanged(manifest.DefaultManifestPath(), stateDir)
+		backupsChanged(stateDir)
 	}
 	switch {
 	case asJSON: // also next to an error, because some can be gone by then
@@ -198,12 +198,12 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	return err
 }
 
-// A deletion or a repeated connection can change the list without changing any settings.
-func backupsChanged(path, stateDir string) {
+// Deleting backups changes no settings, so it needs no manifest reload.
+func backupsChanged(stateDir string) {
 	// A different store has its own socket. The usual settings may override the default one.
 	cfg := manifest.DefaultBroker()
 	if stateDir == manifest.DefaultStateDir() {
-		if m, err := manifest.Load(path); err == nil {
+		if m, err := manifest.Load(manifest.DefaultManifestPath()); err == nil {
 			cfg = m.Broker
 		}
 	}
