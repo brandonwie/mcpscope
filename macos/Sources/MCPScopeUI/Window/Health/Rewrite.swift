@@ -45,5 +45,5 @@ extension ConfigFile {
 /// The lines of a list below a notice, which has room for six. Nil when there are none.
 func noticeDetail(_ lines: [String]) -> String? {
     let shown = lines.count > 6 ? lines.prefix(5) + ["And \(lines.count - 5) more."] : lines[...]
-    return shown.isEmpty ? nil : shown.map(\.withoutRestoreCommand).joined(separator: "\n")
+    return shown.isEmpty ? nil : shown.map(\.withoutCommands).joined(separator: "\n")
 }

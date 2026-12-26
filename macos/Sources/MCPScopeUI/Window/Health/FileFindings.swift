@@ -63,7 +63,7 @@ extension AppStore {
         }
         guard lost.isEmpty else { return lost }
         return [HealthFinding(id: check.name, glyph: .problem, title: AppStore.serversAreGone(check.message ?? ""),
-                              detail: check.wholeText.withoutRestoreCommand.withoutBackticks)]
+                              detail: check.wholeText.withoutCommands.withoutBackticks)]
     }
 
     /// The tool says "this server of yours is gone" or "these servers of yours are gone", once for each repository.

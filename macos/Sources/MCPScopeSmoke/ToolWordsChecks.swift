@@ -28,6 +28,12 @@ extension MCPScopeSmoke {
         try expect(text("Another mcpscope command changes the settings. Waiting for it.\nmcpscope: there is no server linear\n") == "There is no server linear",
                    "only the error, and not what came before")
         try expect(text("  \n") == "The command line tool of MCPScope ended with code 2.", "an error without words")
+        try expect(text("mcpscope: nothing was restored, because there is another server called linear now. If you do not need that one, remove it first with: "
+                + "mcpscope remove linear\n") == "Nothing was restored, because there is another server called linear now. If you do not need that one, remove it first.",
+                   "no command for something that a page of the app does")
+        try expect(text("mcpscope: there is no backup \"b-1\". List them with: mcpscope backups\n") == "There is no backup \"b-1\".", "the list is on the page")
+        try expect(text("mcpscope: systemd could not start the service. Try again with: mcpscope service install\nno memory\n")
+            == "systemd could not start the service. Try again.\nno memory", "and what comes after it stays")
 
         // Both forms have a field for the header and one for the key.
         try expect(text("mcpscope: the address has something that looks like a key, and the settings never hold one. Leave it out and name the header for it: "
