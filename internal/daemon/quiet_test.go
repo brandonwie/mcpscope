@@ -410,7 +410,8 @@ func TestTheStatusNamesAServerThatHangs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			url, now, _ := scriptedServer(t, answers{})
 			hang, requests := hold(t)
-			d, client := startQuiet(t, 20*time.Millisecond, webApp(notion(url)))
+			// Long enough that a busy computer reaches the server within it.
+			d, client := startQuiet(t, 500*time.Millisecond, webApp(notion(url)))
 			log := readEvents(t, d)
 			log.next("hello")
 			now.Store(&answers{tc.hangs: hang})

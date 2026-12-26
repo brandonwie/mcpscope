@@ -791,6 +791,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage = ""
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+			note = sentence(note, unusualNote(p))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
 	}
@@ -835,7 +836,14 @@ func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error
 	if _, _, settings := rec.split(key); token == "" || !there || settings {
 		return nil
 	}
-	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope. It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+	return r.action(v, p, "kept", fmt.Sprintf("line %d "+stillToken+". It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))
+}
+
+const stillToken = "still has the access token of MCPScope"
+
+// tokenStays reports whether this is the action of tokenLeft.
+func (a Action) tokenStays() bool {
+	return a.Status == "kept" && strings.Contains(a.Detail, stillToken)
 }
 
 // announce notes what a file is about to be. Without that, one that is written just before somebody kills the
