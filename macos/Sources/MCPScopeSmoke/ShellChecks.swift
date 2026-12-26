@@ -1,6 +1,9 @@
+import AppKit
 import Foundation
 import MCPScopeCore
 import MCPScopeUI
+import Observation
+import SwiftUI
 
 // What the app shell decides without a view: the menu bar icon with its words, the place of the panel, what Undo
 // takes back, and what may change the page behind an open form.
@@ -119,6 +122,53 @@ extension MCPScopeSmoke {
                    "a saved window off the left edge moves back on screen")
     }
 
+    static func checkPanelHost() async throws {
+        func hasTextField(_ view: NSView) -> Bool {
+            view is NSTextField || view.subviews.contains(where: hasTextField)
+        }
+
+        let probe = PanelHostProbe()
+        let probeHost = PanelHost(width: Theme.panelWidth) { PanelHostProbeView(probe: probe) }
+        probe.height = 200
+        try expect(probe.reads == 0, "a panel that has never opened must not read state")
+
+        weak var releasedProbe: NSView?
+        try autoreleasepool {
+            let mounted = probeHost.mount(maxHeight: 640) { _ in }
+            releasedProbe = mounted.view
+            try expect(mounted.height == 200, "the first opening must measure its height synchronously, not \(mounted.height)")
+            try expect(mounted.view.frame.height == 200, "the hosted view must be laid out at its measured height")
+            try expect(probe.reads > 0, "an open panel must render its content")
+        }
+        try expect(releasedProbe == nil, "dropping a closed panel view must release its hosting view")
+        let readsAfterClose = probe.reads
+        probe.height = 320
+        try expect(probe.reads == readsAfterClose, "a closed panel must stop observing changes")
+
+        try autoreleasepool {
+            let capped = probeHost.mount(maxHeight: 240) { _ in }
+            try expect(capped.height == 240, "the panel height must stay within maxHeight, not \(capped.height)")
+        }
+
+        let store = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        let realHost = PanelHost(width: Theme.panelWidth) { PanelRootView(store: store) }
+        weak var releasedPanel: NSView?
+        for round in 1...2 {
+            try autoreleasepool {
+                let mounted = realHost.mount(maxHeight: Theme.panelMaxHeight) { _ in }
+                if round == 1 { releasedPanel = mounted.view }
+                try expect(mounted.height > 200 && mounted.height <= Theme.panelMaxHeight,
+                           "opening \(round) of PanelRootView must measure synchronously, not \(mounted.height)")
+                try expect(hasTextField(mounted.view),
+                           "opening \(round) of PanelRootView must mount its search field before the panel becomes key")
+            }
+            if round == 1 {
+                try expect(releasedPanel == nil, "closing PanelRootView must release its hosting view")
+            }
+        }
+    }
+
     static func checkUndoStep() async throws {
         let store = AppStore(backend: FakeBackend(), preferences: AppPreferences(defaults: MemoryDefaults()))
         await store.refresh().value
@@ -190,5 +240,19 @@ extension MCPScopeSmoke {
         try expect(store.route == .connect && store.scannedFolder?.path == "/tmp/web-app", "Connect with the folder of the repository")
         store.askToSignOut(of: "notion")
         try expect(store.route == .servers("notion") && store.confirmation != nil, "the question when no form is open")
+    }
+}
+
+@MainActor @Observable
+private final class PanelHostProbe {
+    var height: CGFloat = 180
+    @ObservationIgnored var reads = 0
+}
+
+private struct PanelHostProbeView: View {
+    let probe: PanelHostProbe
+    var body: some View {
+        let _ = probe.reads += 1
+        Color.clear.frame(height: probe.height)
     }
 }

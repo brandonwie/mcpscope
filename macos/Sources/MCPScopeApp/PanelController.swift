@@ -20,10 +20,9 @@ final class PanelController: NSObject {
     private let panel: KeyPanel
     private let width: CGFloat
     private let maxHeight: CGFloat
-    private var contentView = NSView()
+    private let host: PanelHost
     private var contentHeight: CGFloat = 0
     private var topLeft = NSPoint.zero
-    private let visit = PanelVisit()
     private var editedFields: EditedFields?
     private lazy var rules = ClosingRules(panel: panel, statusItem: statusItem) { [weak self] in self?.close($0) }
     private var lastClose = (time: -TimeInterval.infinity, reason: ClosingRules.Reason.program)
@@ -33,9 +32,10 @@ final class PanelController: NSObject {
     ///   - autosaveName: Lets macOS remember the position of the icon.
     ///   - maxHeight: Above this height the content gets less space than it wants, so a `ScrollView` in it scrolls.
     ///   - content: A new view each time the panel opens.
-    init(name: String, autosaveName: String, width: CGFloat, maxHeight: CGFloat, @ViewBuilder content: () -> some View) {
+    init(name: String, autosaveName: String, width: CGFloat, maxHeight: CGFloat, @ViewBuilder content: @escaping @MainActor () -> some View) {
         self.width = width
         self.maxHeight = maxHeight
+        host = PanelHost(width: width, content: content)
         panel = KeyPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 100),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -43,7 +43,7 @@ final class PanelController: NSObject {
             defer: true
         )
         super.init()
-        setUpPanel(name: name, content: content())
+        setUpPanel(name: name)
         setUpStatusItem(name: name, autosaveName: autosaveName)
     }
 
@@ -61,12 +61,14 @@ final class PanelController: NSObject {
         editedFields = EditedFields()
         let place = PanelPlacement.place(under: icon, on: screen, width: width)
         topLeft = place.topLeft
-        visit.maxHeight = min(maxHeight, place.maxHeight)
-        visit.number += 1
-        visit.isOpen = true
         onOpen()
-        // The new view is laid out now, so the first frame has the right height.
-        contentView.layoutSubtreeIfNeeded()
+        // A fresh hosting view is sized and laid out before the panel appears, so the first frame already has
+        // its final height and the search field is in the window when it becomes key.
+        let mounted = host.mount(maxHeight: min(maxHeight, place.maxHeight)) { [weak self] in self?.contentHeightChanged($0) }
+        if mounted.height > 0 { contentHeight = mounted.height }
+        panel.contentView = PanelSurface(content: mounted.view)
+        panel.setFrame(panelFrame, display: false)
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.setFrame(panelFrame, display: true)
         panel.makeKeyAndOrderFront(nil)
         rules.start(under: icon)
@@ -79,7 +81,9 @@ final class PanelController: NSObject {
         log.debug("closed: \(reason.rawValue, privacy: .public)")
         rules.stop()
         panel.orderOut(nil)
-        visit.isOpen = false
+        // Drop the SwiftUI view while closed so it stops observing changes and posting VoiceOver announcements.
+        panel.contentView = NSView()
+        contentHeight = 0
         editedFields?.resume()
         editedFields = nil
         statusItem.button?.highlight(false)
@@ -89,7 +93,7 @@ final class PanelController: NSObject {
 
     // MARK: Set-up
 
-    private func setUpPanel(name: String, content: some View) {
+    private func setUpPanel(name: String) {
         panel.title = name
         panel.surface = .panel
         panel.level = .popUpMenu
@@ -104,12 +108,6 @@ final class PanelController: NSObject {
         panel.isExcludedFromWindowsMenu = true
         panel.animationBehavior = .none
         panel.onCancel = { [weak self] in self?.close(.escape) }
-
-        let root = PanelContent(content: content, width: width, visit: visit) { [weak self] in self?.contentHeightChanged($0) }
-        let hosting = NSHostingView(rootView: root)
-        hosting.sizingOptions = []
-        contentView = hosting
-        panel.contentView = PanelSurface(content: hosting)
     }
 
     private func setUpStatusItem(name: String, autosaveName: String) {
