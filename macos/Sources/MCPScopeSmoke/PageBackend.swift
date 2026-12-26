@@ -10,6 +10,8 @@ final class PageBackend: PartialBackend {
     let state = FakeBackend()
     var checks: [(name: String, status: String, detail: String, message: String, remediation: String)] = []
     var files: [File] = []
+    /// Those in which Git sees the access token, such as `web-app/.mcp.json`.
+    var exposed: Set<String> = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
     /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
@@ -89,7 +91,8 @@ final class PageBackend: PartialBackend {
 
     func report(_ files: [File]) throws -> ConfigFilesReport {
         try answer(["actions": files.map {
-            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail]
+            ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail,
+             "exposed": exposed.contains("\($0.repo)/\($0.path)")] as [String: Any]
         }])
     }
 

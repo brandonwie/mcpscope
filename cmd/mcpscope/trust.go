@@ -42,6 +42,9 @@ func setupTrust(fs *flag.FlagSet) action {
 		if r.CodexTrust, folder, err = migrate.PlanTrust(dir); err != nil {
 			return err
 		}
+		if why := codexStops(audit.LoadCodexTrust(), m, slug, dir); why != "" {
+			return errors.New(why)
+		}
 		if r.CodexTrust == audit.NotTrusted || r.CodexTrust == audit.Refused {
 			agreed, err := r.explain(folder, *yes)
 			if agreed && err == nil {

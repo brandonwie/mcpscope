@@ -67,8 +67,8 @@ func (r *reconciler) asWritten(v, wt, name string, value any) bool {
 			}
 		}
 	}
-	if v == "codex" && entry["enabled"] == false && offInCodex(r.m, r.repo, name) {
-		want["enabled"] = false
+	if on, said := entry["enabled"].(bool); v == "codex" && said && (on || offInCodex(r.m, r.repo, name)) {
+		want["enabled"] = on // see turnOn
 	}
 	if entryHash(value) == entryHash(want) {
 		return true
