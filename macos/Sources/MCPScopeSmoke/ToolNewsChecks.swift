@@ -34,6 +34,22 @@ extension MCPScopeSmoke {
         try expect(found.map(\.title) == ["Git sees the access token of MCPScope in web-app"] && found[0].places.map(\.reason) == ["Git tracks it."],
                    "a file that is no good news: \(found)")
 
+        // Without a status item, the file report itself supplies both the command and its consequence.
+        let effect = "Commit the removal afterwards. Git then no longer has the file for anybody."
+        cli.fileRepairs["web-app/.mcp.json"] = ("git -C ~/web-app rm --cached -f .mcp.json && mcpscope adopt ~/web-app", effect)
+        cli.files = [("web-app", "claude", ".mcp.json", "refused_drift", "Git tracks a changed file")]
+        found = try await findings(store)
+        try expect(found.count == 1 && found[0].button == nil && found[0].command?.hasPrefix("git -C ") == true
+            && found[0].detail?.hasSuffix(effect) == true, "the warning beside Copy Command: \(found)")
+        cli.fileRepairs = [:]
+        cli.exposed = []
+
+        // The last copy of a damaged settings file may be the only one the user has left.
+        let saved = "An earlier start over kept a damaged settings file at /tmp/settings.old. Check it for changes you need."
+        cli.checks = [("manifest.validate", "fail", "missing", "There is no settings file yet. \(saved)", "Make one with: mcpscope init")]
+        found = try await findings(store)
+        try expect(found.contains { $0.detail?.contains(saved) == true }, "the place of the damaged copy: \(found)")
+
         // What a rewrite finds out besides its own work is news too.
         cli.rewrite = [
             ("web-app", "claude", ".mcp.json", "updated", ""), ("web-app", "codex", ".codex/config.toml", "unchanged", ""),

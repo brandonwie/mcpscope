@@ -16,7 +16,10 @@ extension AppStore {
             let item = AttentionItem(code: "git_sees_token", severity: .warning, title: "Git sees the access token of MCPScope in \(repo)",
                                      detail: "Repair this before you commit.", repo: repo, command: files.lazy.compactMap(\.repair).first ?? "")
             let button: HealthFinding.Repair? = item.fileRepair == .rewriteFiles ? .rewriteConfigFiles : item.fileRepair == .review ? review(repo) : nil
-            return HealthFinding(id: "files.exposed \(repo)", glyph: .problem, title: item.title, detail: item.detail,
+            // With no status row, this is the only place that explains the command beside Copy Command.
+            let effect = button == nil && !item.command.isEmpty ? files.first { $0.repair == item.command }?.effect : nil
+            let detail = [item.detail, effect].compactMap { $0 }.joined(separator: " ")
+            return HealthFinding(id: "files.exposed \(repo)", glyph: .problem, title: item.title, detail: detail,
                                  places: files.map(place), repair: button, command: item.command.isEmpty ? nil : item.command)
         }
         if !old.isEmpty {
