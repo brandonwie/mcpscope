@@ -257,6 +257,30 @@ func ReceiptsDir(state string) string { return filepath.Join(state, "state", "re
 func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
 func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
+// PrivateDir makes one of these folders. They hold the access token, the sign-ins with their key and the backups, and the
+// home folder of MCPScope can be in a repository: people link it, or manifest.json alone, into the one with their
+// dotfiles. So a .gitignore hides everything in it, and also itself. The home folder gets none, because the settings
+// may be shared.
+func PrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	rules := filepath.Join(dir, ".gitignore")
+	if _, err := os.Lstat(rules); errors.Is(err, os.ErrNotExist) {
+		_ = os.WriteFile(rules, []byte("*\n"), 0o600) // the folder does its work without it
+	}
+	return nil
+}
+
+// HidePrivate does the same for the folders that an earlier version made.
+func HidePrivate(state string) {
+	for _, dir := range []string{VaultDir(state), RunDir(state), filepath.Dir(ReceiptsDir(state)), BackupsDir(state), LogsDir(state)} {
+		if _, err := os.Stat(dir); err == nil {
+			_ = PrivateDir(dir)
+		}
+	}
+}
+
 func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
 
 func tokenPath(stateDir, explicitPath string) (string, error) {
@@ -323,7 +347,11 @@ func keepLocalToken(stateDir, explicitPath, token string, makeFolder bool) (stri
 	}
 	dir := filepath.Dir(path)
 	if makeFolder {
-		if err = os.MkdirAll(dir, 0700); err != nil {
+		private := PrivateDir
+		if explicitPath != "" { // that can be a folder with other files
+			private = func(dir string) error { return os.MkdirAll(dir, 0o700) }
+		}
+		if err = private(dir); err != nil {
 			return "", err
 		}
 	}

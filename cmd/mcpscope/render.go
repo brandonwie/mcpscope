@@ -64,6 +64,9 @@ func setupRender(fs *flag.FlagSet) action {
 					sayNotes([]string{lost.Note + " " + lost.Repair})
 				}
 			}
+			if *repo == "" {
+				sayLeftFolders(m)
+			}
 		}
 		if err := rep.RefusedError(); err != nil {
 			return err
@@ -110,6 +113,13 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 		p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
 	}
 	sayNotes(rep.News())
+}
+
+// sayLeftFolders names what MCPScope wrote into a folder that the settings do not have any more.
+func sayLeftFolders(m *manifest.Manifest) {
+	for _, left := range migrate.LeftFolders(m, "") {
+		say("  note: %s %s\n", left.Note, left.Repair)
+	}
 }
 
 func sayNotes(notes []string) {

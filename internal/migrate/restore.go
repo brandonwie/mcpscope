@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,6 +115,8 @@ type restoration struct {
 	notes   map[string]string   // sentences for the report, by path
 	covered []string            // later work in a place that is a link again: only the undo has it
 	toMain  *handBack           // of a worktree whose entry goes away
+	changed map[string]string   // what somebody had changed in the entries of MCPScope, by path
+	newKeys bool                // the key store has others now, which no backup of a restore notes
 }
 
 // restoredRepo is a repository whose config files go back.
@@ -194,7 +197,7 @@ func newRestoration(stateDir, backupID string) (*restoration, error) {
 		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
 		gone:  map[string]manifest.ServerConfig{},
 		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{}, globals: map[string]takenEntries{},
+		notes: map[string]string{}, changed: map[string]string{}, globals: map[string]takenEntries{},
 	}, nil
 }
 
@@ -239,8 +242,7 @@ func (r *restoration) run() error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	for _, where := range r.covered {
 		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
 	}
@@ -254,10 +256,31 @@ func (r *restoration) run() error {
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
 	}
+	r.nameChanged(id)
 	r.nameGone()
 	r.nameLater()
 	r.nameLost()
 	return nil
+}
+
+// nameChanged names the entries of MCPScope that somebody had changed and that went away with the change behind the
+// backup. In a file that came back they can be as he left them.
+func (r *restoration) nameChanged(undo string) {
+	if len(r.changed) == 0 {
+		return
+	}
+	still := map[string]string{}
+	for _, repo := range r.repos {
+		if repo.entry != "" {
+			now, _ := renderer.ChangedEntries(r.next, repo.entry, renderer.Agents, renderer.Options{StateDir: r.state})
+			maps.Copy(still, now)
+		}
+	}
+	for _, path := range sortedKeys(r.changed) {
+		if item := r.undo.at(path); item != nil && item.touched() && still[path] != r.changed[path] {
+			r.skip("%s: %s. Only the backup %s has that now.", renderer.Tilde(path), r.changed[path], undo)
+		}
+	}
 }
 
 // captureSettings saves the settings, and notes those that the restore is going to leave behind.
@@ -445,6 +468,11 @@ func (r *restoration) cleanRepos() error {
 				moved[realPath(path)] = path
 			}
 		}
+		changed, err := renderer.ChangedEntries(repo.settings, repo.slug, renderer.Agents, r.options(repo.slug))
+		if err != nil {
+			return err
+		}
+		maps.Copy(r.changed, changed)
 		rep, err := r.clean(repo, false)
 		if err != nil {
 			return err
@@ -758,6 +786,36 @@ func lineSet(text []byte) []string {
 	}
 	slices.Sort(lines)
 	return slices.Compact(lines)
+}
+
+// finish ends a restore whose backup is undo. When nothing had to change, there is no such backup and no mark: to take that
+// restore back would only take away the mark of an earlier one. A change that did not finish gets its mark all the same,
+// because then nobody has to look at it any more.
+func (r *restoration) finish(undo string, whole bool) {
+	r.rep.UndoBackupID = undo
+	if rec, err := readReceipt(r.state, undo); err == nil && !r.newKeys && !rec.changedAnything() {
+		_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo)) // one that stays does no harm
+		r.rep.UndoBackupID, r.rep.RestoredItems, r.rep.RemovedPaths = "", []string{}, []string{}
+		if r.rec.Finished() {
+			return
+		}
+	}
+	r.markRestored(whole)
+}
+
+// changedAnything reports whether something is not as it was before the change. The records about the entries of MCPScope
+// do not count, because they say nothing to anybody else.
+func (rec *BackupRecord) changedAnything() bool {
+	return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool {
+		switch item.Kind {
+		case "receipt":
+			return false
+		case "manifest", "vault": // nobody notes what a change writes there: see change
+			now, _, err := describe(realPath(item.OriginalPath))
+			return err != nil || !item.file().sameAs(now)
+		}
+		return item.touched()
+	})
 }
 
 // markRestored notes for the list of backups that this one is restored, unless something of it is still to restore. That

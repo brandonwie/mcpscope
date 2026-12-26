@@ -251,7 +251,7 @@ func TestARefusalLeavesTheFileThatIsInTheWay(t *testing.T) {
 	before, mine := s.work(), `{"mcpServers": {"notion": {"command": "my-notion"}}}`
 	s.meanwhile(2, func() { s.write(file, mine) }, func() {
 		_, err := Adopt(s.options(web, with("notion")))
-		s.mentions(err, "mcpscope adopt ~/web-app --takeover-foreign", "~/web-app/.mcp.json: somebody else changed it at the same time")
+		s.mentions(err, "mcpscope adopt ~/web-app --servers notion --takeover-foreign", "~/web-app/.mcp.json: somebody else changed it at the same time")
 		if text := err.Error(); strings.Contains(text, "nothing was changed") || strings.Contains(text, "What was there before") {
 			t.Errorf("the error is not exact: %v", err)
 		}

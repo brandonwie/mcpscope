@@ -176,6 +176,10 @@ folders and lines in `.git/info/exclude` that MCPScope made go away, and an olde
 - **An address for each server**, `/mcp/r/<repository>/s/<server>` (`internal/daemon/proxy.go`). The tools keep the
   names that the server gives them. If the server is off or paused, the list of tools is empty, and a call gets an error
   that says how to turn it on (`refusal.go`).
+- **One connection to each remote server** for all chats. The service gives each request a number of its own, and a token
+  of its own for the news of its progress. So a cancel ends only the call of the agent that sent it, and the progress
+  goes only to the agent that asked for it (`server_messages.go`). When a server says that its tools, prompts or resources
+  changed, the next agent gets a fresh list.
 - **The gateway**, `/mcp/r/<repository>/gateway`, with three tools: `mcpscope_list`, `mcpscope_search_tools` and
   `mcpscope_call_tool`. A server that you add there works at once, also in a session that runs. The gateway refuses a
   server that the repository gets at its own address (`gateway.go`). A search gives up to 50 tools: `more` says that

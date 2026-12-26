@@ -13,6 +13,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
@@ -402,13 +403,18 @@ func notServed(m *manifest.Manifest, slug, server string) error {
 // noAgents says why no agent gets anything from MCPScope in a repository, or returns nil.
 func noAgents(m *manifest.Manifest, slug string) error {
 	repo := m.Repos[slug]
-	if len(repo.Vendors) == 0 {
-		return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. To change that: mcpscope adopt %s", slug, shellPath(repo.Path))
-	}
-	if _, err := repoFolder(repo.Path); err != nil {
+	dir, err := repoFolder(repo.Path)
+	if err != nil {
 		return fmt.Errorf("the folder of %s is gone: %s. If it moved, connect the new place with mcpscope adopt <folder>. To forget it: mcpscope remove-repo %s", slug, tilde(repo.Path), slug)
 	}
-	return nil
+	if len(repo.Vendors) > 0 {
+		return nil
+	}
+	change := "To change that: mcpscope adopt " + shellPath(repo.Path)
+	if _, err := locate(dir); errors.Is(err, gitrepo.ErrNotGit) {
+		change = "It writes config files only in a repository with a work tree, and " + tilde(dir) + " is none"
+	}
+	return fmt.Errorf("%s is connected read only, so its agents get nothing from MCPScope. %s", slug, change)
 }
 
 func (s serverSwitch) change(m *manifest.Manifest) error {

@@ -246,7 +246,7 @@ func TestTheOldPlaceKeepsItsServersUntilTheNewOneHasThem(t *testing.T) {
 
 // Some people keep the settings of Claude Code in a repository, with a link to them in the home folder, or the home folder
 // is a repository. MCPScope asked Git only about the files in the folders that it connects, so its access token came into a
-// file that Git shares.
+// file that Git shares, or that the next git add takes along.
 func TestSettingsThatGitShares(t *testing.T) {
 	for _, place := range []string{".claude.json", "dotfiles/claude.json"} {
 		t.Run(place, func(t *testing.T) {
@@ -260,16 +260,23 @@ func TestSettingsThatGitShares(t *testing.T) {
 			r.write(".mcp.json", `{"mcpServers": {}}`)
 			runGit(t, r.dir, "add", ".mcp.json")
 			r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true })
+			reason, repair := trackedReason, "mcpscope adopt ~/web-app --vendors codex,agy,opencode"
 			stays := func(when string, m *manifest.Manifest, text string) {
 				t.Helper()
 				rep, err := Render(m, r.opts)
 				a := r.about(rep, file)
-				if err != nil || a.Status != "refused_tracked" || a.Detail != trackedReason || a.Repair != "mcpscope adopt ~/web-app --vendors codex,agy,opencode" {
+				if err != nil || a.Status != "refused_tracked" || a.Detail != reason || a.Repair != repair {
 					t.Errorf("%s: %+v %v", when, a, err)
 				}
 				if now := r.read("../" + place); now != text {
 					t.Errorf("%s: MCPScope changed a file that Git shares: %s", when, now)
 				}
+			}
+			tracked, hide := repair, "printf '%s\\n' /"+filepath.Base(file)+" >> "+Tilde(filepath.Join(filepath.Dir(file), ".gitignore"))
+			reason, repair = openReason, hide
+			stays("Git only sees the file", r.m, "{\"theme\": \"dark\"}\n")
+			if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
 			}
 			r.render(r.opts)
 			written := r.read("../" + place)
@@ -277,7 +284,8 @@ func TestSettingsThatGitShares(t *testing.T) {
 				t.Fatalf("Git does not share the settings yet, and they have no server: %s", written)
 			}
 
-			runGit(t, filepath.Dir(file), "add", filepath.Base(file))
+			runGit(t, filepath.Dir(file), "add", "-f", filepath.Base(file))
+			reason, repair = trackedReason, tracked
 			stays("a server less", r.turn("notion", manifest.ServerToggle{}), written)
 			r.clean()
 			rest := r.read("../" + place)

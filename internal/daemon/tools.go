@@ -275,6 +275,9 @@ func (d *Daemon) learnTools(u upstream, cursor string, raw []byte, err error) {
 		return nil
 	})
 	d.trust(u, page)
+	if cursor == "" && page.next != "" && !u.listing && d.hub.waits(u.key.server) {
+		d.readOn(u)
+	}
 }
 
 // learn runs fn, which brings a part of the newest list into the status. When that makes the list whole,

@@ -3,6 +3,7 @@ package renderer
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
@@ -59,6 +61,17 @@ func (r *reconciler) asWritten(v, wt, name string, value any) bool {
 	}
 	headers, _ := entry["headers"].(map[string]any)
 	folder, _ := headers["X-MCPScope-Worktree"].(string)
+	if folder != "" { // every form of the header is right that leads to the folder
+		meant := manifest.HeaderFolders(folder)
+		if folder = meant[0]; slices.Contains(meant, wt) {
+			folder = wt
+		}
+		entry, headers = maps.Clone(entry), maps.Clone(headers)
+		headers["X-MCPScope-Worktree"] = manifest.InHeader(folder)
+		if entry["headers"], value = headers, entry; entry["http_headers"] != nil { // of Codex
+			entry["http_headers"] = headers
+		}
+	}
 	started, _ := entry["cwd"].(string)
 	if dir := cmp.Or(folder, started); filepath.IsAbs(dir) {
 		// MCPScope only names a repository or a worktree. One that is gone can have been one.

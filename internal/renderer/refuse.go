@@ -194,7 +194,18 @@ func (r *reconciler) adoptCommand(flags string) string {
 	if r.Takeover && !strings.Contains(flags, "--takeover-foreign") {
 		flags = "--takeover-foreign " + flags
 	}
-	return "mcpscope adopt " + ShellPath(r.root) + " " + flags
+	return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen(flags) + flags
+}
+
+// chosen are the flags to repeat before the ones that a command has already.
+func (o Options) chosen(flags string) (more string) {
+	for _, flag := range o.Chosen {
+		name, _, _ := strings.Cut(strings.Replace(flag, "--no-", "--", 1), " ") // nobody wants both
+		if !strings.Contains(flags, name) {
+			more += flag + " "
+		}
+	}
+	return more
 }
 
 func (r *reconciler) takeoverCommand() string { return r.adoptCommand("--takeover-foreign") }
@@ -206,7 +217,7 @@ func (r *reconciler) withoutCommand(v string) string {
 	}
 	rest := slices.DeleteFunc(slices.Clone(r.repo.Vendors), func(a string) bool { return a == v })
 	if len(rest) == 0 {
-		return "mcpscope adopt " + ShellPath(r.root) + " --shadow"
+		return "mcpscope adopt " + ShellPath(r.root) + " " + r.chosen("--vendors") + "--shadow"
 	}
 	return r.adoptCommand("--vendors " + strings.Join(rest, ","))
 }
@@ -226,7 +237,24 @@ func FileError(path string, err error) error {
 	case errors.As(err, &link):
 		err = link.Err
 	}
+	if open := OpenFolder(path); open != "" && errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%s%w. Allow it with: %s", about, err, open)
+	}
 	return fmt.Errorf("%s%w", about, err)
+}
+
+// OpenFolder returns the command that lets MCPScope write into the folder of a file, or "" when the mode of the folder
+// allows that already.
+func OpenFolder(path string) string {
+	dir := filepath.Dir(realFile(path))
+	fi, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) { // MCPScope makes it, in the one above
+		return OpenFolder(dir)
+	}
+	if err != nil || fi.Mode()&0o200 != 0 {
+		return ""
+	}
+	return OpenCommand(dir)
 }
 
 // Tilde shortens a path in the home folder for people.

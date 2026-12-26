@@ -26,14 +26,19 @@ type refused struct {
 const tryAgain = "Try again"
 
 func (r *refused) Error() string {
-	words := r.words
 	if r.sent {
-		words.Cause += ". The request may have worked, so check before you repeat it"
-		if words.Fix == tryAgain {
-			words.Fix = ""
-		}
+		return mayHaveWorked(r.words).String()
 	}
-	return words.String()
+	return r.words.String()
+}
+
+// mayHaveWorked is for a request that the server got before its answer was lost, and that can change something there.
+func mayHaveWorked(words failure.Words) failure.Words {
+	words.Cause += ". The request may have worked, so check before you repeat it"
+	if strings.HasPrefix(words.Fix, tryAgain) {
+		words.Fix = ""
+	}
+	return words
 }
 
 // inWords explains the error of a request to server id. blocked is the value for the activity when

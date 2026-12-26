@@ -11,6 +11,7 @@ import (
 var agentNames = map[string]string{
 	"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "opencode": "OpenCode",
 	"cursor": "Cursor", "vscode": "VS Code", "claude_desktop": "Claude Desktop",
+	"all": "all agents", // the whole folder of a repository
 }
 
 func agentName(id string) string {

@@ -271,7 +271,7 @@ func TestNetworkIsNoAnswer(t *testing.T) {
 	} {
 		for kind, begins := range map[string]string{"application/json": `{"jsonrpc":"2.0",`, "text/event-stream": "event: message\ndata: {"} {
 			body := io.MultiReader(strings.NewReader(begins), iotest.ErrReader(&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", errno)}))
-			_, err := new(Daemon).readRPC(&http.Response{Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(body)}, "deepwiki", 1)
+			_, err := new(Daemon).readRPC(t.Context(), &http.Response{Header: http.Header{"Content-Type": {kind}}, Body: io.NopCloser(body)}, serverStream{id: "deepwiki"}, 1)
 			if !errors.Is(err, errno) || isAnswer(err) {
 				t.Errorf("%s counts as an answer of the server: %v", kind, err)
 			}

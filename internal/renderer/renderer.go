@@ -51,6 +51,8 @@ type Options struct {
 	// Fallback is set by an adoption that turns on the settings of Claude Code for its servers. The commands in the
 	// report repeat it like Takeover: nothing is saved yet, so the next adoption would not know it.
 	Fallback bool
+	// Chosen are the other flags of such an adoption, each with its value.
+	Chosen []string
 	// Leave tells which files cleaning does not touch. A restore cleans only what its change wrote.
 	Leave func(dir, agent string) bool
 	// Writing gets each change of a place that other programs and people use too, right before it happens, and do
@@ -89,7 +91,7 @@ type Action struct {
 	Vendor string `json:"vendor"`
 	Path   string `json:"path"`
 	// "unchanged" | "updated" | "removed" | "kept" | "replaced_link" | "would_update" | "drift" | "hidden" |
-	// "lost" | "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
+	// "lost" | "two_writers" | "skipped_missing" | "refused_foreign" | "refused_drift" | "refused_tracked" | "refused_no_git"
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"` // the reason in plain words
 	Repair string `json:"repair,omitempty"` // the command that lets MCPScope write the file
@@ -103,14 +105,17 @@ type Action struct {
 func (a Action) changed() bool { return a.Status == "updated" || a.Status == "removed" }
 
 // IsNews reports whether an action is something that a Render found out besides its own work: Git may replace
-// some files from now on, or did that already, see lost.go. Or a server is off, and an entry starts it all the same.
-func (a Action) IsNews() bool { return a.Status == "hidden" || a.Status == "lost" || a.Starts }
+// some files from now on, or did that already, or another MCPScope writes them too: see lost.go. Or a server is off, and an entry starts it all
+// the same.
+func (a Action) IsNews() bool {
+	return a.Status == "hidden" || a.Status == "lost" || a.Status == "two_writers" || a.Starts
+}
 
 // News has a sentence for each of these actions.
 func (r *Report) News() (notes []string) {
 	for _, a := range r.Actions {
 		if a.IsNews() {
-			notes = append(notes, Tilde(a.Path)+": "+a.Detail+".")
+			notes = append(notes, strings.TrimSpace(Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 		}
 	}
 	return notes
