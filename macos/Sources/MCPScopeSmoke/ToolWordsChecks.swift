@@ -38,6 +38,10 @@ extension MCPScopeSmoke {
                 + "To leave Claude Code out: mcpscope agents codex agy opencode --repo web-app\n")
             == "MCPScope may not change these config files, so nothing changed:\n  ~/web-app/.mcp.json: permission denied.", "the page has a check box for each agent")
 
+        try expect(text("mcpscope: disk full\nrollback failed (backup b-1): not everything is as it was before the change:\n  ~/web-app/.mcp.json: permission denied\n"
+                + "When nothing is in the way any more, take back the rest with: mcpscope restore b-1\n").hasSuffix("denied\nWhen nothing is in the way any more, take back the rest in Backups."),
+                   "the page Backups has this change, with Restore")
+
         // Both forms have a field for the header and one for the key.
         try expect(text("mcpscope: the address has something that looks like a key, and the settings never hold one. Leave it out and name the header for it: "
                 + "mcpscope add wiki <address> --key-header <header>. MCPScope then asks for the key and encrypts it" + usage)

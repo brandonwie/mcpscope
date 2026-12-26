@@ -25,6 +25,7 @@ extension String {
         replacing(#/ (first|again) with: mcpscope [^\n]+/#) { " \($0.1)." }
             .replacing(#/\nTo leave [^\n]+ out: mcpscope agents [^\n]+/#, with: "")
             .replacing(" List them with: mcpscope backups", with: "")
+            .replacing(#/ take back the rest with: mcpscope restore \S+/#, with: " take back the rest in Backups.")
             .replacing(#/A backup has a copy: `mcpscope restore [^`]+` puts it back, or says where it is(\. To go on without it: `mcpscope backups delete [^`]+`)?/#,
                        with: "A backup has a copy")
     }
