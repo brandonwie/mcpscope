@@ -160,6 +160,12 @@ func TestMetadataFollowAFewRedirects(t *testing.T) {
 		{"without https later", []string{linear + "/1", "http://127.0.0.1:8787/api/v1/servers"}, "http://127.0.0.1:8787/api/v1/servers, which is not a secure web address"},
 		{"this computer", []string{"https://127.0.0.1:8443/"}, "https://127.0.0.1:8443/, which is an address of this computer"},
 		{"this computer by name", []string{"https://sub.localhost/"}, "https://sub.localhost/, which is an address of this computer"},
+		{"this computer with a zone", []string{"https://[::1%25lo0]:8443/"}, "https://[::1%25lo0]:8443/, which is an address of this computer"},
+		{"this computer, short IPv4", []string{"https://127.1:8443/"}, "https://127.1:8443/, which is an address of this computer"},
+		{"this computer, hex IPv4", []string{"https://0x7f000001:8443/"}, "https://0x7f000001:8443/, which is an address of this computer"},
+		{"this computer, decimal IPv4", []string{"https://2130706433:8443/"}, "https://2130706433:8443/, which is an address of this computer"},
+		{"this computer, octal IPv4", []string{"https://0177.0.0.1:8443/"}, "https://0177.0.0.1:8443/, which is an address of this computer"},
+		{"this computer, zero", []string{"https://0:8443/"}, "https://0:8443/, which is an address of this computer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := linearWeb()
@@ -178,13 +184,19 @@ func TestMetadataFollowAFewRedirects(t *testing.T) {
 			if w.got("GET " + from) {
 				t.Errorf("a request went to %s", from)
 			}
-			var into any
-			err = w.manager(t).getJSON(context.Background(), linear+metadata, &into)
 			if err == nil || !strings.Contains(err.Error(), "the sign-in leads to "+tc.err) {
-				t.Errorf("got the error %v, want %q", err, tc.err)
+				t.Errorf("Discover got the error %v, want %q", err, tc.err)
 			}
 		})
 	}
+	t.Run("protected resource metadata to this computer", func(t *testing.T) {
+		w := linearWeb()
+		w.answers[linear+"/.well-known/oauth-protected-resource/mcp"] = "https://127.0.0.1:8443/prm"
+		_, err := w.manager(t).Discover(context.Background(), linear+"/mcp")
+		if err == nil || !strings.Contains(err.Error(), "the sign-in leads to https://127.0.0.1:8443/prm, which is an address of this computer") {
+			t.Errorf("Discover got %v", err)
+		}
+	})
 }
 
 // A server on this computer has no https, and its sign-in can be here too.
@@ -241,6 +253,8 @@ func TestWhoseSignInItIs(t *testing.T) {
 			says{"https://honest.example", linear + "/authorize", linear + "/token"}, false, "https://honest.example", "answer"},
 		{"the page of another one", linear, linear + "/.well-known/oauth-authorization-server", says{linear, page, linear + "/token"}, false, "https://honest.example", "answer"},
 		{"no iss, although it says that there is one", linear, linear + "/.well-known/oauth-authorization-server", says{linear, linear + "/authorize", linear + "/token"}, true, "", "answer"},
+		{"a path that claims the host's issuer", "https://honest.example/tenant", "https://honest.example/.well-known/oauth-authorization-server/tenant",
+			says{"https://honest.example", page, linear + "/token"}, true, "https://honest.example", "start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			metadata := map[string]any{"authorization_endpoint": tc.says.page, "token_endpoint": tc.says.codes, "registration_endpoint": linear + "/register"}
@@ -293,5 +307,20 @@ func TestANoAtThePageOfTheSignIn(t *testing.T) {
 	}
 	if status, text := back(t, start, url.Values{"error": {"access_denied"}}); status != http.StatusBadRequest || !strings.Contains(text, "access_denied") {
 		t.Errorf("HTTP %d: %s", status, text)
+	}
+}
+
+// RFC 9207 forbids a callback that carries more than one iss parameter.
+func TestDuplicateIssIsRefused(t *testing.T) {
+	w := linearWeb()
+	m := w.manager(t)
+	start, err := m.StartLogin(context.Background(), "linear", linear+"/mcp", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.CancelLogin("linear")
+	status, text := back(t, start, url.Values{"code": {"code-1"}, "iss": {linear, "https://honest.example"}})
+	if status != http.StatusBadRequest || w.got("POST "+linear+"/token") {
+		t.Errorf("HTTP %d: %s, requests %q", status, text, w.asked)
 	}
 }

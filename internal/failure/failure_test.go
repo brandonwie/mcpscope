@@ -215,6 +215,8 @@ func TestExplain(t *testing.T) {
 			"linear sends the sign-in to https://mcp.linear.example/register/, which is not the address that the server named. " + address},
 		{"a refresh token that would go to another address", `refresh token failed (oauth sign-in required): Post "https://mcp.linear.example/token": the sign-in leads to http://mcp.linear.example/token, which is not the address that the server named`,
 			"linear sends the sign-in to http://mcp.linear.example/token, which is not the address that the server named. " + address},
+		{"metadata that lead to this computer", "the sign-in leads to https://127.0.0.1:8443/, which is an address of this computer",
+			"linear sends the sign-in to https://127.0.0.1:8443/, which is an address of this computer. " + address},
 		{"the sign-in of another server", "the server offers the sign-in of another address, https://mcp.notion.com/mcp",
 			"linear offers the sign-in of another address, https://mcp.notion.com/mcp. " + address},
 		{"no sign-in page", "oauth discovery failed for https://linear.example/mcp: HTTP 404 from https://linear.example/.well-known/oauth-authorization-server",
