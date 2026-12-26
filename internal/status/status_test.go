@@ -192,10 +192,10 @@ func TestSnapshotJSON(t *testing.T) {
 		{"document", all, "attention broker_reachable broker_transport broker_url cache catalog cli_version daemon_commit daemon_outdated daemon_version has_legacy_home home_dir instance_id manifest_path repos revision socket_path version"},
 		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected env_names key_headers killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
 		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected env_names key_headers killed name readonly_tool_count tool_count transport url used_by"},
-		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive command connected env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
+		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive broker_id command connected env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
 		{"repo", top.Repos[1], "abs_path gateway_enabled path path_exists servers slug track_only vendors worktrees"},
 		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure killed name oauth_status transport"},
-		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive command enabled exposure killed name stdio_mode transport"},
+		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive broker_id command enabled exposure killed name stdio_mode transport"},
 	} {
 		if got := strings.Join(slices.Sorted(maps.Keys(tc.got)), " "); got != tc.want {
 			t.Errorf("%s has the fields\n  %s\nwant\n  %s", tc.row, got, tc.want)
@@ -219,6 +219,44 @@ func TestSnapshotIsAsNewAsItsRevision(t *testing.T) {
 	})
 	if s := collect(t, path); s.Revision != 7 || len(s.Repos) != 1 {
 		t.Errorf("revision %d without the change that made it: %+v", s.Revision, s.Repos)
+	}
+}
+
+// The service names a server by its ID in every request, and also the ID of a local server can be another word than its
+// name. The apps match by the ID, so each row has it, and each row says which agents may use the server.
+func TestRowsHaveTheIDOfTheRequests(t *testing.T) {
+	local := manifest.ServerConfig{Transport: "stdio", Command: "false", BrokerID: "browser-live", StdioMode: "daemon_managed", AllowDaemonStdio: true, Vendors: []string{"claude"}}
+	m := &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"playwright": local, "postgres-local": {Transport: "stdio", Command: "false", StdioMode: "direct"}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {
+			Path: "$HOME", Vendors: []string{"claude", "codex"}, Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}},
+		}},
+	}
+	home, path := fixture(t, m)
+	d := startDaemon(t, home, path)
+	m.Broker.BaseURL = d.ListenURL()
+	token, err := manifest.ReadLocalToken(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker.ProbeEndpointMCPWithWorktree(context.Background(), m.BrokerRepoEndpointURL("web-app", "playwright", local), token, home)
+	client, err := broker.NewClient(m.Broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := client.Activity(context.Background())
+	requests = slices.DeleteFunc(requests, func(a broker.ActivityEvent) bool { return a.Method != "initialize" })
+	if err != nil || len(requests) == 0 {
+		t.Fatalf("no request: %v", err)
+	}
+	s := collect(t, path)
+	for about, row := range map[string]ServerInfo{"catalog": s.server("playwright").ServerInfo, "repo": s.Repos[0].Servers[0].ServerInfo} {
+		if row.BrokerID != requests[0].Server || !slices.Equal(row.Vendors, []string{"claude"}) {
+			t.Errorf("%s: the ID is %q and the agents are %v, but the request went to %q", about, row.BrokerID, row.Vendors, requests[0].Server)
+		}
+	}
+	if other := s.server("postgres-local"); other.BrokerID != "postgres-local" || other.Vendors != nil {
+		t.Errorf("a server without an ID of its own, for all agents: %+v", other.ServerInfo)
 	}
 }
 
