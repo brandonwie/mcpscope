@@ -608,7 +608,7 @@ func (d *Daemon) readServer(ctx context.Context, serverID string, srv manifest.S
 	u := upstream{key: scope{server: serverID}, srv: srv, st: st, g: grant{ctx: st.ctx}, check: true, listing: true, account: d.account(serverID, srv)}
 	first, cancel := context.WithTimeout(ctx, d.checkTime())
 	defer cancel()
-	if err := d.ensureUpstreamSession(first, u); err != nil {
+	if _, _, err := d.ensureUpstreamSession(first, u); err != nil {
 		return nil, err
 	}
 	return d.allTools(ctx, u, true)
@@ -621,19 +621,22 @@ var handshake, _ = json.Marshal(map[string]any{
 	"clientInfo":      map[string]string{"name": "mcpscope", "version": version.Version},
 })
 
-func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
+// ensureUpstreamSession connects to a server when that is not done. It returns the session, which can be empty, and the revision
+// of the standard. Whoever looks for them only later can find that another request ended the session in between.
+func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) (sessID, proto string, err error) {
 	serverID, srv, st := u.key.server, u.srv, u.st
 	st.initMu.Lock()
 	defer st.initMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", "", err
 	}
 
 	st.mu.Lock()
 	hasSess := st.connected
+	sessID, proto = st.upstreamSession, st.upstreamProto
 	st.mu.Unlock()
 	if hasSess {
-		return nil
+		return sessID, proto, nil
 	}
 
 	defer d.asks(u)()
@@ -645,16 +648,13 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	}
 	_ = json.Unmarshal(raw, &initRes)
 
-	proto := initRes.ProtocolVersion
-	if proto == "" {
-		proto = "2025-11-25"
-	}
+	proto = cmp.Or(initRes.ProtocolVersion, "2025-11-25")
 	if err == nil { // a server can still refuse the account or drop the connection here
 		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() { st.connected = false })
-		return err
+		return "", "", err
 	}
 	tells := false // when a list changes
 	for _, kind := range []string{"tools", "prompts", "resources"} {
@@ -677,7 +677,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	})
 
 	d.listen(serverID, srv, st)
-	return nil
+	return sessID, proto, nil
 }
 
 // listen starts the one upstream listener of a negotiated session. It does not depend on the requests
@@ -699,20 +699,13 @@ func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverSt
 
 func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
 	serverID, srv, st, began := u.key.server, u.srv, u.st, time.Now()
-	if err := d.ensureUpstreamSession(ctx, u); err != nil {
+	sessID, proto, err := d.ensureUpstreamSession(ctx, u)
+	if err != nil {
 		return nil, err
 	}
 	params, done := d.followProgress(ctx, serverID, req.Params)
 	defer done()
-	var sessID string
-	post := func() (json.RawMessage, string, error) {
-		st.mu.Lock()
-		session, proto := st.upstreamSession, st.upstreamProto
-		st.mu.Unlock()
-		sessID = session
-		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, params, false)
-	}
-	raw, newSess, err := post()
+	raw, newSess, err := d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, false)
 	if err != nil {
 		// If upstream session expired, re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
@@ -723,13 +716,13 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 				}
 			})
 			d.toolsChanged(serverID) // the server told the old session what changes, and not the next one
-			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
-				return nil, ierr
+			if sessID, proto, err = d.ensureUpstreamSession(ctx, u); err != nil {
+				return nil, err
 			}
 			if u.epoch != nil { // this list comes from the new session
 				*u.epoch = d.cache.Epoch(serverID)
 			}
-			raw, newSess, err = post()
+			raw, newSess, err = d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, req.Method, params, false)
 		}
 	}
 	if newSess != "" && newSess != sessID { // the server goes on in another session by itself

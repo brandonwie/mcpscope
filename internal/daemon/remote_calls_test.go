@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -559,6 +560,45 @@ func TestCallsThatLoseTheirSessionTogether(t *testing.T) {
 	}
 	if n := len(server.heard("initialize")); n != 2 {
 		t.Errorf("the service begins %d sessions, want 2", n)
+	}
+}
+
+// between is the moment in which a request knows that the service is connected and did not go out yet.
+type between struct {
+	context.Context
+	do func()
+}
+
+func (b between) Value(key any) any {
+	if key == (askerKey{}) {
+		b.do()
+	}
+	return b.Context.Value(key)
+}
+
+// With many agents, one request learns that the session ended while another one goes out. That one still has to name a session,
+// because a server refuses a request without one with other words, and the agent would get these.
+func TestARequestGoesOutWithItsSession(t *testing.T) {
+	server := &wireServer{}
+	d, agent := startWire(t, server)
+	server.answer(func(w http.ResponseWriter, msg message) bool {
+		if msg.session == "" && msg.Method == "tools/call" {
+			httpAnswer(http.StatusBadRequest)(w, msg.ID)
+		}
+		return msg.session == "" && msg.Method == "tools/call"
+	})
+	agent.tools()
+	key := scope{"web-app", "notion"}
+	srv, st, g, _ := d.lookup(key)
+	ctx := between{t.Context(), func() {
+		d.changeServer("notion", st, func() { st.upstreamSession, st.connected = "", false })
+	}}
+	call := rpcRequest{Method: "tools/call", Params: json.RawMessage(`{"name":"write","_meta":{"progressToken":1}}`)}
+	if _, err := d.forwardGranted(ctx, upstream{key: key, srv: srv, st: st, g: g}, call); err != nil {
+		t.Error(err)
+	}
+	if got := server.next(t, "tools/call").session; got != "session-1" {
+		t.Errorf("the call names the session %q", got)
 	}
 }
 
