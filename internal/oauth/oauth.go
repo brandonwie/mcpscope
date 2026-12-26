@@ -191,20 +191,31 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 
 // checkAddress refuses an address of a sign-in that is no web address with https. The server names
 // these addresses, so each one could be anything: a file, or a link that starts a program of this
-// computer. Only a server that has no https itself may name addresses without it.
+// computer. Only a server that has no https itself may name addresses without it, and only one on
+// this computer may name others here.
 func checkAddress(raw string, server *url.URL) error {
 	u, err := url.Parse(raw)
-	if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && server.Scheme == "http") {
-		return nil
+	if err != nil || u.Host == "" || u.Scheme != "https" && (u.Scheme != "http" || server.Scheme != "http") {
+		return fmt.Errorf("the sign-in leads to %s, which is not a secure web address", raw)
 	}
-	return fmt.Errorf("the sign-in leads to %s, which is not a secure web address", raw)
+	if isHere(u) && !isHere(server) {
+		return fmt.Errorf("the sign-in leads to %s, which is an address of this computer", raw)
+	}
+	return nil
+}
+
+// isHere tells whether an address is on this computer.
+func isHere(u *url.URL) bool {
+	name := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip := net.ParseIP(name)
+	return name == "localhost" || strings.HasSuffix(name, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // sameHost tells whether an address belongs to the host of the server. localhost has more names than one.
 func sameHost(raw string, server *url.URL) bool {
 	host := func(u *url.URL) string {
 		name, port := strings.ToLower(u.Hostname()), u.Port()
-		if ip := net.ParseIP(name); name == "localhost" || ip != nil && ip.IsLoopback() {
+		if isHere(u) {
 			name = "localhost"
 		}
 		if port == "" {
@@ -217,6 +228,23 @@ func sameHost(raw string, server *url.URL) bool {
 	return err == nil && host(u) == host(server)
 }
 
+// send sends a request of a sign-in. Only a question for metadata (GET) follows a redirect, because real servers move
+// them. The next address would also get what is in every other request, such as a code or a refresh token.
+func (m *Manager) send(req *http.Request) (*http.Response, error) {
+	client := *m.HTTPClient
+	client.CheckRedirect = func(next *http.Request, before []*http.Request) error {
+		to := next.URL.Scheme + "://" + next.URL.Host + next.URL.EscapedPath() // the rest can have the code in it
+		switch {
+		case req.Method != http.MethodGet:
+			return fmt.Errorf("the sign-in leads to %s, which is not the address that the server named", to)
+		case len(before) > 3:
+			return fmt.Errorf("the sign-in leads to %s, which is one redirect too many", to)
+		}
+		return checkAddress(to, before[len(before)-1].URL)
+	}
+	return client.Do(req)
+}
+
 func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL string) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcpscope","version":"`+version.Version+`"}}}`))
 	if err != nil {
@@ -224,7 +252,7 @@ func (m *Manager) probeResourceMetadataHint(ctx context.Context, upstreamURL str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return ""
 	}
@@ -244,7 +272,7 @@ func (m *Manager) getJSON(ctx context.Context, target string, out any) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return err
 	}
@@ -505,7 +533,7 @@ func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return "", err
 	}
@@ -713,7 +741,7 @@ func (m *Manager) sendTokenForm(ctx context.Context, endpoint string, form url.V
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := m.send(req)
 	if err != nil {
 		return nil, err
 	}
