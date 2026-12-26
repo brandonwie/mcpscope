@@ -16,6 +16,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 // hiddenFiles lists what Git must not see for each agent, because it holds the access token.
@@ -270,8 +271,21 @@ func (r *reconciler) isOwn(f ownFile) bool {
 		return rec.Preimage != "" || len(rec.Passthrough) > 0
 	}
 	fi, err := os.Lstat(f.path)
+	if err != nil || !fi.Mode().IsRegular() && !f.elsewhere {
+		return false
+	}
 	text, _ := os.ReadFile(f.path)
-	return err == nil && (fi.Mode().IsRegular() || f.elsewhere) && !traced(f.agent, f.path, text)
+	if !traced(f.agent, f.path, text) {
+		return true
+	}
+	// A marker belongs to the file, not to every entry the owner added later.
+	entries, _ := scanner.Entries(f.agent, text)
+	for _, entry := range entries {
+		if !leadsHere(entry) {
+			return true
+		}
+	}
+	return false
 }
 
 // hidesOther names a file of the owner that Git would not see any more either when it gets the line for an agent in a
