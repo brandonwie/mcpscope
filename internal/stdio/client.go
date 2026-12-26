@@ -360,6 +360,10 @@ func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
 	case <-c.done:
 		return Message{}, c.endErr
 	case reply := <-ch:
+		// An ID alone does not say that the command finished the request.
+		if len(reply.Result) == 0 && len(reply.Error) == 0 {
+			return Message{}, errors.New("missing JSON-RPC result from the command")
+		}
 		reply.ID = original
 		return reply, nil
 	}

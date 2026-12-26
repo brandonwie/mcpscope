@@ -372,7 +372,12 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 					}
 					res, err := c.Call(g, req)
 					if err != nil {
-						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"stdio request failed"}`)}
+						reason := "The local server did not answer"
+						if req.Method == "tools/call" && c.Started() {
+							reason += ". " + failure.MayHaveWorked
+						}
+						why, _ := json.Marshal(map[string]any{"code": -32002, "message": reason})
+						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: why}
 					}
 					deliver(response{g, req, res})
 				}(active.ctx, active.child)

@@ -929,3 +929,12 @@ func TestProgressOfALocalServer(t *testing.T) {
 		}
 	}
 }
+
+// A line with the right ID but no answer must not turn a write into an apparent success.
+func TestLocalCallWithNoResult(t *testing.T) {
+	d := startLocal(t, `*tools/call*) printf '{"jsonrpc":"2.0","id":%s}\n' "$id"; continue;;`)
+	got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
+	if !strings.Contains(got, "may have worked") || !strings.Contains(got, `"error"`) {
+		t.Errorf("the agent gets %s", got)
+	}
+}
