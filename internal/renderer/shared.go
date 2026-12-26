@@ -17,6 +17,9 @@ import (
 // ownNote is the comment in a file that MCPScope writes into. JSON has no other place for it.
 const ownNote = marker + ": MCPScope keeps its own servers here up to date and leaves the others alone"
 
+// ownNotes are this one and those of the versions 0.3 and 0.2.
+var ownNotes = []string{ownNote, marker + ": managed by MCPScope", marker + ": do not hand-edit; edit manifest.json and run `mcpscope render`."}
+
 // sharedJSON names a JSON file that MCPScope edits together with its owner. Only the entries
 // that MCPScope wrote belong to it. Every other server and key stays as it is.
 type sharedJSON struct {

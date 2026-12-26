@@ -31,20 +31,23 @@ func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, er
 // repositories and servers. After a start over it would bring back only the servers, so here all of the
 // old settings come back, and work with the new ones stays beside them. undoTrust takes back what
 // TrustCodex did.
-func Undo(stateDir, backupID string) (*RestoreReport, error) {
+//
+// look gets all backups right before the restore, when no other command can change anything any more. Its error stops
+// the restore.
+func Undo(stateDir, backupID string, look ...func(all []BackupRecord) error) (*RestoreReport, error) {
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	item, trust := r.rec.item("manifest"), r.rec.item("codex_trust")
-	if trust == nil && (r.rec.RepoSlug != startOver || r.rec.RepoPath != "" || item == nil) {
-		return RestoreBackup(stateDir, backupID)
+	trust := r.rec.item("codex_trust") != nil
+	if !trust && (r.rec.RepoSlug != startOver || r.rec.RepoPath != "" || r.rec.item("manifest") == nil) {
+		return RestoreBackup(stateDir, backupID, look...)
 	}
-	undo := func() error { return r.undoStartOver(item) }
-	if trust != nil {
-		undo = func() error { return r.undoTrust(trust) }
+	undo := func() error { return r.undoStartOver(r.rec.item("manifest")) }
+	if trust {
+		undo = func() error { return r.undoTrust(r.rec.item("codex_trust")) }
 	}
-	if err := manifest.WithLock(r.rec.ManifestPath, undo); err != nil {
+	if err := r.locked(undo, look...); err != nil {
 		return nil, err
 	}
 	return r.rep, nil
