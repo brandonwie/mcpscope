@@ -46,6 +46,7 @@ type subject struct {
 	service *Snapshot
 	server  *Server
 	repo    *Repo
+	files   *Repo // a repo with config files that are out of order
 	inCodex *codexServer
 	usedBy  []string  // the repos in which agents notice the problem
 	t3      *t3Server // a server in T3 Code
@@ -239,6 +240,20 @@ var rules = []struct {
 		detail: "It gets no servers. Close and start it again.{chat}",
 	},
 	{
+		applies: func(s subject) bool { return s.files != nil && len(s.files.leftAlone()) > 0 },
+		code:    "file_changed", severity: Warning,
+		title:   "{title}",
+		detail:  "{detail}",
+		command: "{command}",
+	},
+	{
+		applies: func(s subject) bool { return s.files != nil },
+		code:    "files_old", severity: Warning,
+		title:   "{title}",
+		detail:  "{detail}",
+		command: "{command}",
+	},
+	{
 		applies: func(s subject) bool { return s.t3 != nil && s.t3.off },
 		code:    "off_in_t3code", severity: Info,
 		title:  "{server} is turned off in T3 Code",
@@ -312,10 +327,15 @@ func attention(s *Snapshot) []Attention {
 			subjects = append(subjects, subject{server: &s.Catalog[i], usedBy: repos})
 		}
 	}
-	subjects = append(subjects, s.inCodex()...)
+	inCodex := s.inCodex()
+	s.addConfigFiles(inCodex)
+	subjects = append(subjects, inCodex...)
 	subjects = append(subjects, s.inT3Code()...)
 	for i := range s.Repos {
 		subjects = append(subjects, subject{repo: &s.Repos[i], hasT3: s.hasT3})
+		if len(s.Repos[i].files) > 0 {
+			subjects = append(subjects, subject{files: &s.Repos[i]})
+		}
 		if s.Repos[i].ignoredByCodex() {
 			subjects = append(subjects, subject{codex: &s.Repos[i], hasT3: s.hasT3})
 		}
@@ -338,7 +358,7 @@ func attention(s *Snapshot) []Attention {
 			if sub.inCodex != nil {
 				item.Server, item.Repos = sub.inCodex.name, &sub.inCodex.repos
 			}
-			if repo := cmp.Or(sub.repo, sub.codex); repo != nil {
+			if repo := cmp.Or(sub.repo, sub.files, sub.codex); repo != nil {
 				item.Repo = repo.Slug
 			}
 			// A command can only restart an installed service. Every other one belongs to the program
@@ -420,6 +440,9 @@ func (s subject) words() *strings.Replacer {
 		}
 		return strings.NewReplacer("{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
+	case s.files != nil:
+		title, detail, command := s.files.filesInWords()
+		return strings.NewReplacer("{title}", title, "{detail}", detail, "{command}", command)
 	case s.t3 != nil:
 		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
 	case s.inCodex != nil:
