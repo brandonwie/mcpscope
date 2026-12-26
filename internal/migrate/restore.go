@@ -270,6 +270,7 @@ func (r *restoration) capture(c *change) error {
 			if err := c.save(item.Kind, item.Vendor, item.OriginalPath); err != nil {
 				return err
 			}
+			c.at(item.OriginalPath).Moved = item.Moved // else a restore of this restore takes it for the settings of all work
 		}
 	}
 	for _, item := range r.files {

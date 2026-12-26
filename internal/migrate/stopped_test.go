@@ -511,6 +511,25 @@ func behindALink(t *testing.T) (s *sandbox, web, mine, undo string) {
 	return s, web, mine, s.disconnect("web-app", true).BackupID
 }
 
+// The backup of a restore did not say that such a file belongs to the repository. When somebody stopped the restore and made
+// it again, nobody could take that one back: MCPScope took the file for the settings of Codex for all work.
+func TestTheUndoOfARestoreBehindALink(t *testing.T) {
+	for _, step := range []int{3, 4} { // the receipts are back, and the settings are not
+		s, _, mine, undo := behindALink(t)
+		before := s.read(mine)
+		if !s.stopAt(step, func() { s.restore(undo) }) {
+			t.Fatal("the restore has no such step")
+		}
+		again := s.restore(undo).UndoBackupID
+		if s.read(mine) == before {
+			t.Error("the entries did not come back")
+		}
+		if s.restore(again); s.read(mine) != before {
+			t.Errorf("step %d: %s", step, s.read(mine))
+		}
+	}
+}
+
 // The owner can keep a config file in a folder of his own, with a link to it. A restore writes there too, and when it is
 // killed, a file with the access token stays there. No command looked into that folder again, and no line of MCPScope
 // hides it in his other repository.
