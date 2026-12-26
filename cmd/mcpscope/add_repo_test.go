@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -178,4 +179,15 @@ func TestAddRepoSaysWhatIsLeftToDo(t *testing.T) {
 	succeeds(t, "add-repo mobile-app --servers notion --no-render", "No config file was written. Do that with: mcpscope render --repo mobile-app\n")
 	succeeds(t, "add-repo api-server --servers notion", "through MCPScope: notion\nNew agent sessions use it.\n")
 	succeeds(t, "add-repo docs-site --servers github", "through MCPScope: linear\n", "  each agent connects to github by itself, so MCPScope has no part in it. Turn it on or off in the settings of the agents.\nNew agent sessions")
+}
+
+// An agent that leaves takes its entries with it, also one that somebody had changed.
+func TestAddRepoNamesTheChangesThatGoAway(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "render")
+	text := readFile(t, "web-app/.mcp.json")
+	writeFile(t, "web-app/.mcp.json", strings.Replace(text, `"linear": {`, `"linear": {"timeout": 30000,`, 1))
+	succeeds(t, "add-repo web-app --vendors codex", "  note: ~/web-app/.mcp.json: somebody changed the entry linear after MCPScope wrote it. Only the backup has that now.\n", "Undo with: mcpscope restore ")
 }

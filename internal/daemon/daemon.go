@@ -79,7 +79,7 @@ type serverState struct {
 	lastError       string
 	upstreamSession string
 	upstreamProto   string
-	listChanged     bool // the server tells when its tools change
+	listChanged     bool // the server tells when one of its lists changes
 	instructions    string
 	hasResources    bool
 	hasPrompts      bool
@@ -358,6 +358,7 @@ func (d *Daemon) Start() error {
 		_ = tcpLn.Close()
 		return err
 	}
+	manifest.HidePrivate(d.opts.StateDir)
 	if fi, e := os.Lstat(sockPath); e == nil {
 		if fi.Mode()&os.ModeSocket == 0 {
 			tcpLn.Close()
@@ -1054,7 +1055,7 @@ func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 		next[id] = true
 	}
 	path := killsPath(d.opts.StateDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := manifest.PrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kills-*")

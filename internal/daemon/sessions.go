@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 type scope struct{ repo, server string }
@@ -42,11 +45,13 @@ type session struct {
 	asked                 time.Time // its last request, apart from streams
 	done                  chan struct{}
 	lists                 agentLists
+	calls                 stdio.Calls
 }
 
 type subscription struct {
 	scope
 	session *session // or nil
+	number  uint64   // a newer stream has a higher one
 	counts  bool     // see mostStreams
 	short   bool     // its agent has to come back later
 	changed chan uint64
@@ -57,7 +62,8 @@ type sessionHub struct {
 	mu        sync.Mutex
 	sessions  map[string]*session
 	streams   map[*subscription]struct{}
-	most      int // see mostStreams
+	most      int    // see mostStreams
+	opened    uint64 // how many streams there were
 	seq       atomic.Uint64
 	nextSweep time.Time
 
@@ -195,6 +201,18 @@ func (h *sessionHub) use(id string, key scope, method string) (*session, bool) {
 	return s, true
 }
 
+// begin returns the context of request id. It ends with the connection, and also when the agent cancels the request:
+// most agents keep the connection open then.
+func (h *sessionHub) begin(r *http.Request, id json.RawMessage) (ctx context.Context, done func()) {
+	h.mu.Lock()
+	s := h.sessions[r.Header.Get("Mcp-Session-Id")]
+	h.mu.Unlock()
+	if s == nil { // nobody can tell whose request a notification means
+		return r.Context(), func() {}
+	}
+	return s.calls.Begin(r.Context(), id)
+}
+
 // Empty repo targets all downstream connections for a server, including stateless GETs.
 func (h *sessionHub) broadcast(key scope) {
 	h.mu.Lock()
@@ -213,20 +231,59 @@ func (h *sessionHub) broadcast(key scope) {
 			continue
 		}
 		if sub.session != nil {
+			if sub != h.newestLocked(sub.session) {
+				continue
+			}
 			sub.session.untold = false
 		}
 		// Only the most recent invalidation matters. All producers hold h.mu.
-		select {
-		case <-sub.changed:
-		default:
-		}
+		sub.next()
 		sub.changed <- seq
+	}
+}
+
+// newestLocked returns the stream on which session s hears of a change, or nil. An agent gets each message on one
+// stream only. When it has two, the older one is most often a connection that it left.
+func (h *sessionHub) newestLocked(s *session) (newest *subscription) {
+	for sub := range h.streams {
+		if sub.session == s && (newest == nil || sub.number > newest.number) {
+			newest = sub
+		}
+	}
+	return newest
+}
+
+// next takes the change that the stream did not send yet, or 0.
+func (sub *subscription) next() uint64 {
+	select {
+	case seq := <-sub.changed:
+		return seq
+	default:
+		return 0
+	}
+}
+
+// leave ends a stream. A change that its agent did not hear there comes on an older stream, or on the next one.
+func (h *sessionHub) leave(sub *subscription, lost uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.streams, sub)
+	lost = max(lost, sub.next())
+	if lost == 0 || sub.session == nil {
+		return
+	}
+	if other := h.newestLocked(sub.session); other != nil {
+		other.changed <- max(lost, other.next())
+	} else {
+		sub.session.untold = true
 	}
 }
 
 func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.Request, key scope, s *session) {
 	sub := &subscription{scope: key, session: s, counts: s != nil && oneForAll(r), changed: make(chan uint64, 1), done: make(chan struct{})}
 	h.mu.Lock()
+	h.opened++
+	sub.number = h.opened
 	short := sub.counts && !h.roomLocked(s)
 	if !short {
 		h.streams[sub] = struct{}{}
@@ -236,7 +293,8 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 		sub.changed <- s.lastChange
 	}
 	h.mu.Unlock()
-	defer func() { h.mu.Lock(); delete(h.streams, sub); h.mu.Unlock() }()
+	var lost uint64
+	defer func() { h.leave(sub, lost) }()
 	var done <-chan struct{}
 	if s != nil {
 		done = s.done
@@ -250,13 +308,14 @@ func (h *sessionHub) serve(root context.Context, w http.ResponseWriter, r *http.
 		return err == nil && rc.Flush() == nil
 	}
 	news := func(seq uint64) bool {
-		return send(fmt.Sprintf("id: %d\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq))
+		if !send(fmt.Sprintf("id: %d\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq)) {
+			lost = seq
+		}
+		return lost == 0
 	}
 	comeBack := func() {
-		select {
-		case seq := <-sub.changed:
+		if seq := sub.next(); seq != 0 {
 			news(seq)
-		default:
 		}
 		send(fmt.Sprintf("retry: %d\n\n", streamPause.Milliseconds()))
 	}

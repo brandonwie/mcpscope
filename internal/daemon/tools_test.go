@@ -281,9 +281,23 @@ done
 	}
 }
 
+// foundTools is the answer to a search.
+type foundTools struct {
+	Tools         []struct{ Server, Name string }
+	Matches       int
+	More          string
+	SkippedErrors map[string]string `json:"skipped_errors"`
+}
+
 // searchAll asks the gateway of web-app for tools. It returns their names, such as figma/get_page, and
 // what a person reads about each server that did not give all of them.
 func searchAll(t *testing.T, d *Daemon, arguments string) (names string, words map[string]string) {
+	t.Helper()
+	names, found := searchFor(t, d, arguments)
+	return names, found.SkippedErrors
+}
+
+func searchFor(t *testing.T, d *Daemon, arguments string) (names string, found foundTools) {
 	t.Helper()
 	resp, err := postMCP(d.ListenURL()+"/mcp/r/web-app/gateway", d.ownToken(), strings.NewReader(fmt.Sprintf(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpscope_search_tools","arguments":%s}}`, arguments)))
@@ -293,21 +307,18 @@ func searchAll(t *testing.T, d *Daemon, arguments string) (names string, words m
 		Result struct {
 			IsError           bool
 			Content           []struct{ Text string }
-			StructuredContent struct {
-				Tools         []struct{ Server, Name string }
-				SkippedErrors map[string]string `json:"skipped_errors"`
-			}
+			StructuredContent foundTools
 		}
 	}
 	noErr(t, json.NewDecoder(resp.Body).Decode(&reply))
 	if reply.Result.IsError {
-		return "", map[string]string{"figma": reply.Result.Content[0].Text}
+		return "", foundTools{SkippedErrors: map[string]string{"figma": reply.Result.Content[0].Text}}
 	}
 	var list []string
 	for _, tool := range reply.Result.StructuredContent.Tools {
 		list = append(list, tool.Server+"/"+tool.Name)
 	}
-	return strings.Join(list, " "), reply.Result.StructuredContent.SkippedErrors
+	return strings.Join(list, " "), reply.Result.StructuredContent
 }
 
 // search asks only for the tools of figma.
@@ -370,6 +381,64 @@ func TestGatewayReadsAllPages(t *testing.T) {
 				t.Errorf("the next search does not use the cache: %s", got)
 			}
 		})
+	}
+}
+
+// manyTools are 50 tools and, behind them, the one that has only their common name.
+func manyTools() map[string]string {
+	names := make([]string, 50)
+	for i := range names {
+		names[i] = fmt.Sprintf("search_%02d", i)
+	}
+	return map[string]string{"": page(`"a"`, names...), "a": page("", "search")}
+}
+
+// Fifty tools with longer names hid the one that an agent asked for by its name, and nothing said that there are more.
+func TestGatewaySaysWhenMoreToolsMatch(t *testing.T) {
+	d, _ := startGateways(t, map[string]*pagedServer{"figma": startPages(t, manyTools()), "notion": startPages(t, threePages())}, func(*Daemon) {})
+	for name, tc := range map[string]struct {
+		arguments string
+		first     string
+		tools     int
+		matches   int // or 0 when nobody can know it
+		more      bool
+	}{
+		"the name of a tool":    {`{"server":"figma","query":"Search","limit":100}`, "figma/search", 50, 51, true},
+		"all tools of a server": {`{"server":"figma"}`, "figma/search_00", 20, 51, true},
+		"one tool":              {`{"server":"figma","query":"search_49","limit":1}`, "figma/search_49", 1, 1, false},
+		"no tool":               {`{"server":"figma","query":"page"}`, "", 0, 0, false},
+		"every server, and the first one fills the answer":  {`{"query":"search","limit":50}`, "figma/search", 50, 0, true},
+		"every server, and nobody asked the last one":       {`{"query":"search_49","limit":1}`, "figma/search_49", 1, 0, true},
+		"every server, and the last one just has all tools": {`{"query":"page","limit":3}`, "notion/get_page", 3, 0, false},
+	} {
+		names, found := searchFor(t, d, tc.arguments)
+		first, _, _ := strings.Cut(names, " ")
+		if first != tc.first || len(found.Tools) != tc.tools || found.Matches != tc.matches || (found.More != "") != tc.more {
+			t.Errorf("%s: %d tools from %s on, %d match, %q", name, len(found.Tools), first, found.Matches, found.More)
+		}
+	}
+}
+
+// The gateway cannot start a task, so a tool that runs only as one is of no use there.
+func TestGatewayLeavesOutWhatItCannotCall(t *testing.T) {
+	d, _ := startGateway(t, startPages(t, map[string]string{"": `"result":{"tools":[{"name":"look"},
+		{"name":"export","execution":{"taskSupport":"required"}},{"name":"count","execution":{"taskSupport":"optional"}},{"name":"draw","execution":"soon"}]}`}), 0)
+	if names, found := searchFor(t, d, `{"server":"figma"}`); names != "figma/look figma/count figma/draw" || found.Matches != 3 {
+		t.Errorf("got %s, %d match", names, found.Matches)
+	}
+}
+
+// verify said that a server works when the gateway had only a part of its tools, and it counted no more than 50.
+func TestTheCheckOfTheGatewaySeesAllTools(t *testing.T) {
+	check := func(pages map[string]string) *broker.MCPProbeResult {
+		d, _ := startGateway(t, startPages(t, pages), 0)
+		return broker.ProbeGatewayMCP(t.Context(), d.ListenURL()+"/mcp/r/web-app/gateway", d.ownToken(), "figma")
+	}
+	if got := check(manyTools()); got.Error != "" || got.UpstreamToolCount != 51 {
+		t.Errorf("%d of 51 tools, %q", got.UpstreamToolCount, got.Error)
+	}
+	if got := check(map[string]string{"": page(`"a"`, "get_page")}); !strings.Contains(got.Error, "unknown cursor") {
+		t.Errorf("only the first page came: %d tools, %q", got.UpstreamToolCount, got.Error)
 	}
 }
 

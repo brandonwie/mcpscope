@@ -56,7 +56,37 @@ func (c command) parse(fs *flag.FlagSet, args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if err := c.checkEffects(fs); err != nil {
+		return err
+	}
 	return checkArgs(placeholders(c.args), fs.Args())
+}
+
+// checkEffects refuses a --confirm that the command does not know. Without that, nobody notices a typing error when
+// there is nothing to confirm.
+func (c command) checkEffects(fs *flag.FlagSet) error {
+	confirm := fs.Lookup("confirm")
+	if confirm == nil {
+		return nil
+	}
+	known := effects[c.name]
+	for _, word := range splitList(confirm.Value.String()) {
+		if !slices.Contains(known, word) {
+			return usagef("--confirm does not know %q. It takes: %s%s", word, strings.Join(known, ", "), didYouMean(word, known))
+		}
+	}
+	return nil
+}
+
+// oneOf returns the value that a command takes as its argument or with a flag. When both have one, it must be the same.
+func oneOf(args []string, flagName, value string) (string, error) {
+	if len(args) == 0 {
+		return value, nil
+	}
+	if value != "" && value != args[0] {
+		return "", usagef("%q and --%s %q are not the same. Give only one of them", args[0], flagName, value)
+	}
+	return args[0], nil
 }
 
 // parseFlags also refuses an empty value, such as from a script whose variable is not set. It never means all of

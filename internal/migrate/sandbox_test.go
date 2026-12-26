@@ -168,7 +168,9 @@ func (s *sandbox) last() BackupRecord {
 func (s *sandbox) forget(ids ...string) {
 	s.Helper()
 	for _, id := range ids {
-		s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id)))
+		if id != "" { // a restore that changed nothing has no backup
+			s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id)))
+		}
 	}
 }
 

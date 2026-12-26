@@ -442,6 +442,17 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 	}
 }
 
+// notedElsewhere reports whether a receipt of any repository has just this entry of a file. In version 0.3 a worktree with
+// an entry of its own also wrote into the main folder, and turned off there what it did not have itself.
+func notedElsewhere(stateDir, path, server, hash string) bool {
+	for key, rec := range everyReceipt(stateDir) {
+		if key == path && rec.Servers[server] == hash {
+			return true
+		}
+	}
+	return false
+}
+
 // DropExcludeLines removes lines of MCPScope from an exclude file, which the main folder of a
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such

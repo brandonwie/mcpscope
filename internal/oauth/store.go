@@ -72,7 +72,7 @@ func NewStore(stateDir string) (*Store, error) {
 	manifest.KeepPrivate(cmp.Or(stateDir, manifest.DefaultStateDir()))
 	var err error
 	if !there { // MkdirAll calls a folder that a sandbox hides, and a link to a disk that is away, a file that exists
-		if err = os.MkdirAll(dir, 0o700); err != nil {
+		if err = manifest.PrivateDir(dir); err != nil {
 			return nil, fmt.Errorf("create state dir %s: %w", dir, err)
 		}
 	}
@@ -164,7 +164,7 @@ func WithVaultLock(dir string, fn func() error) error {
 func withVaultLock(ctx context.Context, dir string, limit time.Duration, fn func() error) error {
 	_, err := os.Stat(dir)
 	if errors.Is(err, os.ErrNotExist) && gone(dir).Err == nil {
-		if err = os.MkdirAll(dir, 0700); err != nil {
+		if err = manifest.PrivateDir(dir); err != nil {
 			return err
 		}
 	}

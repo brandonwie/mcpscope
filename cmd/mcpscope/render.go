@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/term"
 )
@@ -59,6 +60,9 @@ func setupRender(fs *flag.FlagSet) action {
 			}
 			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
 			sayStopped(m, slugs...) // although the files are as they should be
+			if *repo == "" {
+				sayLeftFolders(m)
+			}
 		}
 		if err := rep.RefusedError(); err != nil {
 			return err
@@ -105,6 +109,13 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 		p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
 	}
 	sayNotes(rep.News())
+}
+
+// sayLeftFolders names what MCPScope wrote into a folder that the settings do not have any more.
+func sayLeftFolders(m *manifest.Manifest) {
+	for _, left := range migrate.LeftFolders(m, "") {
+		say("  note: %s %s\n", left.Note, left.Repair)
+	}
 }
 
 func sayNotes(notes []string) {

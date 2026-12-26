@@ -257,6 +257,30 @@ func ReceiptsDir(state string) string { return filepath.Join(state, "state", "re
 func BackupsDir(state string) string  { return filepath.Join(state, "backups") }
 func LogsDir(state string) string     { return filepath.Join(state, "logs") }
 
+// PrivateDir makes one of these folders. They hold the access token, the sign-ins with their key and the backups, and the
+// home folder of MCPScope can be in a repository: people link it, or manifest.json alone, into the one with their
+// dotfiles. So a .gitignore hides everything in it, and also itself. The home folder gets none, because the settings
+// may be shared.
+func PrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	rules := filepath.Join(dir, ".gitignore")
+	if _, err := os.Lstat(rules); errors.Is(err, os.ErrNotExist) {
+		_ = os.WriteFile(rules, []byte("*\n"), 0o600) // the folder does its work without it
+	}
+	return nil
+}
+
+// HidePrivate does the same for the folders that an earlier version made.
+func HidePrivate(state string) {
+	for _, dir := range []string{VaultDir(state), RunDir(state), filepath.Dir(ReceiptsDir(state)), BackupsDir(state), LogsDir(state)} {
+		if _, err := os.Stat(dir); err == nil {
+			_ = PrivateDir(dir)
+		}
+	}
+}
+
 // KeepPrivate closes the folders of MCPScope for everybody but their owner, also those that were there before with
 // other rights. A folder behind a link belongs to the person, and so does the home folder: they stay as they are.
 func KeepPrivate(stateDir string) {
@@ -316,12 +340,17 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
 	var b [32]byte
 	rand.Read(b[:])
-	return KeepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]))
+	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
 }
 
 // KeepLocalToken publishes this token as a fully written file when there is none. It never replaces
-// the token of somebody else, and returns the one that counts.
+// the token of somebody else, and returns the one that counts. It does not make the folder again: somebody
+// can remove that at any moment, and it must not come back by itself.
 func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
+	return keepLocalToken(stateDir, explicitPath, token, false)
+}
+
+func keepLocalToken(stateDir, explicitPath, token string, makeFolder bool) (string, error) {
 	path, err := tokenPath(stateDir, explicitPath)
 	if err != nil {
 		return "", err
@@ -339,8 +368,14 @@ func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	if makeFolder {
+		private := PrivateDir
+		if explicitPath != "" { // that can be a folder with other files
+			private = func(dir string) error { return os.MkdirAll(dir, 0o700) }
+		}
+		if err = private(dir); err != nil {
+			return "", err
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".local-token-*")
 	if err != nil {
@@ -455,7 +490,7 @@ func Save(path string, m *Manifest) error {
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
+	encoded = append(knownBefore(string(encoded)), '\n')
 	if err := CheckNoSecrets(string(encoded)); err != nil {
 		return fmt.Errorf("refusing to write manifest containing secret pattern: %w", err)
 	}
@@ -972,8 +1007,7 @@ func CheckNoSecrets(raw string) error {
 		key := strings.ToLower(raw[loc[2]:loc[3]])
 		sep := raw[loc[4]:loc[5]]
 		val := strings.Trim(raw[loc[6]:loc[7]], `"'`)
-		// The settings of a repository or a server with such a name. What is in them comes next.
-		if strings.TrimSpace(raw[loc[4]:loc[6]]) == ":" && raw[loc[6]] == '{' {
+		if namesSettings(raw, loc) { // what is in them comes next
 			continue
 		}
 		if safePlaceholderValues[strings.ToLower(val)] {
@@ -998,6 +1032,24 @@ func CheckNoSecrets(raw string) error {
 		return fmt.Errorf("the value of %q looks like a secret; write a reference such as ${NAME} instead", key)
 	}
 	return nil
+}
+
+// namesSettings reports whether a match of kvSecretRe is the name of a repository or a server, with its settings behind it.
+func namesSettings(raw string, loc []int) bool {
+	return strings.TrimSpace(raw[loc[4]:loc[6]]) == ":" && raw[loc[6]] == '{'
+}
+
+// knownBefore writes the last letter of such a name as its number. JSON says the same with it, but the versions before 0.4
+// take the name for that of a key, and they refuse the whole file. Then nothing works after a way back.
+func knownBefore(raw string) (text []byte) {
+	at := 0
+	for _, loc := range kvSecretRe.FindAllStringSubmatchIndex(raw, -1) {
+		if last := loc[3] - 1; namesSettings(raw, loc) {
+			text = fmt.Appendf(append(text, raw[at:last]...), `\u%04x`, raw[last])
+			at = last + 1
+		}
+	}
+	return append(text, raw[at:]...)
 }
 
 // CheckNoSecretsKeyValue validates an individual env/header key-value pair.

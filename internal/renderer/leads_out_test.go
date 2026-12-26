@@ -134,7 +134,7 @@ func TestAFileInAFolderWithTheGitFolderOfAnotherOne(t *testing.T) {
 	r := newSharedRepo(t)
 	r.write("../copy/.git", "gitdir: ../web-app/.git\n")
 	r.write("../copy/.mcp.json", "{}")
-	if why := whyShared(filepath.Join(r.home, "copy", ".mcp.json")); !strings.Contains(why, "leads into the Git folder of") {
+	if why := WhyShared(filepath.Join(r.home, "copy", ".mcp.json")); !strings.Contains(why, "leads into the Git folder of") {
 		t.Errorf("the access token would go into it: %q", why)
 	}
 }

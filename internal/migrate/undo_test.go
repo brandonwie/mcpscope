@@ -55,6 +55,16 @@ func (s *sandbox) asVersion03(id string) {
 			}
 		}
 	})
+	s.must(os.RemoveAll(filepath.Join(backupsRoot(s.state), id, notesFile)))
+}
+
+// forgetInReceipts removes what version 0.3 did not know from the receipts of the config files.
+func (s *sandbox) forgetInReceipts(key string) {
+	s.Helper()
+	files, _ := filepath.Glob(filepath.Join(s.state, "state", "receipts", "*.json"))
+	for _, file := range files {
+		s.write(file, strings.ReplaceAll(s.read(file), `"`+key+`"`, `"later_`+key+`"`))
+	}
 }
 
 // says fails when the report of a restore has no sentence with all words.
@@ -378,8 +388,10 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 			login := s.worktree(web, "web-app-login")
 			id := tc.change(s, web, login)
 			before := s.files()
-			if rep := s.restore(s.restore(id).UndoBackupID); len(rep.Skipped) != 0 {
-				t.Errorf("%q", rep.Skipped)
+			if undo := s.restore(id).UndoBackupID; undo != "" { // else nothing was left to restore
+				if rep := s.restore(undo); len(rep.Skipped) != 0 {
+					t.Errorf("%q", rep.Skipped)
+				}
 			}
 			s.same("after the undo", s.files(), before)
 			check, err := renderer.Render(s.settings(), renderer.Options{StateDir: s.state, CheckOnly: true})
@@ -577,6 +589,49 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 			t.Errorf("notion is open to %q again", got)
 		}
 	})
+	t.Run("servers with later settings", func(t *testing.T) {
+		s := newSandbox(t)
+		m := catalog("notion")
+		limited := m.Servers["notion"]
+		limited.Vendors = []string{"claude"}
+		m.Servers["notion"] = limited
+		s.save(m)
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+linearEntry+`}}`)
+		codex := func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} }
+		id := s.connect(web, with("notion"), takeover, codex).BackupID
+		s.asVersion03(id)
+		m = s.settings()
+		limited.Vendors = []string{"claude", "opencode"} // not by the connect, which had other agents
+		m.Servers["notion"] = limited
+		linear := m.Servers["linear"]
+		linear.Vendors = []string{"claude"}
+		m.Servers["linear"] = linear
+		s.save(m)
+
+		rep := s.restore(id)
+		if got := s.settings(); len(got.Repos) != 0 || !sameJSON(got.Servers, m.Servers) {
+			t.Errorf("the settings are %+v, and not %+v", got.Servers, m.Servers)
+		}
+		s.says(rep, "MCPScope still has the server linear, because its settings changed since then.")
+	})
+	t.Run("an import of a server with later settings", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		claude := filepath.Join(s.home, ".claude.json")
+		s.write(claude, `{"mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"X-Api-Key": "key-1"}}}}`)
+		id := s.importSentry(claude)
+		s.asVersion03(id)
+		m := s.settings()
+		sentry := m.Servers["sentry"]
+		sentry.Vendors = []string{"claude"}
+		m.Servers["sentry"] = sentry
+		s.save(m)
+		s.says(s.restore(id), "MCPScope still has the server sentry, because its settings changed since then.")
+		if got := s.settings().Servers["sentry"]; !sameJSON(got, sentry) {
+			t.Errorf("sentry is %+v", got)
+		}
+	})
 	t.Run("connect over a plugin that Git shares", func(t *testing.T) {
 		s := newSandbox(t)
 		s.save(catalog("notion"))
@@ -621,6 +676,20 @@ func TestBackupsOfVersion03FollowTheSameRules(t *testing.T) {
 		}
 		if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(rep.Skipped)), want) {
 			t.Errorf("%q, want %q", rep.Skipped, want)
+		}
+	})
+	t.Run("connect over a file of OpenCode", func(t *testing.T) { // nobody noted the group that MCPScope made there
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		opencode, before := filepath.Join(web, ".opencode", "opencode.json"), `{"theme":"x","mcp":{"notion":{"type":"remote","url":"https://mcp.notion.com/mcp"}}}`
+		s.write(opencode, before)
+		id := s.connect(web, with("notion"), takeover).BackupID
+		s.asVersion03(id)
+		s.forgetInReceipts("made_objects")
+		s.restore(id)
+		if text := s.read(opencode); text != before {
+			t.Errorf("the file is %s", text)
 		}
 	})
 	for name, since := range map[string]bool{"connect over another folder with the same name": false, "and that folder was disconnected since then": true} {

@@ -513,6 +513,9 @@ func TestARestoreLeavesTheFolderOfAnotherRepository(t *testing.T) {
 				if s.same("the other folder", s.tree(login), before); !slices.Equal(rep.Skipped, want) {
 					t.Errorf("%q, want %q", rep.Skipped, want)
 				}
+				if rep.UndoBackupID == "" { // nothing was left to restore
+					return
+				}
 				if rep = s.undo(rep.UndoBackupID); len(rep.Skipped) != 0 {
 					t.Errorf("after the undo: %q", rep.Skipped)
 				}

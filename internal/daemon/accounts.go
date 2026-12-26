@@ -73,7 +73,9 @@ func (l *learned[V]) set(path, id string, value V) (changed bool) {
 		delete(l.values, id)
 	}
 	raw, _ := json.Marshal(l.values)
-	_ = os.Mkdir(filepath.Dir(path), 0o700)
+	if dir := filepath.Dir(path); os.Mkdir(dir, 0o700) == nil {
+		_ = manifest.PrivateDir(dir)
+	}
 	if err := os.WriteFile(path+".new", raw, 0o600); err == nil {
 		_ = os.Rename(path+".new", path)
 	}

@@ -323,3 +323,16 @@ func TestOpenNamesAPlaceInTheApp(t *testing.T) {
 		}
 	}
 }
+
+// The words of the report are for programs.
+func TestRenderNamesAFolderThatIsGone(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	if err := os.Rename(filepath.Join(home, "docs-site"), filepath.Join(home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	out := succeeds(t, "render --repo docs-site", "folder is missing  docs-site  all agents  ~/docs-site")
+	if strings.Contains(out, "  all  ") {
+		t.Errorf("a word of the report is in the text:\n%s", out)
+	}
+}

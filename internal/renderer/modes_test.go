@@ -142,7 +142,7 @@ func TestTheLookAtTheFileComesLast(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := errors.New("stop")
-	err := writeFile(path, []byte("new"), 0o600, true, func() error {
+	err := writeFile(path, []byte("new"), 0o600, false, true, func() error {
 		if got := files(); !slices.Equal(got, []string{"new", "old"}) {
 			t.Errorf("the new text is not ready yet: %q", got)
 		}

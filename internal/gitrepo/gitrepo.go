@@ -55,6 +55,25 @@ func Locate(dir string) (Place, error) {
 	}
 }
 
+// Bare returns the bare repository that dir is or is in, or "". Locate finds no working tree there, unless the repository is
+// a part of one.
+func Bare(dir string) string {
+	top, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(top, "HEAD")); err == nil && isBare(top) {
+			return top
+		}
+		parent := filepath.Dir(top)
+		if parent == top {
+			return ""
+		}
+		top = parent
+	}
+}
+
 // Below returns the way from the root of the working tree to a folder in it, as Git writes it, and "" for the root. The
 // disk can also take other letters for this folder, or another form of a letter with an accent.
 func (p Place) Below(dir string) (string, error) {

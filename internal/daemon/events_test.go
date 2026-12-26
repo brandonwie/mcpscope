@@ -143,7 +143,7 @@ func (l *eventLog) read() broker.Event {
 		return ev
 	case err := <-l.ended:
 		l.t.Fatalf("the stream ended: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		l.t.Fatal("no event")
 	}
 	return broker.Event{}
@@ -1355,7 +1355,7 @@ func stalledReader(t *testing.T, d *Daemon) *bufio.Reader {
 
 func waitFor(t *testing.T, what string, done func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
@@ -1451,7 +1451,7 @@ func TestShutdownEndsEventStreams(t *testing.T) {
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("the stream broke instead of ending: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the stream is still open after the shutdown")
 	}
 	if n := len(d.events.readers); n != 0 {

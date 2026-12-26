@@ -66,6 +66,8 @@ func (f *folder) findObstacles() {
 			f.block("Install Git first, because MCPScope needs it to keep its files out of your commits.")
 		} else if r.git.Err != nil {
 			f.block(fmt.Sprintf("Git gives no answer for %s: %v.", f.folderName(r.dir), r.git.Err))
+		} else {
+			f.block(f.cannotHide(r.dir))
 		}
 		for _, own := range ownFiles {
 			if !slices.Contains(f.agents(), own.agent) {
@@ -128,6 +130,17 @@ func (f *folder) block(reason string) {
 	if f.inWay == "" {
 		f.inWay = reason
 	}
+}
+
+// cannotHide says that MCPScope may not write the lines that hide its files from Git, or "". A connected folder has them.
+func (f *folder) cannotHide(dir string) string {
+	path, line, err := renderer.ExcludeFile(dir, "claude")
+	text, _ := os.ReadFile(path)
+	open := renderer.OpenFolder(path)
+	if err != nil || f.InManifest || open == "" || renderer.WithLines(string(text), line) == string(text) {
+		return ""
+	}
+	return fmt.Sprintf("MCPScope may not write into %s, where it hides its files from Git. Allow it with: `%s`.", words.Path(path), open)
 }
 
 func (f *folder) folderName(dir string) string {
@@ -209,7 +222,13 @@ func (f *folder) unusable(path, agent string) string {
 func (f *folder) connectInstead() string {
 	main, inRoot := words.Path(f.MainWorktree), f.inGitRoot()
 	slug, repo := connectedAt(f.m, f.MainWorktree)
+	bare := ""
+	if f.GitRoot == "" {
+		bare, _ = renderer.BareRepository(f.m, f.RepoPath)
+	}
 	switch {
+	case bare != "":
+		return "This folder is " + bare + "."
 	case scanner.HoldsHome(f.RepoPath):
 		return "This is your home folder. Its settings belong to all your projects."
 	case f.GitRoot == "" && f.borrowed() != "":
@@ -246,13 +265,7 @@ func (f *folder) borrowed() string {
 }
 
 // lostRepository says how to bring a worktree back whose repository somebody moved, or "".
-func (f *folder) lostRepository() string {
-	gitDir := gitrepo.ReadPath(filepath.Join(f.RepoPath, ".git"), "gitdir:")
-	if gitDir == "" {
-		return ""
-	}
-	return fmt.Sprintf("Git looks for it at %s. Run this in the folder where the repository is now: `git worktree repair %s`.", words.Path(gitDir), words.ShellPath(f.RepoPath))
-}
+func (f *folder) lostRepository() string { return renderer.LostRepository(f.RepoPath) }
 
 // canOnlyLook reports whether a folder outside Git has servers that a read-only connect would show.
 // Below a home folder that is in Git, a connect takes the folder for a part of that one.
