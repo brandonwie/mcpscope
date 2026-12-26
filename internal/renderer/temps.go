@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -83,7 +84,7 @@ func RemoveTemps(opts Options, dirs ...string) {
 		places = append(places, writtenIn(dir)...)
 	}
 	for _, path := range tempsIn(places...) {
-		_ = os.RemoveAll(path)
+		_ = removeAll(path)
 	}
 }
 
@@ -92,11 +93,11 @@ func RemoveTemps(opts Options, dirs ...string) {
 func RemoveFolder(path string, ready func(folder string) error) error {
 	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
 	if err != nil {
-		return err
+		return FileError(path, err)
 	}
 	folder := filepath.Join(tmp, filepath.Base(path))
 	if err := os.Rename(path, folder); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+		return errors.Join(FileError(path, err), os.Remove(tmp))
 	}
 	if err := ready(folder); err != nil {
 		if os.Rename(folder, path) == nil {
@@ -105,10 +106,23 @@ func RemoveFolder(path string, ready func(folder string) error) error {
 		kept := strings.TrimSuffix(tmp, ".tmp") + "-kept.tmp" // Git does not see it, and tempName does not fit
 		return errors.Join(fmt.Errorf("somebody made a new one at the same time, so the old one is in %s now", Tilde(kept)), os.Rename(tmp, kept))
 	}
-	if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
-		_ = os.RemoveAll(tmp)
-	}
+	_ = removeAll(tmp)
 	return nil
+}
+
+// removeAll removes what has a name of tempName. A second time helps when a program that has the folder open writes into it
+// at the same moment, or when the owner has a read-only folder in it.
+func removeAll(path string) error {
+	if os.RemoveAll(path) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(inside string, entry fs.DirEntry, _ error) error {
+		if entry != nil && entry.IsDir() {
+			_ = os.Chmod(inside, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // removeTemps does this for some folders, and tells it.
@@ -125,7 +139,7 @@ func (r *reconciler) removeTemps(dirs ...string) error {
 		if err := r.stopped(); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := removeAll(path); err != nil {
 			_ = r.action("all", path, "kept", why+", and MCPScope cannot remove it ("+err.Error()+")")
 			continue
 		}
