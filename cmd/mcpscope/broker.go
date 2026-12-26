@@ -56,6 +56,9 @@ func setupBroker(fs *flag.FlagSet) action {
 		if verb == "login" {
 			return login(*path, id, *noBrowser, *asJSON)
 		}
+		if id, err = accountID(*path, catalogName(m, id)); err != nil { // the service would delete a stored key
+			return err
+		}
 		return logout(*path, id, *asJSON)
 	}
 }

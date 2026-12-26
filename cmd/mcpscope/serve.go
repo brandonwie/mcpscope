@@ -17,7 +17,6 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/daemon"
 	"github.com/brandonwie/mcpscope/internal/manifest"
-	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/stdioshim"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
@@ -32,9 +31,7 @@ func setupServe(fs *flag.FlagSet) action {
 			return err
 		}
 		d, err := daemon.New(daemon.Options{ManifestPath: *path, StateDir: *stateDir, ListenAddr: *listen, SocketPath: *socket})
-		if keys := oauth.FindDamage(*stateDir); err != nil && keys.Err != nil {
-			return fmt.Errorf("%s. %s: %s (%w)", keys.Why, keys.Way, keys.Command, keys.Err)
-		} else if err != nil {
+		if err != nil {
 			return err
 		}
 		if err := d.Start(); err != nil {
@@ -46,6 +43,7 @@ func setupServe(fs *flag.FlagSet) action {
 		stopped := make(chan os.Signal, 2)
 		signal.Notify(stopped, syscall.SIGINT, syscall.SIGTERM)
 		<-stopped
+		signal.Stop(stopped) // a second Ctrl-C waits for nothing
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return d.Shutdown(ctx)
@@ -100,7 +98,7 @@ func whoListens(at *net.OpError) string {
 }
 
 func setupStdioShim(fs *flag.FlagSet) action {
-	o := stdioshim.Options{Version: version.Version}
+	var o stdioshim.Options
 	fs.StringVar(&o.Repo, "repo", "", "`repo` that the agent works in, by name")
 	fs.StringVar(&o.Server, "server", "", "`server` that the command starts")
 	fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest `file`")

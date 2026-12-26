@@ -140,6 +140,7 @@ type connection struct {
 	left   []string            // agents that MCPScope writes no config for any more, and that have some
 	prune  []pruning
 	stops  []*stopped // the changes before this one that somebody stopped
+	backup *change    // of this change, as soon as it begins
 }
 
 // adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock. The
@@ -325,10 +326,14 @@ func (c *connection) renderOptions() renderer.Options {
 	if codexDir == "" && os.Getenv("CODEX_HOME") == "" && c.HomeDir != "" {
 		codexDir = filepath.Join(c.HomeDir, ".codex")
 	}
-	return renderer.Options{
+	opts := renderer.Options{
 		RepoFilter: c.folder.Name, StateDir: c.StateDir, ClaudeConfigDir: claudeDir, CodexHome: codexDir,
-		Takeover: c.TakeoverForeign, EnsureExclude: true,
+		Takeover: c.TakeoverForeign, Fallback: c.ClaudeLocalFallback && !c.was.ClaudeLocalFallback, EnsureExclude: true,
 	}
+	if c.backup != nil {
+		opts.Writing = c.backup.writing
+	}
+	return opts
 }
 
 // checkFiles finds the files that MCPScope may not write, before anything is written.
@@ -349,10 +354,13 @@ func (c *connection) checkFiles() error {
 		switch {
 		case strings.HasPrefix(a.Status, "refused"):
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
-			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
+			review = review || !c.TakeoverForeign && strings.HasSuffix(a.Repair, "--takeover-foreign")
 		case a.IsNews() && !c.DryRun: // writeFiles names the backup too
-		case a.Detail != "":
-			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
+		case a.Detail != "" && (!a.Exposed || a.Status == "unchanged" && slices.Contains(c.repo.Vendors, a.Vendor)): // connecting does the others
+			if a.Exposed && strings.HasPrefix(a.Repair, "mcpscope adopt ") { // This is that command. Only the part for a person is left.
+				a.Repair = "mcpscope render --repo " + c.folder.Name
+			}
+			c.rep.Notes = append(c.rep.Notes, strings.TrimSpace(renderer.Tilde(a.Path)+": "+a.Detail+". "+a.Advice()))
 		}
 	}
 	err = rendered.RefusedError()
@@ -373,9 +381,9 @@ func fileNote(a renderer.Action) FileNote {
 // that ends the work for some agents of its old entry, because connecting again could choose
 // others. A new entry goes away again with a disconnect.
 func (c *connection) saveReadOnly() (err error) {
-	save := func() error { return manifest.Save(c.ManifestPath, c.m) }
+	save := func(*change) error { return manifest.Save(c.ManifestPath, c.m) }
 	if !c.folder.Known || len(c.was.Vendors) == 0 {
-		err = save()
+		err = save(nil)
 	} else {
 		c.rep.BackupID, err = withBackup(c.StateDir, c.record("read_only"), func(b *change) error {
 			if err := b.save("manifest", "", c.ManifestPath); err != nil {
@@ -432,7 +440,6 @@ func (c *connection) save() error {
 			if err := b.save("global_config", p.agent, p.path); err != nil {
 				return err
 			}
-			b.at(p.path).Removed = p.entries
 		}
 		return b.plan(c.m)
 	}, c.write)
@@ -446,7 +453,8 @@ func (c *connection) save() error {
 // write makes the change. The settings come before the config files: an entry there that leads to a
 // server that MCPScope does not know is dead, and the next connect would remove it. The global configs
 // come last: their servers go away only when MCPScope answers for them.
-func (c *connection) write() error {
+func (c *connection) write(backup *change) error {
+	c.backup = backup
 	return inOrder(
 		c.takeReceipts,
 		func() error { return manifest.Save(c.ManifestPath, c.m) },

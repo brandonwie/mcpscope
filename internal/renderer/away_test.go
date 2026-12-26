@@ -1,9 +1,12 @@
 package renderer
 
 import (
+	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,6 +180,67 @@ func TestAWorktreeThatIsRemovedLeavesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app.json")); !os.IsNotExist(err) {
 		t.Error("the receipts stayed", err)
+	}
+}
+
+// When the computer goes down while Git writes one of its small files, the file can be empty later, and Git does not work
+// in that worktree until somebody repairs it. MCPScope called the repository clean, and showed the files there to Git, with
+// the access token in them.
+func TestAWorktreeThatGitCannotRead(t *testing.T) {
+	const meta = "web-app/.git/worktrees/web-app-login/"
+	for name, c := range map[string]struct {
+		file, text string
+		mode       os.FileMode
+		stays      bool // the entries, because Git cannot say what it shares
+		repair     bool // MCPScope knows the command for it
+	}{
+		"no way to the shared folder":     {meta + "commondir", "", 0o644, true, true},
+		"nobody may read it":              {meta + "commondir", "../..\n", 0, true, true},
+		"no branch":                       {meta + "HEAD", "", 0o644, true, false},
+		"no way to the worktree":          {meta + "gitdir", "", 0o644, false, false},
+		"no way to the repository at all": {"web-app-login/.git", "", 0o644, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.mode == 0 && os.Geteuid() == 0 {
+				t.Skip("root may read everything")
+			}
+			r := newSharedRepo(t)
+			worktree, file := filepath.Join(r.home, "web-app-login"), filepath.Join(r.home, c.file)
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+			exclude := r.read(".git/info/exclude")
+			r.render(Options{})
+			was, err := os.ReadFile(file)
+			r.must(errors.Join(err, os.WriteFile(file, []byte(c.text), 0o644), os.Chmod(file, c.mode)))
+			rep, err := Render(r.m, Options{EnsureExclude: true})
+			r.must(err)
+			repair := rep.Actions[slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Repair != "" || !c.repair })].Repair
+			rep, err = CleanRepo(r.m, "web-app")
+			r.must(err)
+			for _, rel := range r.configs {
+				_, err := os.Stat(filepath.Join(worktree, rel))
+				named := slices.ContainsFunc(rep.Actions, func(a Action) bool {
+					return strings.HasPrefix(filepath.Join(worktree, rel), a.Path) && strings.HasSuffix(a.Detail, ", so the entries of MCPScope stay in it")
+				})
+				if (err == nil) != c.stays || named != c.stays || rep.Refused != c.stays {
+					t.Errorf("%s: %v %+v", rel, err, rep)
+				}
+			}
+			if !c.repair {
+				r.must(os.WriteFile(file, was, 0o644))
+			} else if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil {
+				t.Errorf("%s: %v %s", repair, err, out)
+			}
+			if files := r.shown(worktree); len(files) > 0 {
+				t.Errorf("Git works again, and it sees the access token in %v", files)
+			}
+			r.clean()
+			if text := r.read(".git/info/exclude"); text != exclude || r.record() != "" {
+				t.Errorf("at the end: %q %s", text, r.record())
+			}
+			if out, err := exec.Command("git", "-C", worktree, "status", "--short").CombinedOutput(); err != nil || len(out) > 0 {
+				t.Errorf("%v %s", err, out)
+			}
+		})
 	}
 }
 

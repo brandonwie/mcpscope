@@ -41,7 +41,9 @@ func TestAgentsOfARepository(t *testing.T) {
 		t.Errorf("Codex has to keep only its own server:\n%s", text)
 	}
 
-	succeeds(t, "agents claude agy opencode", "web-app has exactly these agents already, so nothing changed.")
+	for _, line := range []string{"agents claude agy opencode", "agents claude, agy , opencode"} {
+		succeeds(t, line, "web-app has exactly these agents already, so nothing changed.")
+	}
 	res := decode[struct {
 		Repo                   string
 		Agents, Added, Removed []string
@@ -164,6 +166,9 @@ func TestAgentsThatCannotCome(t *testing.T) {
 
 	git(t, "docs-site", "add", "-f", ".mcp.json")
 	succeeds(t, "agents codex --repo docs-site", "Claude Code loses them in new sessions. Its own servers stay.\n  But Claude Code still reads ~/docs-site/.mcp.json: Git tracks this file")
+	refuses(t, "agents claude codex --repo docs-site", "~/docs-site/.mcp.json: Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it. "+
+		"Repair it with: git -C ~/docs-site rm --cached -f .mcp.json && mcpscope adopt ~/docs-site\nTo leave Claude Code out: mcpscope agents codex --repo docs-site")
+	writeFile(t, "docs-site/.mcp.json", `{"mcpServers":{}}`)
 	const local = "mcpscope adopt ~/docs-site --vendors claude,codex --claude-local-fallback"
 	refuses(t, "agents claude codex --repo docs-site", "~/docs-site/.mcp.json: Git tracks this file, so MCPScope does not change it.",
 		"\nTo leave Claude Code out: mcpscope agents codex --repo docs-site\nTo use your own Claude Code settings instead of the shared file: "+local)

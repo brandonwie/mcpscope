@@ -1,0 +1,48 @@
+import MCPScopeCore
+import SwiftUI
+
+/// Adds a server to the catalog by hand.
+public struct AddServerSheet: View {
+    @Environment(AppStore.self) private var store
+    @State private var draft: ServerDraft
+
+    public init(draft: ServerDraft = ServerDraft()) { _draft = State(initialValue: draft) }
+
+    public var body: some View {
+        FormSheet(title: "Add a server", explanation: "It is off everywhere until you turn it on in a repository.",
+                  button: "Add", item: .server(draft.server.name),
+                  missing: (draft.kind == .remote && draft.usesKey ? store.keyObstacle : nil) ?? draft.problem(names: store.servers.map(\.name)),
+                  submit: { await store.addServer(draft).value }) {
+            Section {
+                Picker("Kind", selection: $draft.kind) {
+                    Text("Remote").tag(ServerDraft.Kind.remote)
+                    Text("On This Mac").tag(ServerDraft.Kind.local)
+                }
+                .pickerStyle(.segmented)
+                TextField("Name", text: $draft.name, prompt: Text("notion"))
+                if draft.kind == .remote {
+                    TextField("Address", text: $draft.address, prompt: Text("https://mcp.notion.com/mcp"))
+                } else {
+                    TextField("Command", text: $draft.command, prompt: Text("npx -y @playwright/mcp"), axis: .vertical)
+                        .lineLimit(1...5)
+                        .font(.body.monospaced())
+                }
+            } footer: {
+                if draft.kind == .local {
+                    Text("As you would type it in a terminal. Environment values can stand in front of it, such as LOG_LEVEL=debug.")
+                }
+            }
+            if draft.kind == .remote {
+                Section {
+                    Toggle("It wants a key instead of a sign-in", isOn: $draft.usesKey)
+                    if draft.usesKey {
+                        TextField("Header", text: $draft.keyHeader)
+                        SecureField("Key", text: $draft.key)
+                    }
+                } footer: {
+                    if draft.usesKey, let hint = KeyHint.text(header: draft.keyHeader, key: draft.key) { Text(hint) }
+                }
+            }
+        }
+    }
+}

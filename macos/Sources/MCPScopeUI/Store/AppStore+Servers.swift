@@ -41,13 +41,13 @@ extension AppStore {
         let isOnlyMode = before?.enabled == on && exposure != nil
         let undo = SwitchUndo(
             text: isOnlyMode
-                ? "\(server) is \(exposure == .gateway ? "live" : "in new sessions") in \(repo)"
+                ? "\(server) is \(exposure == .gateway ? "live" : "for new sessions") in \(repo)"
                 : "\(server) is \(on ? "on" : "off") in \(repo)",
             item: item,
             before: .server(server, repo: repo, wasOn: before?.enabled, exposure: before?.exposure.flatMap(Exposure.init))
         )
         remember(undo)
-        newSessionSwitches.remove(key)
+        let wasWaiting = newSessionSwitches.remove(key) != nil
         return change(item, failure: "Could not turn \(server) \(on ? "on" : "off") in \(repo)", edit: {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
         }) { [self] in
@@ -56,9 +56,11 @@ extension AppStore {
                                                       approveStdio: approvesCommand)
                 guard result.appliesTo != "live" else { return }
                 newSessionSwitches.insert(key)
-                if lastSwitch?.id == undo.id, !isOnlyMode { lastSwitch?.text += " from the next session" }
+                if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
             } catch {
                 forget(undo)
+                // An earlier switch still waits for the next session, and the row can offer "Use Now" again.
+                if wasWaiting { newSessionSwitches.insert(key) }
                 throw error
             }
         }
@@ -94,6 +96,7 @@ extension AppStore {
     @discardableResult
     public func testConnection(of server: String, in repo: String, includingPause: Bool = false) -> Task<Void, Never> {
         let key = ServerInRepo(server: server, repo: repo)
+        beginTest(key)
         guard includingPause else {
             return load(\.[test: key]) { [backend] in
                 try await backend.verify(repo: repo, server: server, killTest: false)
@@ -101,9 +104,13 @@ extension AppStore {
         }
         self[test: key].isLoading = true
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
-            defer { self[test: key].isLoading = false }
+            defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
             do {
-                self[test: key].value = try await backend.verify(repo: repo, server: server, killTest: true)
+                let report = try await backend.verify(repo: repo, server: server, killTest: true)
+                // The status can still say that the server is paused. That is no reason to forget the result.
+                await reload().value
+                beginTest(key)
+                self[test: key].value = report
                 self[test: key].error = nil
             } catch {
                 self[test: key].error = describe(error)
@@ -113,15 +120,88 @@ extension AppStore {
     }
 
     /// The last test of this server in this repo. `value.ok` says if it works, `value.failures` why not.
-    /// A test that could not run at all has an `error`.
+    /// A test that could not run at all has an `error`. The result goes away when the switch, a pause, the
+    /// sign-in, the agents, the config files or the service change after the test.
     public func connectionTest(of server: String, in repo: String) -> Loadable<VerifyReport> {
-        self[test: ServerInRepo(server: server, repo: repo)]
+        guard let test = connectionTests[ServerInRepo(server: server, repo: repo)],
+              test.state != nil || test.result.isLoading else { return Loadable() }
+        return test.result
     }
 
     subscript(test key: ServerInRepo) -> Loadable<VerifyReport> {
-        get { connectionTests[key] ?? Loadable() }
-        set { connectionTests[key] = newValue }
+        get { connectionTests[key]?.result ?? Loadable() }
+        set { connectionTests[key, default: ConnectionTest()].result = newValue }
     }
+
+    private func beginTest(_ key: ServerInRepo) {
+        connectionTests[key, default: ConnectionTest()].state = testedState(of: key)
+    }
+
+    private func testedState(of key: ServerInRepo) -> TestedState? {
+        guard let repo = repo(key.repo), let server = repo.servers.first(where: { $0.name == key.server }) else { return nil }
+        return TestedState(
+            service: snapshot?.brokerReachable == true ? snapshot?.instanceID ?? "" : nil,
+            agents: Set(repo.vendors), isMissing: repo.isMissing, isOn: server.enabled, isLive: server.isGateway,
+            isPaused: server.isPaused, isSignedOut: [.required, .secretMissing].contains(server.signIn),
+            isUnknown: server.isUnknownToService,
+            command: "\(server.effectiveStdioMode) \(server.commandPreview)"
+        )
+    }
+
+    /// Drops the results whose state is gone. The old state can come back, for example after Undo, but the
+    /// test did not see what happened in between.
+    func forgetOldTests() {
+        for (key, test) in connectionTests where test.state != testedState(of: key) { forgetTest(key) }
+    }
+
+    /// Drops the results that a change makes old although the status does not show the change, such as a new
+    /// key or new config files.
+    package func forgetTests(after change: PendingItem) {
+        for key in connectionTests.keys {
+            switch change {
+            case let .repo(id) where isRepo(key.repo, id): forgetTest(key)
+            case .server(key.server), .backup, .global(.configFiles), .global(.importing), .global(.migration), .global(.service):
+                forgetTest(key)
+            default: break
+            }
+        }
+        switch change {
+        case let .repo(id): refusedFiles = refusedFiles.filter { !isRepo($0.key, id) }
+        case .backup, .global(.migration): refusedFiles = [:]
+        default: break
+        }
+    }
+
+    /// A repo that the user connects again goes by its folder.
+    private func isRepo(_ slug: String, _ id: String) -> Bool {
+        id == slug || id == repo(slug)?.fullPath
+    }
+
+    /// Also ends a test that still runs, because its answer would be about the old state. Only the pause test
+    /// goes on: it changes something and must take that back.
+    private func forgetTest(_ key: ServerInRepo) {
+        guard let test = connectionTests[key] else { return }
+        guard test.result.isLoading else { return connectionTests[key] = nil }
+        guard test.state != nil else { return }
+        connectionTests[key] = ConnectionTest(result: Loadable(isLoading: true))
+        cancelLoad(\.[test: key])
+    }
+}
+
+/// A connection test, and the state that it looked at.
+struct ConnectionTest {
+    var result = Loadable<VerifyReport>()
+    /// Nil when this state is gone. Then the result says nothing any more.
+    var state: TestedState?
+}
+
+/// What the status says about everything that a connection test depends on.
+struct TestedState: Equatable {
+    /// The run of the service, or nil while it does not answer.
+    let service: String?
+    let agents: Set<String>
+    let isMissing, isOn, isLive, isPaused, isSignedOut, isUnknown: Bool
+    let command: String
 }
 
 extension RepoServerRow {
@@ -159,6 +239,13 @@ extension AppStore {
             || repos.contains { $0.servers.contains { $0.name == server && $0.isGateway } }
     }
 
+    /// Why the service can do nothing now, such as pause or test a server. Nil while it answers. Disable the
+    /// controls for that, and give this as their help.
+    public var serviceObstacle: String? {
+        // An older state in which the service runs is the best that anybody knows.
+        !isServiceStarting && snapshot?.brokerReachable == true ? nil : "\(serviceState.title)."
+    }
+
     /// Opens the browser to sign in to a remote server. One sign-in serves every repo and every agent.
     ///
     /// `isSigningIn(to:)` is true until the user has finished in the browser. Then the server row shows
@@ -166,15 +253,36 @@ extension AppStore {
     @discardableResult
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
+            try checkKeyStore()
             let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
-            // The address comes from the remote server, so it must open nothing but the browser.
-            if start.browserOpened == false, let page = start.authURL.flatMap(URL.init(string:)),
-               ["https", "http"].contains(page.scheme?.lowercased()) {
-                host?.open(page)
-            }
+            guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
+            if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
             post(.info, "Finish the sign-in to \(server) in your browser.", about: .server(server))
         }
+    }
+
+    /// A server that lets everybody in can still want a key for one of its tools.
+    private func postNoSignIn(at server: String, refused call: RefusedCall?) {
+        guard let call else {
+            let next = use(of: server).active.isEmpty ? "Turn it on in a repository to use it." : "Agents can use it already."
+            return post(.info, "\(server) needs no sign-in. \(next)", about: .server(server))
+        }
+        let kind = call.tool == nil ? "request" : "tool", name = call.tool ?? call.method
+        post(.warning, "\(server) shows its tools to everybody, but it refused the \(kind) “\(name)” (HTTP \(call.httpStatus)).",
+             detail: call.offersSignIn ? "Sign in for this \(kind)." : "If this \(kind) needs an API key, save one.", about: .server(server))
+    }
+
+    /// The address comes from the service, and in the end from the remote server. macOS would also open a file, a program
+    /// or a page of System Settings, so nothing but a web page may go to the browser.
+    private func signInPage(_ address: String?) throws -> URL {
+        guard let page = address.flatMap(URL.init(string:)), ["https", "http"].contains(page.scheme?.lowercased()),
+              page.host()?.isEmpty == false else { throw NoWebPage() }
+        return page
+    }
+
+    private struct NoWebPage: LocalizedError {
+        var errorDescription: String? { "The address of the sign-in page is not a web address." }
     }
 
     /// The user has a sign-in page for this server open. Show "Waiting for your browser" and let them
@@ -183,30 +291,34 @@ extension AppStore {
         signIns.contains(server)
     }
 
-    /// Whether to offer Sign In: the service runs, and the server uses an account that is not signed in.
+    /// Whether to offer Sign In: the service runs and knows the server, which uses an account that is not signed in.
     public func canSignIn(to server: String) -> Bool {
-        guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused else { return false }
-        return row.signIn != .signedIn && snapshot?.brokerReachable == true
+        guard let row = self.server(server), row.isRemote, row.authTier == "broker", !row.isPaused, !row.isUnknownToService else { return false }
+        return ![.signedIn, .notNeeded].contains(row.signIn) && snapshot?.brokerReachable == true
     }
 
-    /// Whether to offer Sign Out, or Clear Secret when `signIn` is `.secretStored`.
-    public func canSignOut(of server: String) -> Bool {
-        guard let state = self.server(server)?.signIn else { return false }
-        return state == .signedIn || state == .secretStored
-    }
-
-    /// Asks if the stored sign-in or the stored secret of this server should be deleted.
+    /// Asks if the saved sign-in of this server should be deleted. `askToRemoveKey(of:)` does the same for a key.
     public func askToSignOut(of server: String) {
-        let isSecret = self.server(server)?.signIn == .secretStored
-        let loss = "Every repository and agent on this Mac loses \(server) until you "
-        ask(isSecret ? "Clear the secret of \(server)?" : "Sign out of \(server)?",
-            isSecret ? "This deletes the stored key. \(loss)enter it again." : "This deletes the stored sign-in. \(loss)sign in again.",
-            button: isSecret ? "Clear Secret" : "Sign Out", isDestructive: true, about: .server(server)) { [self] in
-            change(.server(server), failure: isSecret ? "Could not clear the secret of \(server)" : "Could not sign out of \(server)") { [self] in
+        ask("Sign out of \(server)?",
+            // Some servers also work without an account.
+            "MCPScope deletes the saved sign-in from this Mac. No repository and no agent on this Mac can use \(server) with your account "
+                + "until you sign in again.",
+            button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
+            change(.server(server), failure: "Could not sign out of \(server)") { [self] in
+                try checkKeyStore()
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
-                post(.success, isSecret ? "Cleared the secret of \(server)." : "Signed out of \(server).", about: .server(server))
+                post(.success, "Signed out of \(server).", about: .server(server))
             }
         }
+    }
+
+    /// The service starts a sign-in also when it cannot save one. It then fails at its end, in the browser.
+    private func checkKeyStore() throws {
+        if let keyObstacle { throw NoKeyStore(errorDescription: keyObstacle) }
+    }
+
+    private struct NoKeyStore: LocalizedError {
+        let errorDescription: String?
     }
 
     private func waitForSignIn(to server: String) {
@@ -255,6 +367,15 @@ extension StatusSnapshot {
                 repos[r].servers[s].killed = paused
             }
         }
-        if !paused { attention.removeAll { $0.code == "server_paused" && $0.server == name } }
+        guard paused else { return attention.removeAll { $0.isPause && $0.server == name } }
+        // The CLI says the same in a moment, when somebody uses the server. The item stands at its place already.
+        guard let users = catalog.first(where: { $0.name == name })?.usedBy, !users.isEmpty else { return }
+        attention.removeAll { $0.server == name && !$0.isRemark }
+        attention.insert(
+            AttentionItem(code: "server_paused", severity: .info, title: "\(name) is paused everywhere",
+                          detail: "Agents in \(users.joined(separator: ", ")) cannot use it until you resume it.", server: name,
+                          action: .resume, command: "mcpscope resume \(name)"),
+            at: attention.firstIndex { $0.isPause && ($0.server ?? "") > name } ?? attention.endIndex
+        )
     }
 }

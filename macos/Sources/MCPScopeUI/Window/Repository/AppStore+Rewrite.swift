@@ -1,0 +1,49 @@
+import MCPScopeCore
+
+extension AppStore {
+    /// Writes the config files of one repository and its worktrees again, and repeats its connection tests.
+    /// `rewriteConfigFiles()` writes the files of all repositories.
+    ///
+    /// MCPScope does not write over a file that somebody else has changed or made. A second try would end the same
+    /// way, so the notice and the rows then offer Review instead.
+    @discardableResult
+    public func rewriteConfigFiles(of slug: String) -> Task<Void, Never> {
+        let item = PendingItem.global(.configFiles), failure = "Could not rewrite the config files of \(slug)"
+        return repeatTests(in: slug, after: change(item, failure: failure) { [self] in
+            refusedFiles[slug] = nil
+            do {
+                try await backend.render(repo: slug)
+            } catch {
+                let files = try? await backend.checkConfigFiles().files.filter { $0.repo == slug && $0.isLeftAlone }
+                guard let files, !files.isEmpty else { throw error }
+                refusedFiles[slug] = files
+                return post(.error, failure + ".", detail: files.whyRefused, about: item, review: slug)
+            }
+            post(.success, "The config files of \(slug) are up to date.", about: item)
+            if health.value != nil { loadHealth() }
+        })
+    }
+}
+
+extension ConfigFile {
+    /// The sentence about it. The name of the settings goes to the place of %@.
+    fileprivate var refusal: String {
+        switch state {
+        case .changedByHand: return "Somebody changed %@ after MCPScope wrote them."
+        case .inGit: return "MCPScope does not write %@. \(detail ?? "Git tracks this file")."
+        default: return "MCPScope does not write over %@" + (detail.map { ": \($0)." } ?? ".")
+        }
+    }
+}
+
+extension [ConfigFile] {
+    /// Why MCPScope does not write these files of one repository: a sentence for each reason.
+    var whyRefused: String {
+        map(\.refusal).unique.map { refusal in
+            let agents = filter { $0.refusal == refusal }.map { Agent.name(of: $0.vendor) }.unique
+            let words = refusal.replacing("%@", with: "the \(agents.inWords) settings of \(self[0].repo)")
+            return agents.count == 1 ? words : words.replacing("tracks this file, so MCPScope does not change it",
+                                                               with: "tracks these files, so MCPScope does not change them")
+        }.joined(separator: " ")
+    }
+}

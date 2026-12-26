@@ -1,0 +1,69 @@
+import MCPScopeCore
+import SwiftUI
+
+/// A switch for each repository, with the way that the server reaches the agents there.
+struct ServerRepositories: View {
+    @Environment(AppStore.self) private var store
+    let server: CatalogServerRow
+
+    var body: some View {
+        PageSection("Repositories") {
+            if store.repos.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Connect a repository to turn this server on.").font(.detail).foregroundStyle(.detail)
+                    Button("Connect Repository…") { store.chooseFolder() }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(store.repos) { repo in
+                        ServerRepositoryRow(server: server, repo: repo)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ServerRepositoryRow: View {
+    @Environment(AppStore.self) private var store
+    let server: CatalogServerRow
+    let repo: RepoRow
+
+    var body: some View {
+        let row = repo.row(for: server)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Theme.gap) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(repo.slug).lineLimit(1).truncationMode(.middle).help(repo.shortPath)
+                    state(of: row).font(.detail).foregroundStyle(.detail)
+                }
+                Spacer(minLength: 0)
+                if store.hasSwitch(row, in: repo) {
+                    ServerSwitch(server: row, repo: repo, label: "\(server.name) in \(repo.slug)").controlSize(.small)
+                }
+            }
+            if row.enabled { TestLine(server: server, repo: repo) }
+        }
+        .contextMenu {
+            Button("Open \(repo.slug)") { store.route = .repos(repo.slug) }
+            if !repo.isReadOnly { CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug))) }
+        }
+    }
+
+    /// The second line. It is always there, so that a switch moves nothing, and it tells on from off in words: macOS
+    /// draws every switch grey in a window that is not active.
+    @ViewBuilder
+    private func state(of row: RepoServerRow) -> some View {
+        let isOn = row.enabled ? "On" : "Off"
+        if repo.isReadOnly {
+            Text("\(isOn), read only").help("Agents here use their own settings. MCPScope only reads them.")
+        } else if repo.isMissing {
+            Text("\(isOn), but the folder is missing").help(repo.shortPath)
+        } else if row.enabled, store.hasSwitch(row, in: repo) {
+            ServerModeMenu(server: row, repo: repo, label: "Changes in \(repo.slug)",
+                           title: store.waitsForNewSession(server.name, in: repo.slug) ? "From the next session" : nil)
+        } else {
+            Text(row.signIn == .byAgent ? isOn : store.state(of: row, in: repo)?.word ?? isOn)
+        }
+    }
+}

@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -91,5 +95,43 @@ func TestServeSaysWhoHasItsPlace(t *testing.T) {
 	try("the port of another program", address, " has the address of the service, "+address+". Quit that program, or change base_url in ~/manifest.json\n")
 	if runtime.GOOS == "darwin" { // every Mac has lsof
 		try("the port of another program", address, fmt.Sprintf(" (process %d) has the address", os.Getpid()))
+	}
+}
+
+// The system itself says only "invalid argument".
+func TestServeNamesASocketPathThatIsTooLong(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	refuses(t, "serve --listen 127.0.0.1:0 --state-dir "+filepath.Join(home, strings.Repeat("long", 40)),
+		"the path of the control socket is too long (", "Choose a folder with a shorter path in MCPSCOPE_STATE_DIR")
+}
+
+// A connection without a request keeps the service for its whole limit of 5 seconds. Somebody who presses
+// Ctrl-C again does not want to wait for it.
+func TestASecondSignalEndsTheServiceAtOnce(t *testing.T) {
+	saveFixture(t, testHome(t))
+	cmd := commandProcess("serve", "--listen", "127.0.0.1:0")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := launch(t, cmd)
+	line, _ := bufio.NewReader(stderr).ReadString('\n')
+	at := regexp.MustCompile(`127\.0\.0\.1:\d+`).FindString(line)
+	conn, err := net.Dial("tcp", at)
+	if err != nil {
+		t.Fatalf("%q: %v", line, err)
+	}
+	defer conn.Close()
+	for {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-r.ended:
+			if state := cmd.ProcessState; !state.Sys().(syscall.WaitStatus).Signaled() {
+				t.Errorf("the service waits for the connection: %v", state)
+			}
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }

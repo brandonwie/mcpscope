@@ -1,8 +1,10 @@
 package status
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -21,6 +23,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/version"
 )
 
@@ -330,6 +333,95 @@ func TestFilesThatTheServiceCannotWrite(t *testing.T) {
 	}}
 	if got := collect(t, path).Attention; !slices.Equal(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// Only the service hears of an agent with an old key. The files of its repository can have that key too,
+// and then it does not help to start the agent again.
+func TestAnAgentWithAnOldKey(t *testing.T) {
+	folder := func() manifest.RepoConfig {
+		dir := t.TempDir()
+		gitRepo(t, dir)
+		return manifest.RepoConfig{Path: dir, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	}
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://notion.invalid/mcp"}},
+		Repos:   map[string]manifest.RepoConfig{"api-server": folder(), "web-app": folder()},
+	})
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz": reply(strings.TrimSuffix(upToDate, "}") + `,"old_keys":[
+			{"repo":"gone","last":"2026-12-25T10:00:00Z"},{"repo":"web-app","last":"2026-12-25T10:00:00Z"}]}`),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[{"id":"notion","name":"notion","enabled":true,"authenticated":true,"connected":true}]}}`),
+	})
+	m, err := manifest.Load(path)
+	if err == nil {
+		_, err = renderer.Render(m, renderer.Options{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Attention{
+		Code: "old_local_key", Severity: Warning, Repo: "web-app",
+		Title: "An agent in web-app uses an old key", Detail: "It gets no servers. Close and start it again.",
+	}
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if err := os.WriteFile(manifest.LocalTokenPath(home), []byte("another-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want.Detail, want.Command = "It gets no servers. Write its config files again, then close and start it.", "mcpscope render --repo web-app"
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// Somebody set something for the server in a file from a backup or a stash, and render refuses that.
+	dir, err := filepath.EvalSymlinks(m.Repos["web-app"].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, ".mcp.json")
+	text, err := os.ReadFile(file)
+	if err == nil {
+		text = bytes.ReplaceAll(text, []byte("Bearer "), []byte("Bearer older-"))
+		err = os.WriteFile(file, bytes.Replace(text, []byte(`"type"`), []byte(`"timeout": 5, "type"`), 1), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Command = "mcpscope adopt " + renderer.Tilde(dir) + " --takeover-foreign"
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// The status comes often, and an old key can count for a day. Only files with another key are worth a question to Git.
+func TestAnOldKeyCostsNoQuestionToGit(t *testing.T) {
+	folder := t.TempDir()
+	gitRepo(t, folder)
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://notion.invalid/mcp"}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {
+			Path: folder, Vendors: []string{"agy", "claude", "codex", "opencode"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}},
+		}},
+	})
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz":        reply(strings.TrimSuffix(upToDate, "}") + `,"old_keys":[{"repo":"web-app","last":"2026-12-25T10:00:00Z"}]}`),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`),
+	})
+	m, err := manifest.Load(path)
+	if err == nil {
+		_, err = renderer.Render(m, renderer.Options{})
+	}
+	calls, bin := filepath.Join(home, "calls"), t.TempDir()
+	if err := errors.Join(err, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$@\" >> '"+calls+"'\nexit 1\n"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got := codes(collect(t, path).Attention); !strings.Contains(got, "old_local_key") {
+		t.Errorf("the status says %q", got)
+	}
+	if asked, _ := os.ReadFile(calls); len(asked) > 0 {
+		t.Errorf("every file has the key of now, and the status asked Git:\n%s", asked)
 	}
 }
 

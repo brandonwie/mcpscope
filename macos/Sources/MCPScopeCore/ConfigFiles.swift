@@ -1,0 +1,89 @@
+import Foundation
+
+/// The config files of all connected repos and their worktrees, as `mcpscope render --check --json` finds
+/// them. The check changes nothing.
+public struct ConfigFilesReport: Codable, Equatable, Sendable {
+    public let files: [ConfigFile]
+
+    enum CodingKeys: String, CodingKey {
+        case files = "actions"
+    }
+}
+
+/// One config file that MCPScope keeps for an agent.
+public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
+    public enum State: Equatable, Sendable {
+        case upToDate
+        /// MCPScope would write something else now.
+        case outOfDate
+        /// Somebody changed it after MCPScope had written it. MCPScope does not write over that.
+        case changedByHand
+        /// The user or another tool made it.
+        case foreign
+        /// Git shares it, or would see the access token of MCPScope in it, or is busy with its folder. `detail` says which.
+        case inGit
+        /// The folder of the repo is gone.
+        case missingFolder
+    }
+
+    public var id: String { [repo, vendor, path].joined(separator: ":") }
+    /// The slug of the repo.
+    public let repo: String
+    /// The ID of the agent. `Agent.name(of:)` has the name.
+    public let vendor: String
+    public let path: String
+    public let status: String
+    /// Why MCPScope leaves the file alone.
+    public let detail: String?
+    /// The command that lets MCPScope write the file.
+    public let repair: String?
+    /// Git sees the access token of MCPScope in it.
+    public let exposed: Bool?
+
+    public var state: State {
+        switch status {
+        case "drift", "would_update": return .outOfDate
+        case "refused_drift": return .changedByHand
+        case "refused_tracked": return .inGit
+        case "skipped_missing": return .missingFolder
+        // A newer CLI can refuse a file for a reason that this app does not know.
+        default: return status.hasPrefix("refused") ? .foreign : .upToDate
+        }
+    }
+
+    /// MCPScope does not write this file until the user has decided about it.
+    public var isLeftAlone: Bool { [.changedByHand, .foreign, .inGit].contains(state) }
+}
+
+/// A config file that a change left alone, or a folder with such files, and why.
+public struct FileNote: Codable, Equatable, Sendable {
+    /// The ID of the agent that reads the file. Empty for a folder.
+    public let agent: String
+    public let path: String
+    /// Without a full stop, such as "Git tracks this file, so MCPScope does not change it".
+    public let reason: String
+    /// The command that repairs it. Nil or empty when there is none.
+    public let repair: String?
+
+    public init(agent: String, path: String, reason: String, repair: String? = nil) {
+        (self.agent, self.path, self.reason, self.repair) = (agent, path, reason, repair)
+    }
+}
+
+/// MCPScope may not write these files, so it has changed nothing.
+public struct BlockedFiles: LocalizedError {
+    public let files: [FileNote]
+    /// The words of the command line tool, with the files in them.
+    public let errorDescription: String?
+
+    public init(_ files: [FileNote], message: String) {
+        (self.files, errorDescription) = (files, message)
+    }
+}
+
+extension CLIRunner {
+    /// Ends with 1 when a file is out of date, and still prints the report.
+    public func checkConfigFiles() async throws -> ConfigFilesReport {
+        try await runJSON(["render", "--check", "--json"] + manifestArgs(), timeout: Self.longLimit, allowNonZeroWithStdout: true)
+    }
+}

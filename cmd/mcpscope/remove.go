@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 )
@@ -120,10 +119,7 @@ func printRemoval(r *migrate.RemoveReport, m *manifest.Manifest) {
 // not have them. tellService is the one for a change that can wait a moment. Without a service there
 // is nobody to tell, and that is no error.
 func reloadService(cfg manifest.BrokerConfig, stateDir string, limit time.Duration) error {
-	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
-		cfg.SocketPath = manifest.SocketPath(stateDir)
-	}
-	bc, err := broker.NewClient(cfg)
+	bc, err := clientOf(cfg, stateDir)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,17 @@ struct MCPScopeSmoke {
         }
     }
 
+    /// The app looks for another copy when it does not find the tool that MCPSCOPE_BIN names, and so would these checks.
+    /// Then they would pass with an old tool that is installed on this computer.
+    static func checkNamedTool(_ environment: [String: String]) throws {
+        guard let path = environment["MCPSCOPE_BIN"], !path.isEmpty else { return }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue,
+              FileManager.default.isExecutableFile(atPath: path) else {
+            throw Failure(description: "MCPSCOPE_BIN names \(path), and there is no program. Build it with: go build -o \(path) ./cmd/mcpscope")
+        }
+    }
+
     static func checkServiceStatus(_ runner: CLIRunner) async throws {
         let fixture = """
         {
@@ -217,6 +228,7 @@ struct MCPScopeSmoke {
     }
 
     static func run() async throws {
+        try checkNamedTool(ProcessInfo.processInfo.environment)
         try checkGatewayExposure()
         try checkOnboardModels()
         try checkStdioModels()
@@ -224,11 +236,28 @@ struct MCPScopeSmoke {
         try checkStatusFields()
         try checkRecords()
         try checkStreamLines()
+        try await checkMenuBarIcon()
+        try await checkPanelPlacement()
+        try await checkUndoStep()
+        try await checkOpenForm()
         try await checkRoutes()
         try await checkRunner()
         try await checkCancellation()
         try await checkEventStream()
+        try await checkPanel()
         try await checkStore()
+        try await checkLeftovers()
+        try await checkServiceObstacles()
+        try await checkInfoRows()
+        try await checkRowsOfNewerTool()
+        try await checkTwoRowsOfOneServer()
+        try await checkLeftOutServers()
+        try await checkUnwrittenFiles()
+        try await checkWaysOut()
+        try await checkRepository()
+        try await checkServersAndActivity()
+        try await checkOverviewPages()
+        try await checkConnectPage()
         let fm = FileManager.default
         // The path is short, because the socket of the service below it may have at most 104 characters.
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("ms-\(UUID().uuidString.prefix(8))")
@@ -335,6 +364,7 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 22, userInfo: [NSLocalizedDescriptionKey: "unconfirmed Track Only was not refused"])
         }
 
+        try await checkOverviewPages(with: runner)
         let restored = try await runner.restore(backupID: backupID)
         guard !restored.restoredItems.isEmpty else {
             throw NSError(domain: "MCPScopeSmoke", code: 6, userInfo: [NSLocalizedDescriptionKey: "restore returned no restored items"])
@@ -342,5 +372,6 @@ struct MCPScopeSmoke {
 
         // 6. The app's store does the same through the real CLI, first without and then with a service.
         try await checkLiveStore(runner, in: tmpDir)
+        try await checkLeftovers(with: runner, in: tmpDir)
     }
 }

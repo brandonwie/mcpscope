@@ -3,6 +3,7 @@ package renderer
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -32,7 +33,7 @@ func TestARepositoryInTheFolderStaysAsItIs(t *testing.T) {
 	initGitRepo(t, team)
 	runGit(t, team, "add", "config.toml")
 	rep, err := Render(r.m, Options{EnsureExclude: true, Takeover: true})
-	want := "~/web-app/.codex/config.toml: Git sees this file, because .codex is a Git repository of its own, so MCPScope does not write its access token into it. Repair it with: mcpscope adopt ~/web-app --vendors claude,agy,opencode"
+	want := "~/web-app/.codex/config.toml: Git sees this file, because .codex is a Git repository of its own, so MCPScope does not write its access token into it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign --vendors claude,agy,opencode"
 	if err != nil || rep.RefusedError() == nil || !strings.HasSuffix(rep.RefusedError().Error(), "this file:\n  "+want) {
 		t.Errorf("%+v %v", rep, err)
 	}
@@ -354,6 +355,15 @@ func TestASharedLinkIsNotInTheWayOfTheSettings(t *testing.T) {
 // MCPScope asks Git with the help of a file in the temporary folder, and that can be full. Then the answer was a rule
 // in .gitignore that nobody wrote, and a restore learned that Git sees nothing.
 func TestAFullDiskIsNoRule(t *testing.T) {
+	// The limit below holds for the whole process, and go test writes a log of its own into a file. So this test has its own.
+	if os.Getenv("MCPSCOPE_TEST_FULL_DISK") == "" {
+		child := exec.Command(os.Args[0], "-test.run=^TestAFullDiskIsNoRule$", "-test.count=1", "-test.v")
+		child.Env = append(os.Environ(), "MCPSCOPE_TEST_FULL_DISK=1")
+		if out, err := child.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestAFullDiskIsNoRule") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
 	r := newSharedRepo(t)
 	var was syscall.Rlimit
 	r.must(syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was))

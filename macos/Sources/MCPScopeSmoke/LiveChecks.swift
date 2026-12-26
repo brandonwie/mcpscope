@@ -23,7 +23,7 @@ extension MCPScopeSmoke {
             throw Failure(description: "expected one repo in the scan: \(store.scan)")
         }
         try expect(found.name == "web-app" && found.canConnect && found.state == .hasOwnConfig, "a repo with its own config")
-        await store.connect(found, options: found.suggestedOptions).value
+        await store.connect(found).value
         try expect(store.repo("web-app")?.servers.map(\.name) == ["linear"], "a connected repo, not: \(store.notices)")
         try expect(try isConnectedInFile() && store.scan.value?.repos.first?.connectedSlug == "web-app", "a config file that points at MCPScope")
         guard let notice = store.notices.first(where: { $0.backupID != nil }) else { throw Failure(description: "expected an undo") }
@@ -31,15 +31,16 @@ extension MCPScopeSmoke {
         guard let backup = store.backups.value?.first(where: { $0.id == notice.backupID }) else { throw Failure(description: "expected a backup") }
         try expect(backup.reason == .connectedRepo("web-app") && backup.date != nil && backup.restoredDate == nil
             && backup.configFiles.contains { $0.hasSuffix("/web-app/.mcp.json") }, "a backup of the config file, not \(backup)")
-        store.askToUndo(notice)
+        await store.askToUndo(notice).value
         guard let undo = store.confirmation else { throw Failure(description: "expected a question") }
+        try expect(undo.title == "Undo connecting web-app?" && undo.button == "Undo", "a question that names the change, not \(undo.title)")
         store.accept(undo)
         try await eventually("a repo as it was before") { store.repo("web-app") == nil && !store.isPending(.backup(backup.id)) }
         try expect(try String(contentsOf: config, encoding: .utf8) == original, "the original config file")
         await store.loadBackups().value
         try expect(store.backups.value?.first { $0.id == backup.id }?.restoredDate != nil, "a restored backup")
         guard let again = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
-        await store.connect(again, options: again.suggestedOptions).value
+        await store.connect(again).value
         try expect(store.repo("web-app") != nil, "a repo that is connected again")
 
         // Import a server that an agent has in its global config.
@@ -51,6 +52,7 @@ extension MCPScopeSmoke {
         try expect(store.imports.value?.selected.map(\.name) == ["sentry"], "a server to import, not: \(store.imports)")
         store.importSelected()
         try await eventually("an imported server") { store.server("sentry") != nil }
+        try await checkKeyInsteadOfSignIn(store)
 
         // Without a service a switch still works, for new sessions.
         await store.setServer("linear", in: "web-app", on: false).value
@@ -77,7 +79,32 @@ extension MCPScopeSmoke {
                 _ = try await cli.runRaw(["help", String(command.split(separator: " ")[1])])
             }
         }
+        // `mcpscope open` and the links of the app name the same places.
+        let help = String(decoding: try await cli.runRaw(["help", "open"]), as: UTF8.self)
+        let named = help.firstMatch(of: #/The sections are (.+)\./#)?.1.split(separator: #/, | and /#).map(String.init) ?? []
+        try expect(Set(named) == Set(Route.Section.allCases.map(\.rawValue)), "the places of the tool: \(named)")
         try await checkLiveService(cli, store)
+    }
+
+    /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.
+    private static func checkKeyInsteadOfSignIn(_ store: AppStore) async throws {
+        // A real sign-in needs an account. The tool also asks when the settings say how to sign in.
+        let manifest = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MCPSCOPE_MANIFEST"] ?? "")
+        var settings = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any] ?? [:]
+        var servers = settings["servers"] as? [String: [String: Any]] ?? [:]
+        servers["sentry"]?["oauth"] = ["client_id": "example"]
+        settings["servers"] = servers
+        try JSONSerialization.data(withJSONObject: settings, options: .prettyPrinted).write(to: manifest)
+
+        let agreed = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: false).value
+        try expect(!agreed && store.server("sentry")?.authTier == "broker" && store.notices.last?.detail?.contains("--confirm sign-in") == true,
+                   "no key without a question, not: \(store.notices)")
+        store.notices.last.map(store.dismiss)
+        let works = await store.storeKey("example", header: "X-Api-Key", for: "sentry", replacesSignIn: true).value
+        try expect(works && store.server("sentry")?.keyHeaders == ["X-Api-Key"], "a key instead of a sign-in, not: \(store.notices)")
+        store.askToRemoveKey(of: "sentry")
+        store.confirmation.map(store.accept)
+        try await eventually("a server that uses a sign-in again") { store.server("sentry")?.authTier == "broker" && !store.isPending(.server("sentry")) }
     }
 
     private static func checkLiveService(_ cli: CLIRunner, _ store: AppStore) async throws {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -24,9 +25,11 @@ import (
 // keyChange stores a key for a server, or takes all its keys away.
 type keyChange struct {
 	path, state    string
-	server, header string // without a header, the keys go away
-	confirmed      bool   // the key may take the place of a sign-in
-	signIn         bool   // without its keys, the server uses a sign-in
+	server, header string
+	asked          manifest.ServerConfig // the server for which a person typed the key
+	confirmed      bool                  // the key may take the place of a sign-in
+	clears         bool                  // the keys go away, and there is no header
+	signIn         bool                  // without its keys, the server uses a sign-in
 }
 
 func setupVault(fs *flag.FlagSet) action {
@@ -38,8 +41,8 @@ func setupVault(fs *flag.FlagSet) action {
 	signIn := fs.Bool("sign-in", false, "clear-headers: use a sign-in for this server from now on")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
-		c := keyChange{path: *path, state: *state, server: args[1], signIn: *signIn}
-		if args[0] == "set-header" {
+		c := keyChange{path: *path, state: *state, server: args[1], clears: args[0] == "clear-headers", signIn: *signIn}
+		if !c.clears {
 			if len(args) != 3 || *stdin == (*env != "") || *signIn {
 				return usagef("set-header needs a header name, and either --value-stdin or --from-env")
 			}
@@ -48,12 +51,12 @@ func setupVault(fs *flag.FlagSet) action {
 			return usagef("clear-headers needs only the name of the server")
 		}
 		// Look first, so that nobody types a key for a server that cannot take it.
-		if _, _, err := c.load(); err != nil {
+		m, _, err := c.load()
+		if err != nil {
 			return err
 		}
 		value := ""
-		if c.header != "" {
-			var err error
+		if c.asked = m.Servers[c.server]; !c.clears {
 			if value, err = readKey(*stdin, *env, fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", c.header, c.server)); err != nil {
 				return err
 			}
@@ -70,6 +73,9 @@ func setupVault(fs *flag.FlagSet) action {
 		return nil
 	}
 }
+
+// keyWords stand in front of a key in many headers. Alone, none of them is a key.
+var keyWords = []string{"Bearer", "Basic", "Token"}
 
 // readKey reads a key that is one line, from an environment variable when there is a name for one.
 // Else it asks for it in a terminal. Only with stdin it also takes it from another program.
@@ -89,8 +95,13 @@ func readKey(stdin bool, env, question string) (value string, err error) {
 	} else {
 		err = fmt.Errorf("the environment variable %s is not set", env)
 	}
-	if err == nil && (value == "" || strings.ContainsAny(value, "\r\n")) {
+	words := strings.Fields(value)
+	switch {
+	case err != nil:
+	case len(words) == 0, strings.ContainsAny(value, "\r\n"):
 		err = errors.New("the key must be one line that is not empty")
+	case len(words) == 1 && slices.ContainsFunc(keyWords, func(word string) bool { return strings.EqualFold(word, words[0]) }):
+		err = fmt.Errorf("there is no key behind the word %s. If the key comes from a variable, that variable is empty", words[0])
 	}
 	return value, err
 }
@@ -151,12 +162,15 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	switch {
 	case srv.Transport != "http":
 		err = fmt.Errorf("%s runs on this computer. Only a remote server takes a header", c.server)
-	case c.header != "" && (!headerName.MatchString(c.header) || holdsKey(c.header)):
+	case c.clears: // the rest is about a new key
+	case !headerName.MatchString(c.header) || holdsKey(c.header):
 		err = usagef("set-header takes only the name of the header, such as X-Api-Key. MCPScope asks for the key itself")
 	case manifest.IsForbiddenUpstreamHeader(c.header):
 		err = fmt.Errorf("the header %q belongs to the protocol, so MCPScope cannot set it", c.header)
-	case c.header != "" && !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
+	case !c.confirmed && srv.EffectiveAuthTier() == "broker" && (signedIn || srv.OAuth != nil):
 		err = fmt.Errorf("%s uses a sign-in, and a key would take its place for all your agents. To do that, add --confirm sign-in. To go back later: mcpscope vault clear-headers %s", c.server, c.server)
+	default:
+		err = store.CanSave()
 	}
 	return m, store, err
 }
@@ -177,7 +191,7 @@ func (c keyChange) run(value string) (text string, err error) {
 		if err != nil {
 			return err
 		}
-		if c.header == "" {
+		if c.clears {
 			text, err = c.clear(m, store)
 			return err
 		}
@@ -189,6 +203,11 @@ func (c keyChange) run(value string) (text string, err error) {
 
 func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (string, error) {
 	old, ref := m.Servers[c.server], onboard.HeaderRef(c.server, c.header)
+	// Another program can put another server in this place while the question is open. The key is not for that one.
+	if !sameServer(old, c.asked) {
+		return "", fmt.Errorf("%s got another address in the meantime, %s in place of %s, so nothing changed. If the key is for the new one, run the command again",
+			c.server, failure.Address(old.URL), failure.Address(c.asked.URL))
+	}
 	srv := old
 	// A server that came with a key has nothing from before it, and all its headers belong together.
 	if old.EffectiveAuthTier() != "vaulted_header" || old.BeforeKey == nil && !hasKey(store, old) {
@@ -206,6 +225,17 @@ func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (
 			superseded = append(superseded, v)
 		}
 	}
+	others := ""
+	superseded = slices.DeleteFunc(superseded, func(ref string) bool {
+		users := c.keyUsers(m, ref)
+		if _, stored := store.GetHeader(ref, srv.URL); stored && len(users) > 0 {
+			others = fmt.Sprintf("\nThe old key stays, because %s it too.", theyUse(users))
+		}
+		return len(users) > 0
+	})
+	if users := c.keyUsers(m, ref); len(users) > 0 {
+		others += fmt.Sprintf("\nFrom now on, %s the new key too.", theyUse(users))
+	}
 	m.Servers[c.server] = srv
 	if err := m.Validate(); err != nil {
 		return "", err
@@ -220,12 +250,12 @@ func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (
 		return nil
 	})
 	next := "Agents use it from now on."
-	if idle := unused(c.server, "", pausedOnDisk(srv.EffectiveBrokerID(c.server)), isOn(m, c.server)); idle != "" {
+	if idle := unused(c.server, "", pausedOnDisk(c.state, srv.EffectiveBrokerID(c.server)), isOn(m, c.server)); idle != "" {
 		next = idle
 	} else if !old.UsesDaemonProxy() { // so far, each agent connected to it by itself
 		next = "Agents use it after: mcpscope render"
 	}
-	return fmt.Sprintf("Stored the %s header of %s in the encrypted vault. %s", c.header, c.server, next), err
+	return fmt.Sprintf("Stored the %s header of %s in the encrypted vault. %s%s", c.header, c.server, next, others), err
 }
 
 // clear takes the keys away and puts back what the first of them replaced.
@@ -240,12 +270,22 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 		srv.AuthTier, srv.Headers = "broker", maps.Clone(srv.Headers) // old still says which keys go away
 		maps.DeleteFunc(srv.Headers, func(_, v string) bool { return strings.HasPrefix(v, manifest.VaultedHeaderPrefix) })
 	}
+	users, err := c.sharedKeys(m, store, srv)
+	if err != nil {
+		return "", err
+	}
+	own := c.ownKeys(m)
 	done, changed := "Removed the stored keys of "+c.server, !reflect.DeepEqual(srv, old)
-	if !hasKey(store, old) {
-		if !changed {
-			return c.server + " has no stored key.", nil
-		}
+	switch stored := store.Has(own); {
+	case stored && len(users) > 0:
+		done += fmt.Sprintf(", but not the one that %s too", theyUse(users))
+	case stored:
+	case len(users) > 0:
+		done = fmt.Sprintf("%s does not use its stored key any more, but %s it", c.server, theyUse(users))
+	case changed:
 		done = c.server + " had no stored key"
+	default:
+		return c.server + " has no stored key.", nil
 	}
 	m.Servers[c.server] = srv
 	for _, repo := range m.Repos {
@@ -254,18 +294,75 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 			repo.Servers[c.server] = t
 		}
 	}
-	if err := m.Validate(); err != nil { // a key is gone for good, so look first
-		return "", err
-	}
-	if err := store.ClearHeaders(old); err != nil {
-		return "", err
-	}
-	if changed {
-		if err := manifest.Save(c.path, m); err != nil {
-			return "", err
+	// The keys go first. So a run that ends between the two files leaves no key behind that the settings do not name.
+	err = store.WithWriteLock(func(w *oauth.Writer) error {
+		var gone []oauth.TokenRecord
+		err := w.Swap(func(rec oauth.TokenRecord) bool {
+			if own(rec) {
+				gone = append(gone, rec)
+			}
+			return own(rec)
+		}, nil)
+		if err != nil || !changed {
+			return err
 		}
+		if err = manifest.Save(c.path, m); err == nil {
+			return nil
+		}
+		if back := w.Swap(func(oauth.TokenRecord) bool { return false }, gone); back != nil {
+			return fmt.Errorf("%w. The stored keys of %s are gone already, and they could not come back: %w. Run the command again", err, c.server, back)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
 	}
 	return done + ". " + c.withoutKey(srv, store), nil
+}
+
+// ownKeys finds the stored keys of the server that no other one uses.
+func (c keyChange) ownKeys(m *manifest.Manifest) func(oauth.TokenRecord) bool {
+	srv, own := m.Servers[c.server], map[string]bool{}
+	for _, ref := range srv.Headers {
+		own[oauth.BindingKey(oauth.HeaderServerID(ref), srv.URL)] = len(c.keyUsers(m, ref)) == 0
+	}
+	return func(rec oauth.TokenRecord) bool { return own[oauth.BindingKey(rec.ServerID, rec.UpstreamURL)] }
+}
+
+// sharedKeys returns the other servers that use a stored key of this one. It fails when next, the server after the
+// change, would still have such a key.
+func (c keyChange) sharedKeys(m *manifest.Manifest, store *oauth.Store, next manifest.ServerConfig) (names []string, err error) {
+	srv := m.Servers[c.server]
+	for _, header := range slices.Sorted(maps.Keys(srv.Headers)) {
+		ref := srv.Headers[header]
+		users := c.keyUsers(m, ref)
+		if _, stored := store.GetHeader(ref, srv.URL); !stored || len(users) == 0 {
+			continue
+		}
+		if slices.Contains(slices.Collect(maps.Values(next.Headers)), ref) {
+			return nil, fmt.Errorf("nothing changed, because %s the same stored key. Give %s one of its own first: mcpscope vault set-header %s %s --value-stdin. If %s has a sign-in page, use that instead: mcpscope vault clear-headers %s --sign-in",
+				theyUse(users), users[0], users[0], header, c.server, c.server)
+		}
+		names = append(names, users...)
+	}
+	return slices.Compact(slices.Sorted(slices.Values(names))), nil
+}
+
+// keyUsers returns the other servers that send this key to the same address. Two servers have one key only when a
+// person wrote that into the settings.
+func (c keyChange) keyUsers(m *manifest.Manifest, ref string) (names []string) {
+	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
+		srv := m.Servers[name]
+		if name != c.server && sameServer(srv, m.Servers[c.server]) && slices.Contains(slices.Collect(maps.Values(srv.Headers)), ref) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// theyUse returns the start of a sentence, such as "sentry-eu uses".
+func theyUse(names []string) string {
+	return inWords(names) + " " + oneOrMany(names, "uses", "use")
 }
 
 // hasKey reports whether the key store has a key of a server.

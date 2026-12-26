@@ -58,6 +58,7 @@ func (d *Daemon) startWatcher() {
 		for {
 			select {
 			case <-d.root.Done():
+				d.writeDownBegun()
 				return
 			case <-looked:
 			case <-d.changed: // This does not wait for the looks at the other repositories.
@@ -88,6 +89,8 @@ type repoSync struct {
 	tries     int                // how many passes in a row left such a folder
 	next      time.Time          // when they get the next one
 	repair    time.Time          // when every folder gets one, zero when nothing changed since then
+	git       map[string]gitLook // what the last pass found in each folder, see lookAgain
+	again     time.Time          // when a change of that can start the next one
 	lasting   broker.Unwritten   // what a person has to know, empty as long as it can go away by itself
 	pass      *syncPass          // the one that is not finished, nil without one
 }
@@ -96,8 +99,8 @@ type repoSync struct {
 // agent can start there at any moment. The folders that have their files wait until nothing changed
 // for some time: whoever removes one worktree often removes more of them, and a new file in a folder
 // that somebody empties is in the way. New settings can repair a folder that misses files, so then it
-// does not wait for its time.
-func (s *repoSync) update(found map[string]int64, settings *manifest.Manifest, quiet time.Duration) {
+// does not wait for its time. more asks for a pass that visits no folder, see worktreesOf.
+func (s *repoSync) update(found map[string]int64, more bool, settings *manifest.Manifest, quiet time.Duration) {
 	now, before := time.Now(), s.worktrees
 	s.worktrees = found
 	switch {
@@ -107,7 +110,7 @@ func (s *repoSync) update(found map[string]int64, settings *manifest.Manifest, q
 		s.repair, s.tries = now.Add(quiet), 0
 		first := maps.Clone(found)
 		maps.DeleteFunc(first, func(folder string, made int64) bool { was, ok := before[folder]; return ok && was == made })
-		if s.pass == nil && len(first)+len(s.wrong) > 0 {
+		if s.pass == nil && (more || len(first)+len(s.wrong) > 0) {
 			s.begin(settings, s.right)
 		}
 		if s.pass != nil {
@@ -117,7 +120,7 @@ func (s *repoSync) update(found map[string]int64, settings *manifest.Manifest, q
 	case !s.repair.IsZero() && !now.Before(s.repair):
 		s.begin(settings, nil)
 		s.pass.repair, s.repair = true, time.Time{}
-	case len(s.wrong) > 0 && (settings != s.settings || !now.Before(s.next)):
+	case more && len(s.wrong) == 0, len(s.wrong) > 0 && (settings != s.settings || !now.Before(s.next)):
 		s.begin(settings, s.right)
 	}
 }
@@ -128,8 +131,11 @@ func (s *repoSync) begin(settings *manifest.Manifest, right map[string]bool) {
 		s.tries = 0
 	}
 	s.settings = settings
-	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong}
+	s.pass = &syncPass{right: map[string]bool{}, wrong: map[string]bool{}, first: map[string]bool{}, known: s.wrong, git: map[string]gitLook{}}
 	maps.Copy(s.pass.right, right)
+	for folder := range right { // The pass looks at the others.
+		s.pass.git[folder] = s.git[folder]
+	}
 }
 
 // syncWorktrees writes the config files of each repository whose worktrees changed since they
@@ -144,6 +150,7 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 	default:
 	}
 	m := d.currentManifest()
+	d.takeBackBegun(m)
 	maps.DeleteFunc(syncs, func(slug string, _ *repoSync) bool { return !getsFiles(m.Repos[slug]) })
 	for slug, repo := range m.Repos {
 		if !getsFiles(repo) {
@@ -152,13 +159,14 @@ func (d *Daemon) syncWorktrees(syncs map[string]*repoSync) {
 		if syncs[slug] == nil {
 			syncs[slug] = &repoSync{}
 		}
-		found, ok := d.worktreesOf(repo.Path)
+		found, more, ok := d.worktreesOf(repo.Path)
 		switch {
 		case !ok:
 		case found == nil: // When the repository is back, it can be a new one without any files.
 			*syncs[slug] = repoSync{}
 		default:
-			syncs[slug].update(found, m, d.quiet)
+			syncs[slug].update(found, more, m, d.quiet)
+			syncs[slug].lookAgain(d.gitLooks(repo.Path), m, d.retries[len(d.retries)-1])
 		}
 	}
 	d.tellUnwritten(syncs)
@@ -231,10 +239,14 @@ type syncPass struct {
 	first   map[string]bool  // the new worktrees that still wait, as Git names them
 	repair  bool             // it looks for files that somebody removed
 	emptied bool             // it left a folder alone in which somebody does that right now
-	told    broker.Unwritten // the first problem of this pass
+	codex   bool             // the file of Codex can be missing in a folder
+	told    broker.Unwritten // the first problem of this pass, or the first file in which Git sees the access token
 	news    broker.Unwritten // the first one that the activity does not know
+	exposed int              // files in which Git sees the access token
 	updated int              // files
 	took    time.Duration
+
+	git map[string]gitLook // see repoSync
 }
 
 // goFirst puts new worktrees before all others. A pass that repairs ends with them, and its folders wait
@@ -272,11 +284,11 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 		return
 	}
 	if err != nil { // The receipts may miss what this turn wrote, so the next pass looks at every folder.
-		p.right = nil
+		p.right, p.codex = nil, true
 		p.fail("", err, "")
 	}
 	d.recordSync(slug, p)
-	s.right, s.wrong = p.right, p.wrong
+	s.right, s.wrong, s.git = p.right, p.wrong, p.git
 	if p.emptied {
 		s.repair = time.Now().Add(max(d.quiet, 10*p.took))
 	}
@@ -289,9 +301,10 @@ func (d *Daemon) syncTurn(slug string, s *repoSync) {
 	if s.tries >= last { // Many folders can stay wrong for good. They must not keep the computer busy.
 		pause = max(pause, 100*p.took)
 	}
-	if s.tries >= last || s.lasting.Problem != "" { // Before that a Git command can still be at work there.
+	// Before the last try a Git command can still be at work there. No try takes the access token out of Git.
+	if s.tries >= last || s.lasting.Problem != "" || p.exposed > 0 {
 		s.lasting = p.told
-		s.lasting.Repo, s.lasting.Folders = slug, p.folders()
+		s.lasting.Repo, s.lasting.Folders, s.lasting.Exposed, s.lasting.Codex = slug, p.folders(), p.exposed, p.codex
 	}
 	s.next = time.Now().Add(pause)
 	s.tries++
@@ -307,6 +320,16 @@ func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 		return errNotNow // The next look at the manifest finds the same.
 	}
 	path := m.Repos[slug].Path
+	return d.writeIn(path, func(stopped func() error) error {
+		err := d.render(m, slug, p, stopped)
+		d.keepLooks(path, p.git)
+		return err
+	})
+}
+
+// writeIn does some work in the folder of a repository, and gives up when that folder gets lost. After that a
+// command can have the lock of the manifest, so stopped tells the work then to write nothing any more.
+func (d *Daemon) writeIn(path string, work func(stopped func() error) error) error {
 	if !d.startWriting(path) {
 		return errNotNow
 	}
@@ -314,7 +337,12 @@ func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 	defer release()
 	ended := make(chan error, 1)
 	go func() {
-		err := d.render(lock, m, slug, p)
+		err := work(func() error {
+			if lock.Err() != nil {
+				return renderer.ErrGivenUp
+			}
+			return d.root.Err()
+		})
 		d.endWriting(path)
 		ended <- err
 	}()
@@ -332,15 +360,8 @@ func (d *Daemon) takeTurn(slug string, p *syncPass) error {
 // over. When the daemon stops, it changes no config file any more, but it still saves the
 // receipts of those that it wrote. So the daemon must not end before render does: a file
 // without a receipt looks like the file of another tool, and then every command refuses the
-// repository. After the end of lock it writes nothing at all, because a command can have the
-// lock of the manifest by then.
-func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string, p *syncPass) error {
-	stopped := func() error {
-		if lock.Err() != nil {
-			return renderer.ErrGivenUp
-		}
-		return d.root.Err()
-	}
+// repository.
+func (d *Daemon) render(m *manifest.Manifest, slug string, p *syncPass, stopped func() error) error {
 	first := map[string]string{} // the same folders as p.first, by the name that Render has for them
 	for folder := range p.first {
 		if real, err := filepath.EvalSymlinks(folder); err == nil {
@@ -351,10 +372,12 @@ func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string,
 	}
 	started, worked, over := time.Now(), false, false
 	here, asked := "", false // the folder at hand
+	begun := d.begunIn(m.Repos[slug].Path)
 	rep, err := renderer.Render(m, renderer.Options{StateDir: d.opts.StateDir,
 		RepoFilter:    slug,
 		EnsureExclude: true,
 		New:           slices.Collect(maps.Values(first)),
+		Begun:         begun,
 		Stopped:       stopped,
 		Missing: func() error {
 			if !p.repair || p.known[here] || asked { // After the first question the new files change the folder too.
@@ -393,6 +416,7 @@ func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string,
 	case !over: // What still waits is no folder that gets files.
 		clear(p.first)
 	}
+	d.forgetBegun(m.Repos[slug].Path, begun)
 	if over || len(first) > 0 { // The other folders have the next turn.
 		return errTurnOver
 	}
@@ -403,19 +427,29 @@ func (d *Daemon) render(lock context.Context, m *manifest.Manifest, slug string,
 // the meantime misses nothing.
 func (p *syncPass) write(dir string, write func() ([]renderer.Action, error)) {
 	actions, err := write()
+	p.git[dir] = lookAtGit(renderer.GitFiles(dir)) // now, because MCPScope can have written its lines for Git
 	if errors.Is(err, errEmptied) {
 		p.right[dir], p.emptied = true, true
 		return
 	}
 	if err != nil {
+		p.codex = true
 		err = fmt.Errorf("MCPScope cannot write all config files in %s: %w", renderer.Tilde(dir), err)
 	}
 	repair := ""
 	for _, a := range actions {
-		if err == nil && strings.HasPrefix(a.Status, "refused") {
+		if err == nil && (a.Exposed || strings.HasPrefix(a.Status, "refused")) {
 			err = fmt.Errorf("%w %s: %s", renderer.ErrRefused, renderer.Tilde(a.Path), a.Detail)
 			repair = a.Repair
 		}
+		p.codex = p.codex || a.Vendor == "codex" && strings.HasPrefix(a.Status, "refused")
+		if !a.Exposed {
+			continue
+		}
+		if p.exposed++; p.exposed == 1 { // This counts more than a file that agents miss.
+			p.told.Problem = renderer.Tilde(a.Path) + ": " + a.Detail
+		}
+		p.told.Repair, p.told.Effect = a.Repair, a.Effect // Those of the last file are for all folders.
 	}
 	if _, gone := os.Stat(dir); err == nil || errors.Is(gone, fs.ErrNotExist) {
 		p.right[dir] = true
@@ -470,16 +504,19 @@ func (d *Daemon) recordSync(slug string, p *syncPass) {
 	d.recordActivity(ev)
 }
 
-// worktreesOf returns the worktrees that the last look at a folder found. It returns false
-// when the watcher must not write there now.
-func (d *Daemon) worktreesOf(path string) (map[string]int64, bool) {
+// worktreesOf returns the worktrees that the last look at a folder found, without those that get their first files
+// now. more tells that there is work apart from them: see repoFolder. ok is false when the watcher must not write
+// there now.
+func (d *Daemon) worktreesOf(path string) (found map[string]int64, more, ok bool) {
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
 	f := d.folders[path]
 	if f == nil || f.shown == "" || f.writing || f.silent(d.lostAfter) {
-		return nil, false
+		return nil, false, false
 	}
-	return f.worktrees, true
+	found = maps.Clone(f.worktrees)
+	maps.DeleteFunc(found, func(folder string, _ int64) bool { return f.beginning[folder] })
+	return found, f.left || len(f.begun) > 0, true
 }
 
 // startWriting returns false when the folder is lost, or when an older pass still waits there.
@@ -490,7 +527,7 @@ func (d *Daemon) startWriting(path string) bool {
 	if f == nil || f.writing || f.silent(d.lostAfter) {
 		return false
 	}
-	f.writing = true
+	f.writing, f.left = true, false
 	return true
 }
 

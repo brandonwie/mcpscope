@@ -263,11 +263,11 @@ func (d *Daemon) attachStdio(u *upstream, header string) (func(), error) {
 		clientReady := make(chan struct{})
 		client, err := stdio.Start(ctx, cmd, handshake, func(msg stdio.Message) {
 			if msg.Method == "notifications/tools/list_changed" {
+				d.cache.InvalidateServer(key.server) // before the rest, see trust
 				d.changeServer(key.server, st, func() {
 					st.readOnlyTools = map[string]bool{}
 					d.proxy.listChanged(st)
 				})
-				d.cache.InvalidateServer(key.server)
 				d.hub.broadcast(scopeKey)
 				d.hub.broadcast(scope{key.repo, gatewayScopeID})
 				return

@@ -127,11 +127,15 @@ func TestJSONEditRefusesWhatItCannotEdit(t *testing.T) {
 	if made, err := d.Set([]string{"none"}, "a", 1); err != nil || made != 1 {
 		t.Error(made, err)
 	}
-	if !d.Drop(nil, "twice") || strings.Contains(string(d.Bytes()), "twice") {
-		t.Errorf("a key that was there twice stayed: %s", d.Bytes())
+	if !d.Drop(nil, "twice") || string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1},"twice":1}` {
+		t.Errorf("not the last one left: %s", d.Bytes())
 	}
-	if string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1}}` {
+	if !d.Drop(nil, "twice") || d.Drop(nil, "twice") || string(d.Bytes()) != `{"mcpServers":["x"],"none":{"a":1}}` {
 		t.Errorf("%s", d.Bytes())
+	}
+	d = mustParse(t, `{"mcp":{"servers":{"a":1}},"mcp":{"servers":{}}}`)
+	if d.DropEmpty([]string{"mcp", "servers"}, 2); string(d.Bytes()) != `{"mcp":{"servers":{"a":1}}}` {
+		t.Errorf("a group that is not empty is gone: %s", d.Bytes())
 	}
 }
 

@@ -16,8 +16,9 @@ var ErrNotGit = errors.New("not inside a Git repository")
 
 // Place is the position of a folder in Git. Paths are absolute and without symlinks.
 type Place struct {
-	Top  string // root of the working tree that holds the folder
-	Main string // root of the main working tree, the same as Top outside a linked worktree
+	Top    string // root of the working tree that holds the folder
+	Main   string // root of the main working tree, the same as Top outside a linked worktree
+	Common string // the Git folder that all working trees of the repository share
 }
 
 // Linked reports whether the folder is in a linked worktree.
@@ -34,7 +35,7 @@ func Locate(dir string) (Place, error) {
 	}
 	for {
 		if common, linked := CommonDir(top); common != "" {
-			place := Place{Top: top, Main: top}
+			place := Place{Top: top, Main: top, Common: common}
 			// A bare main repository has no working tree of its own.
 			if main := filepath.Dir(common); linked && filepath.Join(main, ".git") == common && !isBare(common) {
 				place.Main = main
@@ -70,13 +71,18 @@ func CommonDir(root string) (dir string, linked bool) {
 	if _, err := os.Stat(filepath.Join(own, "HEAD")); err != nil {
 		return "", false
 	}
-	if common := ReadPath(filepath.Join(own, "commondir"), ""); common != "" {
-		if real, err := filepath.EvalSymlinks(common); err == nil {
-			common = real
-		}
-		return common, true
+	way := filepath.Join(own, "commondir") // only a linked worktree has it
+	if _, err := os.Lstat(way); errors.Is(err, os.ErrNotExist) {
+		return own, false
 	}
-	return own, false
+	common := ReadPath(way, "")
+	if common == "" { // the computer went down while Git wrote it, or nobody may read it
+		common = filepath.Dir(filepath.Dir(own)) // of .git/worktrees/<name>
+	}
+	if real, err := filepath.EvalSymlinks(common); err == nil {
+		common = real
+	}
+	return common, true
 }
 
 // gitDir returns the Git folder of the working tree at root alone, or "".

@@ -34,13 +34,12 @@ func ExcludeFile(dir, agent string) (path, line string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	common, _ := gitrepo.CommonDir(place.Top)
 	below, err := place.Below(dir)
 	if err != nil {
 		return "", "", err
 	}
 	// Lines count from the root of the worktree, and an old entry can be a folder below it.
-	return filepath.Join(common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(asPattern.Replace(below), hiddenFiles[agent])), nil
+	return filepath.Join(place.Common, "info", "exclude"), "/" + filepath.ToSlash(filepath.Join(asPattern.Replace(below), hiddenFiles[agent])), nil
 }
 
 // Git takes these signs in a line for a pattern.
@@ -51,12 +50,11 @@ var (
 
 // commonDir returns the Git folder that a folder shares with all worktrees of its repository, or "".
 func commonDir(dir string) string {
-	place, err := gitrepo.Locate(dir)
-	if dir == "" || err != nil {
+	if dir == "" {
 		return ""
 	}
-	common, _ := gitrepo.CommonDir(place.Top)
-	return common
+	place, _ := gitrepo.Locate(dir)
+	return place.Common
 }
 
 // seenByGit tells which config files Git would see although hide has added their lines, and why. The
@@ -181,7 +179,7 @@ func (r *reconciler) hide(wt, v string) error {
 		err = r.noted()
 	}
 	if err == nil {
-		_, err = AddExcludeLines(path, line)
+		err = r.AddExcludeLines(path, line)
 	}
 	return err
 }
@@ -301,35 +299,45 @@ func realFile(path string) string {
 	return path
 }
 
-// AddExcludeLines appends the lines that an exclude file does not have yet, and returns them. TempLine comes
-// before the first of them.
-func AddExcludeLines(path string, lines ...string) (added []string, err error) {
+// EditExclude gives an exclude file the text that edit makes of it. Git and its owner write there too.
+func (o Options) EditExclude(path string, edit func(text string) string) error {
 	path = realFile(path)
-	old, err := readFile(path)
-	if err != nil {
-		return nil, err
-	}
-	text := string(old)
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	was := text
-	if len(lines) > 0 && !hasLine(text, TempLine) {
-		text += TempLine + "\n"
-	}
-	for _, line := range lines {
-		if !hasLine(text, line) {
-			text += line + "\n"
-			added = append(added, line)
+	return Again(func() error {
+		old, err := readFile(path)
+		if err != nil {
+			return err
 		}
+		next, mode := []byte(edit(string(old))), modeOf(path, 0o644)
+		if bytes.Equal(old, next) {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		return o.ReplaceFile(path, old, next, mode)
+	})
+}
+
+// AddExcludeLines appends the lines that an exclude file does not have yet. TempLine comes before the first of them.
+func (o Options) AddExcludeLines(path string, lines ...string) error {
+	if len(lines) == 0 {
+		return nil
 	}
-	if text == was {
-		return nil, nil
+	return o.EditExclude(path, func(text string) string { return WithLines(text, append([]string{TempLine}, lines...)...) })
+}
+
+// WithLines returns a text with some lines behind it, as far as it does not have them.
+func WithLines(text string, lines ...string) string {
+	for _, line := range lines {
+		if hasLine(text, line) {
+			continue
+		}
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		text += line + "\n"
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	return added, atomicWriteFile(path, []byte(text), modeOf(path, 0o644))
+	return text
 }
 
 // unhide takes back the lines that hide added for the agents that were cleaned.
@@ -356,7 +364,7 @@ func (r *reconciler) unhide() error {
 				gone = append(gone, line)
 			}
 		}
-		left, err := DropExcludeLines(&rest, path, r.root, gone, r.StateDir)
+		left, err := r.DropExcludeLines(&rest, path, r.root, gone)
 		if err != nil {
 			return err
 		}
@@ -422,10 +430,9 @@ func everyReceipt(stateDir string) iter.Seq2[string, receipt] {
 // repository shares with all its worktrees. A line stays when one of these folders is connected and
 // needs it. It also stays when it hides a file with entries of MCPScope: a disconnect can leave such
 // a file, and the access token is in it. left are the lines that stay only for that. root is one of
-// the folders, because Git does not list the one of a submodule. TempLine stays as long as another line does.
-func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, stateDir string) (left []string, err error) {
-	old, err := readFile(path)
-	if old == nil || err != nil || len(lines) == 0 {
+// the folders, because Git does not note the one of a submodule. TempLine stays as long as another line does.
+func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines []string) (left []string, err error) {
+	if text, err := readFile(path); text == nil || err != nil || len(lines) == 0 {
 		return nil, err
 	}
 	needed := map[string]bool{}
@@ -444,25 +451,36 @@ func DropExcludeLines(m *manifest.Manifest, path, root string, lines []string, s
 			}
 		}
 	}
-	token, _ := manifest.ReadLocalToken(stateDir, m.Broker.LocalTokenFile) // without one, no file has it
-	folders, away := append(LinkedWorktrees(filepath.Dir(filepath.Dir(path))), root), awayLines(root, stateDir)
+	token, _ := manifest.ReadLocalToken(o.StateDir, m.Broker.LocalTokenFile) // without one, no file has it
+	common, away := filepath.Dir(filepath.Dir(path)), awayLines(root, o.StateDir)
+	folders := []string{root, strings.TrimSuffix(common, "/.git")}
+	for _, wt := range gitrepo.Worktrees(common) { // Git itself lists none of them when it cannot read one
+		if wt.Folder != "" {
+			folders = append(folders, wt.Folder)
+		}
+	}
 	for _, line := range lines {
 		if !needed[line] && (slices.Contains(away, line) || slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) })) {
 			left = append(left, line)
 		}
 	}
 	needed[TempLine] = len(needed)+len(left) > 0 || slices.ContainsFunc(folders, func(dir string) bool { return len(tempsIn(writtenIn(dir)...)) > 0 })
-	path = realFile(path)
+	return left, o.EditExclude(path, func(text string) string {
+		return WithoutLines(text, func(line string) bool {
+			return slices.Contains(lines, line) && !needed[line] && !slices.Contains(left, line)
+		})
+	})
+}
+
+// WithoutLines returns a text without some of its lines. All others stay as they are, in their order.
+func WithoutLines(text string, gone func(line string) bool) string {
 	kept := strings.Builder{}
-	for _, line := range strings.SplitAfter(string(old), "\n") {
-		if text := strings.TrimSpace(line); needed[text] || slices.Contains(left, text) || !slices.Contains(lines, text) {
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if !gone(strings.TrimSpace(line)) {
 			kept.WriteString(line)
 		}
 	}
-	if kept.Len() == len(old) {
-		return left, nil
-	}
-	return left, atomicWriteFile(path, []byte(kept.String()), modeOf(path, 0o644))
+	return kept.String()
 }
 
 // hides reports whether there is a file behind an exclude line that has entries of MCPScope or its

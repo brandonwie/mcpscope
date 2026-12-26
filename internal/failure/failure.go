@@ -217,6 +217,9 @@ func (s Server) Blocked(why, repo string) Words {
 // Explain says why a request to the server failed. raw is the text of the error.
 func (s Server) Explain(raw string) Words {
 	text := Clean(raw)
+	if strings.HasPrefix(text, "MCPScope ") { // its own words say what helps
+		return Words{Cause: text}
+	}
 	for _, r := range reasons {
 		if m := r.match.FindStringSubmatch(text); m != nil {
 			return s.words(r.Words, strings.Join(m[1:], ""))

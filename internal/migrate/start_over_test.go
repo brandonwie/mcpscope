@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -53,6 +54,29 @@ func TestStartOverComesBackWordForWord(t *testing.T) {
 	}
 }
 
+// When it stops before or after it saved the new settings, the old ones come back all the same: also the address of the
+// service, the cache, and a server that has the same name in the new ones.
+func TestStartOverThatStops(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		s := newSandbox(t)
+		old := catalog("notion", "linear")
+		old.Broker.BaseURL, old.Cache.MaxEntries = "http://127.0.0.1:18999", 9
+		notion := old.Servers["notion"]
+		notion.URL = "https://notion.example.com/mcp"
+		old.Servers["notion"] = notion
+		s.save(old)
+		s.connect(s.newRepo("web-app"), with("notion"))
+		before, settings := s.tree(s.home), s.read(s.path)
+		id := s.startOver(catalog("notion"))
+		s.editBackup(id, unfinished)
+		if !saved {
+			s.write(s.path, settings)
+		}
+		s.undo(id)
+		s.same(fmt.Sprintf("the new settings were saved: %v", saved), s.tree(s.home), before)
+	}
+}
+
 // Work with the new settings stays, and everything of the old ones comes back beside it.
 func TestStartOverKeepsLaterWork(t *testing.T) {
 	s := newSandbox(t)
@@ -73,6 +97,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 	changed.CacheMode = "off"
 	m.Servers["notion"] = changed
 	m.Broker.BaseURL = "http://127.0.0.1:18787" // the usual port is taken
+	m.Cache.Tier1TTLSec = 60
 	s.save(m)
 	s.connect(web, with("notion"))
 	s.must(os.Rename(shop, shop+"-away")) // else its files keep the name
@@ -87,7 +112,7 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 			t.Errorf("%s is %+v, want it with %q", slug, repo, want)
 		}
 	}
-	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Servers["notion"].CacheMode != "off" || m.Broker.BaseURL != "http://127.0.0.1:18787" {
+	if m.Repos["shop"].Path != "$HOME/two/shop" || m.Cache.MaxEntries != 9 || m.Cache.Tier1TTLSec != 60 || m.Servers["notion"].CacheMode != "off" || m.Broker.BaseURL != "http://127.0.0.1:18787" {
 		t.Errorf("%+v", m)
 	}
 	if _, ok := m.Servers["figma"]; !ok {

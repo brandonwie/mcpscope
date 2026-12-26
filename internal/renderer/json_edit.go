@@ -189,6 +189,27 @@ func (d *JSONDoc) Entries(path ...string) ([]string, map[string]json.RawMessage,
 	return names, values, nil
 }
 
+// Twice returns the names that are there more than once in the object at path. An agent uses the last one, but its
+// owner can mean another one. So MCPScope leaves all of them alone, unless it wrote the last one itself.
+func (d *JSONDoc) Twice(path ...string) (names []string) {
+	lv, missing, err := d.object(path)
+	if err != nil || len(missing) > 0 {
+		return nil
+	}
+	seen := map[string]int{}
+	for _, m := range d.members(lv.at) {
+		if seen[m.key]++; seen[m.key] == 2 {
+			names = append(names, m.key)
+		}
+	}
+	return names
+}
+
+// TwiceReason says why MCPScope does not touch such entries of a file.
+func TwiceReason(names []string) string {
+	return "the file has " + entryList(names) + " twice, and MCPScope does not know which one counts for you. Delete the other one"
+}
+
 // Set writes one entry into the object at path and makes the objects that are missing on the
 // way; made says how many. A new entry goes behind the last of the names in order that come
 // before it there, or to the end without an order.
@@ -238,18 +259,9 @@ func (d *JSONDoc) Set(path []string, key string, value any, order ...string) (ma
 	return len(missing), nil
 }
 
-// Drop removes an entry, also when it is there twice, and reports whether it was there.
+// Drop removes an entry and reports whether it was there. When it is there twice, the last one leaves, because
+// that is the one that counts. The user can have made the other one.
 func (d *JSONDoc) Drop(path []string, key string) bool {
-	found := false
-	for d.DropLast(path, key) {
-		found = true
-	}
-	return found
-}
-
-// DropLast removes one entry and reports whether it was there. When it is there twice, the last one
-// leaves, because that is the one that counts.
-func (d *JSONDoc) DropLast(path []string, key string) bool {
 	lv, missing, err := d.object(path)
 	if err != nil || len(missing) > 0 {
 		return false
@@ -273,15 +285,17 @@ func (d *JSONDoc) DropLast(path []string, key string) bool {
 }
 
 // DropEmpty removes the innermost n objects of path, from the inside, as long as they are
-// empty. It takes back what Set made, and another one with the same name stays.
+// empty. It takes back what Set made, and another one with the same name stays. One of them can be gone already.
 func (d *JSONDoc) DropEmpty(path []string, n int) {
 	for ; n > 0 && len(path) > 0; n-- {
 		lv, missing, err := d.object(path)
-		if err != nil || len(missing) > 0 || len(d.members(lv.at)) > 0 {
+		if err != nil || len(missing) == 0 && len(d.members(lv.at)) > 0 {
 			return
 		}
-		d.DropLast(path[:len(path)-1], path[len(path)-1])
-		path = path[:len(path)-1]
+		name := path[len(path)-1]
+		if path = path[:len(path)-1]; len(missing) == 0 {
+			d.Drop(path, name)
+		}
 	}
 }
 

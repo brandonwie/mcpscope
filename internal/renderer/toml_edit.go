@@ -133,6 +133,7 @@ type tomlPart struct {
 type tomlDoc struct {
 	parts  []tomlPart
 	owned  map[string]bool
+	on     map[string]bool // see turnOn
 	marked bool
 }
 
@@ -376,6 +377,8 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 			// The rest of the table has to follow. Without a global server Codex would not start.
 			b.WriteString("enabled = false\n")
 			srv = m.Servers[id]
+		} else if d.on[id] {
+			b.WriteString("enabled = true\n")
 		}
 		if id == manifest.GatewayServerName || srv.Transport == "http" || srv.UsesDaemonStdio() {
 			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)

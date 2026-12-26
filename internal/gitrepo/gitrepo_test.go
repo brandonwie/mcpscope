@@ -45,6 +45,9 @@ func TestLocate(t *testing.T) {
 	write(at("web-app", ".git", "modules", "lib", "HEAD"), "ref: refs/heads/main\n")
 	git(root, "clone", "-q", "--bare", at("web-app"), at("bare", ".git"))
 	git(at("bare"), "worktree", "add", "-q", at("bare", "main-copy"), "fix")
+	// The computer went down while it wrote the file with the way to the shared folder.
+	git(at("web-app"), "worktree", "add", "-q", "-b", "login", at("web-app-login"))
+	write(at("web-app", ".git", "worktrees", "web-app-login", "commondir"), "")
 	write(at("notes", "todo.txt"), "x")
 	write(at("broken", ".git", "note"), "an empty .git folder is no repository")
 	if err := os.Symlink(at("web-app"), at("link")); err != nil {
@@ -60,6 +63,7 @@ func TestLocate(t *testing.T) {
 		{"a linked worktree beside it", at("web-app-fix"), at("web-app-fix"), at("web-app")},
 		{"a folder in a linked worktree inside it", at("web-app", ".worktrees", "inner", "services"), at("web-app", ".worktrees", "inner"), at("web-app")},
 		{"a submodule", at("web-app", "vendor", "lib"), at("web-app", "vendor", "lib"), at("web-app", "vendor", "lib")},
+		{"a linked worktree that Git cannot read", at("web-app-login"), at("web-app-login"), at("web-app")},
 		{"a worktree of a bare repository", at("bare", "main-copy"), at("bare", "main-copy"), at("bare", "main-copy")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

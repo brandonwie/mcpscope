@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 type HomeReport struct {
@@ -130,16 +131,25 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
+		if raw, e := os.ReadFile(src); e == nil && name == "vault.key" && oauth.ParseKey(raw) == nil { // it would stop the next sign-in
+			r.Skipped = append(r.Skipped, src)
+			continue
+		}
 		copies[dst] = src
 	}
 	// Never pair a legacy ciphertext with a different destination key.
 	if _, ok := copies[filepath.Join(manifest.VaultDir(state), "tokens.enc")]; ok {
+		if keys := oauth.FindDamage(old); keys.Err != nil {
+			keys.Way = strings.Replace(keys.Way, "restart the service", "run `mcpscope migrate-home` again", 1) // that comes first
+			return nil, fmt.Errorf("nothing was moved: %w", keys)
+		}
 		srcKey, e := os.ReadFile(filepath.Join(old, "vault.key"))
 		if e != nil {
 			return nil, fmt.Errorf("legacy tokens require vault.key: %w", e)
 		}
 		if dstKey, e := os.ReadFile(filepath.Join(manifest.VaultDir(state), "vault.key")); e == nil && sha256.Sum256(dstKey) != sha256.Sum256(srcKey) {
-			return nil, errors.New("destination vault key differs from legacy vault key")
+			vault := words.ShellPath(manifest.VaultDir(state))
+			return nil, fmt.Errorf("nothing was moved, because %s has the key of another key store. Move it away first: mv %s %s-before", words.Path(manifest.VaultDir(state)), vault, vault)
 		}
 	}
 	if entries, e := os.ReadDir(filepath.Join(old, "backups")); e == nil {
@@ -231,10 +241,11 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 		return r, nil
 	}
 
-	var backup *change
 	r.BackupID, err = withBackup(state, BackupRecord{Kind: "move", RepoSlug: "home", ManifestPath: path}, func(c *change) error {
-		backup = c
 		if err := c.save("manifest", "", path); err != nil {
+			return err
+		}
+		if err := c.plan(m); err != nil {
 			return err
 		}
 		if first {
@@ -256,16 +267,18 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 			}
 		}
 		return nil
-	}, func() error {
+	}, func(c *change) error {
 		for _, dst := range sortedKeys(copies) {
-			if err := backup.copyTo(dst, copies[dst]); err != nil {
+			if err := c.copyTo(dst, copies[dst]); err != nil {
 				return err
 			}
 		}
 		if err := manifest.Save(path, m); err != nil {
 			return err
 		}
-		rendered, err := renderer.Render(m, renderer.Options{EnsureExclude: true})
+		opts := c.options()
+		opts.EnsureExclude = true
+		rendered, err := renderer.Render(m, opts)
 		if err != nil {
 			return err
 		}
@@ -273,7 +286,7 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 			return err
 		}
 		for root, files := range legacy {
-			if _, err := renderer.RemoveLegacy(root, files); err != nil {
+			if err := c.options().RemoveLegacy(root, files); err != nil {
 				return err
 			}
 		}
@@ -284,27 +297,28 @@ func migrateHome(path string, dry bool) (*HomeReport, error) {
 
 // copyTo writes the saved copy of one path to another path and checks the result.
 func (c *change) copyTo(dst, src string) error {
-	at := slices.IndexFunc(c.Items, func(item BackedUpItem) bool { return item.OriginalPath == src })
-	item := &c.Items[at]
+	item := *c.at(src)
 	saved := filepath.Join(c.bundle, item.SnapshotRel)
-	switch item.EntryType {
-	case "file":
-		raw, err := os.ReadFile(saved)
-		if err != nil {
-			return err
+	return c.put(c.at(dst).place(), &item, nil, func() error {
+		switch item.EntryType {
+		case "file":
+			raw, err := os.ReadFile(saved)
+			if err != nil {
+				return err
+			}
+			if digest(raw) != item.SHA256 {
+				return fmt.Errorf("invalid backup %s", saved)
+			}
+			return writePrivateFile(dst, raw, 0o600)
+		case "dir":
+			if err := copyDirPrivate(saved, dst); err != nil {
+				return err
+			}
+			if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
+				return fmt.Errorf("invalid backup copy %s", dst)
+			}
+			return nil
 		}
-		if digest(raw) != item.SHA256 {
-			return fmt.Errorf("invalid backup %s", saved)
-		}
-		return writePrivateFile(dst, raw, 0o600)
-	case "dir":
-		if err := copyDirPrivate(saved, dst); err != nil {
-			return err
-		}
-		if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
-			return fmt.Errorf("invalid backup copy %s", dst)
-		}
-		return nil
-	}
-	return fmt.Errorf("unsupported legacy source %s", src)
+		return fmt.Errorf("unsupported legacy source %s", src)
+	})
 }

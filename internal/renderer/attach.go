@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -52,9 +53,9 @@ func (r *reconciler) attach(wt, v string) (err error) {
 	case "claude":
 		err = r.attachClaude(wt)
 	case "codex":
-		err = r.attachCodex(wt)
+		err = Again(func() error { return r.attachCodex(wt) })
 	case "agy":
-		err = r.attachAGY(wt)
+		err = Again(func() error { return r.attachAGY(wt) })
 	case "opencode":
 		err = r.attachOpenCode(wt)
 	default:
@@ -115,12 +116,12 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if at.tracked, err = git.shares(v), git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = whySeen(wt, v, git.seen[v]), git.seenErr
+		at.seen, err = seenReason(git.seen[v]), git.seenErr
 	}
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {
 			at.blocked = true
-			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), "")
+			return at, r.leave(v, wt, path, "refused_tracked", fmt.Sprintf(unknownReason, err), repairWorktree(wt))
 		}
 		if !r.clean { // else nothing is shared without Git
 			at.blocked = true
@@ -134,15 +135,8 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	return at, nil
 }
 
-// whySeen says why MCPScope may not write its access token into the config of an agent in a folder,
-// although Git does not share the file. seen is the rule that shows it.
-func whySeen(wt, v, seen string) string {
-	if text, _ := os.ReadFile(filepath.Join(wt, agentFiles[v][0])); seen != "" && ownText.Match(text) {
-		return "Git sees this file with the access token of MCPScope in it, because " + seen // a rule came later
-	}
-	return seenReason(seen)
-}
-
+// seenReason says why MCPScope may not write its access token into the config of an agent in a folder,
+// although Git does not share the file. why is the rule that shows it. See tellExposed for a file that has it.
 func seenReason(why string) string {
 	if why == "" {
 		return ""
@@ -155,6 +149,17 @@ var ownText = regexp.MustCompile(`//(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/
 
 // HasToken reports whether a config file has entries of MCPScope, and with them its access token.
 func HasToken(text []byte) bool { return ownText.Match(text) }
+
+// HasOldKey reports whether a config file in a folder of a repository can have another access token than the one of
+// now. Entries for local servers have none, and Claude Code's own settings hold those of many repositories. So only a
+// check of the folder can say more.
+func HasOldKey(m *manifest.Manifest, slug, dir string) bool {
+	token, err := manifest.ReadLocalToken(manifest.DefaultStateDir(), m.Broker.LocalTokenFile)
+	return err != nil || m.Repos[slug].ClaudeLocalFallback || slices.ContainsFunc(m.Repos[slug].Vendors, func(v string) bool {
+		text, _ := os.ReadFile(filepath.Join(dir, agentFiles[v][0]))
+		return ownText.Match(text) && !bytes.Contains(text, []byte(token))
+	})
+}
 
 // leave refuses a place. While cleaning it does so only when entries of MCPScope stay there:
 // a file without them is none of its business.
@@ -401,7 +406,7 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return os.RemoveAll(b3Plugin)
+	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return RemoveFolder(b3Plugin, func(string) error { return nil }) })
 }
 
 // replacedPlugin says what goes away with the plugin of B3.
@@ -496,6 +501,7 @@ func (r *reconciler) attachCodex(wt string) error {
 	if at.legacy {
 		doc.giveBack()
 	}
+	doc.on = r.turnOn(doc, wt, names, servers)
 	changed, kept := r.claimTables(&doc, rec, sharedJSON{vendor: "codex", wt: wt, whole: at.legacy})
 	if len(changed) > 0 {
 		return r.refuse("codex", path, "refused_drift", changedReason(changed), r.takeoverCommand())
@@ -509,8 +515,8 @@ func (r *reconciler) attachCodex(wt string) error {
 	}
 	var next []byte
 	if r.clean {
-		// A file that was empty before stays one.
-		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage == digest(nil) {
+		// A file that MCPScope did not make stays, also when nothing is left in it.
+		if rest := doc.without(doc.owned); strings.TrimSpace(rest) != "" || !doc.marked && len(doc.owned) == 0 || rec.Preimage != "" {
 			next = []byte(rest)
 		}
 	} else {
@@ -622,7 +628,7 @@ func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 		err = r.noted()
 	}
 	if err == nil {
-		err = os.Remove(dir)
+		err = r.writing(Write{Agent: v, Path: dir}, func() error { return os.Remove(dir) })
 	}
 	if err != nil {
 		return false, err
@@ -646,8 +652,9 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 		return target, nil
 	}
 	rec.Gone = ""
+	_, removed := os.Stat(wt)
 	switch entries, err := os.ReadDir(path); {
-	case target != "": // it never went away, or somebody put it back
+	case target != "", errors.Is(removed, os.ErrNotExist): // it is there, or the whole worktree is gone
 		r.files[key] = rec
 		return target, nil
 	case len(entries) > 0 || err != nil && !errors.Is(err, os.ErrNotExist): // the owner made something new there
@@ -669,12 +676,19 @@ func (r *reconciler) linkAt(v, wt, path string) (target string, err error) {
 	return gone, r.action(v, path, status, "a command that was stopped had taken the link to "+Tilde(gone)+" away, so it comes back")
 }
 
-// relink puts a link back that unlink removed. Only an empty folder goes away for it.
+// relink puts a link back that unlink removed. Only an empty folder goes away for it, and Git can have removed the empty
+// ones around it since then.
 func (r *reconciler) relink(v, wt string) error {
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec, link := r.files[key], filepath.Dir(key)
-	_ = syscall.Rmdir(link)
-	if err := os.Symlink(rec.Gone, link); err != nil {
+	err := r.writing(Write{Agent: v, Path: link, Link: rec.Gone}, func() error {
+		_ = syscall.Rmdir(link)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			return err
+		}
+		return os.Symlink(rec.Gone, link)
+	})
+	if err != nil {
 		return FileError(link, err)
 	}
 	rec.Gone = ""
@@ -687,7 +701,7 @@ func (r *reconciler) removeLink(v, path string) error {
 	if r.DryRun || r.CheckOnly {
 		return r.action(v, path, "would_update", "")
 	}
-	if err := os.Remove(path); err != nil {
+	if err := r.writing(Write{Agent: v, Path: path}, func() error { return os.Remove(path) }); err != nil {
 		return err
 	}
 	return r.action(v, path, "removed", "")

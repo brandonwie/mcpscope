@@ -11,6 +11,9 @@ public protocol DaemonManaging: AnyObject {
     /// Starts the service unless one already answers. After an uninstall it first waits until the
     /// old service has let go of its socket.
     func ensureRunning(afterUninstall: Bool) async
+    /// Why the service that `ensureRunning` has started last did not stay, as a sentence. Nil when it runs, and when
+    /// nobody knows. The command line tool can only tell this about a service of launchd.
+    var whyItEnded: String? { get }
     /// Stops the app's own service, so that a LaunchAgent can take over. Throws when a service that
     /// this app did not start holds the socket.
     func stopForHandoff() async throws
@@ -23,6 +26,8 @@ public protocol DaemonManaging: AnyObject {
 public protocol AppHost: AnyObject {
     /// Opens the main window or brings it to the front. The window shows `AppStore.route`.
     func openWindow()
+    /// A form, a question or the folder picker is open in the main window.
+    var hasOpenSheet: Bool { get }
     /// Opens the settings window or brings it to the front.
     func openSettings()
     /// Closes the menu bar panel, for example after it has opened the window.
@@ -33,4 +38,13 @@ public protocol AppHost: AnyObject {
     func open(_ page: URL)
     /// Lets the user pick one folder. Nil when the user cancels. The main window is already open.
     func chooseFolder(title: String, message: String) async -> URL?
+}
+
+/// "Open at login". The app target implements it, because macOS can only register the app itself.
+@MainActor
+public protocol LoginItemManaging: AnyObject {
+    /// The user can also change this in System Settings, so read it again when the settings appear.
+    var isEnabled: Bool { get }
+    /// Throws when macOS refuses. The text of the error says what the user can do.
+    func setEnabled(_ on: Bool) throws
 }

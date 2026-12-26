@@ -24,7 +24,7 @@ func TestConnectKeepsTheTokenOutOfFilesThatGitWouldSee(t *testing.T) {
 	}
 	for _, change := range []func(*AdoptOptions){dryRun, takeover} {
 		rep, err := Adopt(s.options(web, with("notion"), change))
-		s.mentions(err, "~/web-app/.mcp.json: "+reason("!.mcp.json", 1), "mcpscope adopt ~/web-app --claude-local-fallback")
+		s.mentions(err, "~/web-app/.mcp.json: "+reason("!.mcp.json", 1), "Repair it with: mcpscope adopt ~/web-app ")
 		if len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Agent != "claude" || !strings.HasSuffix(rep.BlockedFiles[0].Repair, " --claude-local-fallback") {
 			t.Errorf("%+v", rep.BlockedFiles)
 		}
@@ -149,4 +149,48 @@ func TestThePluginOfB3IsNotTakenFromGit(t *testing.T) {
 	}
 	s.restore(s.last().ID)
 	s.same("the plugin after a restore", s.tree(plugin), shared)
+}
+
+// MCPScope asked Git only for files that exist. When a team deletes a file that Git shares, a restore made it again, with the
+// old text in it.
+func TestARestoreLeavesTheDeletionOfASharedFile(t *testing.T) {
+	for name, c := range map[string]struct {
+		file   string
+		change func(s *sandbox, web string) (id string)
+	}{
+		"of a connect": {".mcp.json", func(s *sandbox, web string) string {
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
+			id := s.connect(web, takeover).BackupID
+			s.disconnect("web-app", true)
+			return id
+		}},
+		"of a disconnect": {".codex/config.toml", func(s *sandbox, web string) string {
+			s.write(filepath.Join(web, ".codex", "config.toml"), "model = \"o3\"\n")
+			s.connect(web, with("notion"))
+			return s.disconnect("web-app", true).BackupID
+		}},
+		"of a connect over a link": {".codex", func(s *sandbox, web string) string {
+			s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n")
+			s.must(os.Symlink(s.at("dotfiles/codex"), filepath.Join(web, ".codex")))
+			id := s.connect(web, with("notion"), takeover).BackupID
+			s.disconnect("web-app", true)
+			return id
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			id, file := c.change(s, web), filepath.Join(web, c.file)
+			s.must(os.RemoveAll(file))
+			s.write(file, "{\"team\": true}\n")
+			s.git(web, "add", "-f", c.file)
+			s.must(os.Remove(file))
+			rep := s.restore(id)
+			s.says(rep, "~/web-app/"+c.file+" did not ", ", because Git shares it now.")
+			if _, err := os.Lstat(file); !os.IsNotExist(err) || len(rep.Skipped) != 1 {
+				t.Errorf("%v %q", err, rep.Skipped)
+			}
+		})
+	}
 }

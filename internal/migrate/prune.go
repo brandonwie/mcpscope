@@ -45,9 +45,14 @@ func (c *connection) planPrune() error {
 			return c.cannotPrune(src, err)
 		}
 		p := pruning{path: src.ConfigPath, agent: src.Vendor}
+		var twice []string
 		for _, e := range g.entries() {
 			ownFolder := len(e.Object) == 1 || slices.Contains(folders, e.Object[1])
 			if !ownFolder || !c.answersFor(e, src.Vendor) {
+				continue
+			}
+			if g.twice(e.EntryRef) {
+				twice = append(twice, e.Name)
 				continue
 			}
 			p.entries = append(p.entries, e.EntryRef)
@@ -61,6 +66,9 @@ func (c *connection) planPrune() error {
 		}
 		if len(p.entries) > 0 {
 			c.prune = append(c.prune, p)
+		}
+		if len(twice) > 0 {
+			c.rep.Notes = append(c.rep.Notes, fmt.Sprintf("%s: %s. Until then they stay.", renderer.Tilde(src.ConfigPath), renderer.TwiceReason(twice)))
 		}
 	}
 	slices.Sort(c.rep.PrunedGlobal)
@@ -171,7 +179,7 @@ func (c *connection) pruneGlobals() error {
 	pruned := []string{}
 	for _, p := range c.prune {
 		var gone []string
-		err := editGlobal(p.path, func(now []byte) ([]byte, error) {
+		err := c.backup.editGlobal(p.path, func(now []byte) ([]byte, error) {
 			gone = nil
 			g, err := parseGlobal(p.path, now)
 			if err != nil {
@@ -183,7 +191,7 @@ func (c *connection) pruneGlobals() error {
 				if now.leadsToMCPScope() { // writeFiles put the one of MCPScope in its place
 					gone = append(gone, p.label(e))
 				}
-				if now.SHA256 != e.SHA256 {
+				if now.SHA256 != e.SHA256 || g.twice(e) {
 					continue
 				}
 				if err := g.drop(e); err != nil {

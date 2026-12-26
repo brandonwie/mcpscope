@@ -121,51 +121,6 @@ func TestWhatCameAfterAKill(t *testing.T) {
 		r.clean()
 		r.same("after the disconnect", r.files(), before)
 	})
-	t.Run("a file without servers", func(t *testing.T) {
-		r := newSharedRepo(t)
-		plugin := filepath.Join(r.dir, pluginDir)
-		r.killed(Options{}, func() bool { return r.files()[filepath.Join(plugin, "plugin.json")] != "" })
-		if !Wrote(filepath.Join(r.home, "state"), plugin, func(string) []string { return []string{digest(nil)} }) {
-			t.Error("the plugin counts as one of somebody else")
-		}
-	})
-}
-
-// A change that was stopped goes back by itself only when nobody else worked on the files since then. MCPScope writes
-// them again and again, so it has to remember the last text that somebody else left there.
-func TestWhoWorkedOnAFile(t *testing.T) {
-	r := newSharedRepo(t)
-	state, file := filepath.Join(r.home, "state"), filepath.Join(r.dir, ".mcp.json")
-	check := func(when string, want bool, text string) {
-		t.Helper()
-		if got := Wrote(state, file, func(string) []string { return []string{"", digest(nil), digest([]byte(text))} }); got != want {
-			t.Errorf("%s: %v", when, got)
-		}
-	}
-	turn := func(on bool) {
-		r.m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: on}
-		r.render(Options{})
-	}
-	first := `{"mcpServers": {"figma": {"command": "my-figma"}}}`
-	r.write(".mcp.json", first)
-	turn(true)
-	turn(false)
-	check("only MCPScope wrote it since then", true, first)
-
-	second := strings.Replace(r.read(".mcp.json"), `"mcpServers"`, `"inputs": [], "mcpServers"`, 1)
-	r.write(".mcp.json", second)
-	check("the owner wrote it last", false, second)
-	r.render(Options{}) // it has nothing to change there
-	check("the owner wrote it before MCPScope looked", false, first)
-	turn(true)
-	check("the owner wrote it before MCPScope did", false, first)
-	check("only MCPScope wrote it since the owner", true, second)
-
-	record := filepath.Join(manifest.ReceiptsDir(state), "web-app.json")
-	r.must(os.WriteFile(record, []byte(strings.ReplaceAll(r.record(), "from_sha256", "unknown")), 0o600))
-	check("an older version wrote it", false, second)
-	r.render(Options{})
-	check("the text that it left", true, r.read(".mcp.json"))
 }
 
 // Another program can write a file while MCPScope works on it. Then MCPScope starts again from the new text.
@@ -267,6 +222,7 @@ func TestKilledWhenALinkIsGone(t *testing.T) {
 			"an empty folder": func(r *sharedRepo) { // it came before the file
 				r.must(os.Mkdir(filepath.Join(r.dir, tc.link), 0o755))
 			},
+			"no folder around it": func(r *sharedRepo) { runGit(r.t, r.dir, "clean", "-fdq") },
 			"the owner put the link back, and took it away again": func(r *sharedRepo) {
 				r.link(filepath.Join(r.home, "dotfiles"), tc.link)
 				if rep, err := Render(r.m, Options{EnsureExclude: true}); err != nil || r.about(rep, tc.link).Status != "refused_foreign" {

@@ -57,9 +57,8 @@ func TrustCodex(stateDir, manifestPath, slug, dir string) (backupID string, err 
 	return backupID, err
 }
 
-// editTrust changes the level of one folder in the settings of Codex, which can write them at the same
-// time. The backup notes the result before the change, so that a restore knows it also after a stop.
-func editTrust(stateDir string, rec BackupRecord, path, folder string, edit func(now string) (string, error), then ...func() error) (backupID string, err error) {
+// editTrust changes the level of one folder in the settings of Codex, which can write them at the same time.
+func editTrust(stateDir string, rec BackupRecord, path, folder string, edit func(now string) (string, error)) (backupID string, err error) {
 	write := func(now []byte) ([]byte, error) {
 		next, err := edit(string(now))
 		if err != nil {
@@ -77,10 +76,10 @@ func editTrust(stateDir string, rec BackupRecord, path, folder string, edit func
 			return err
 		}
 		next, err := write(saved)
-		item.TrustFolder, item.TrustLevel, item.AfterSHA256 = folder, levelIn(string(next), folder), digest(next)
+		item.TrustFolder, item.TrustLevel = folder, levelIn(string(next), folder)
 		return err
-	}, func() error {
-		return inOrder(append([]func() error{func() error { return editGlobal(path, write) }}, then...)...)
+	}, func(c *change) error {
+		return inOrder(func() error { return c.editGlobal(path, write) })
 	})
 }
 
@@ -90,14 +89,14 @@ func levelIn(settings, folder string) string {
 }
 
 // trustBack returns the settings of Codex without the change of this backup. What Codex and its owner
-// changed since then stays, also another level for the folder.
+// changed since then stays, also another level for the folder, and so does a level that the change never wrote.
 func (item *BackedUpItem) trustBack(bundle, now string) (string, error) {
 	saved, err := item.content(bundle)
 	if err != nil || digest([]byte(now)) == item.AfterSHA256 {
 		return string(saved), err // word for word
 	}
 	trust, err := audit.ReadCodexTrust(now)
-	if err != nil || trust.Level(item.TrustFolder) != item.TrustLevel {
+	if err != nil || !item.touched() || trust.Level(item.TrustFolder) != item.TrustLevel {
 		return now, err
 	}
 	return renderer.SetCodexTrust(now, item.TrustFolder, levelIn(string(saved), item.TrustFolder))
@@ -118,11 +117,12 @@ func (r *restoration) undoTrust(item *BackedUpItem) error {
 		now = text
 		next, err = item.trustBack(r.bundle, now)
 		return next, err
-	}, r.markRestored)
+	})
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
 	r.rep.UndoBackupID = id
+	r.markRestored(true)
 	saved, err := item.content(r.bundle)
 	switch {
 	case now != next:

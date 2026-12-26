@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/broker"
+	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 )
@@ -27,8 +28,8 @@ func isNotificationID(id json.RawMessage) bool {
 }
 
 type Options struct {
-	Repo, Server, ManifestPath, StateDir, Socket, Version string
-	Command                                               []string
+	Repo, Server, ManifestPath, StateDir, Socket string
+	Command                                      []string
 }
 
 func (o Options) offline() bool {
@@ -41,12 +42,17 @@ func (o Options) offline() bool {
 	if srv.EffectiveStdioMode() != "shim" || !t.Enabled || t.EffectiveExposure() != "native" {
 		return false
 	}
+	paused, ok := o.pauses()
+	return ok && !paused[srv.EffectiveBrokerID(o.Server)]
+}
+
+// pauses returns the servers that are paused everywhere, and false when nobody can read them.
+func (o Options) pauses() (paused map[string]bool, ok bool) {
 	b, err := os.ReadFile(filepath.Join(o.StateDir, "state", "kills.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return true
+		return nil, true
 	}
-	var kills map[string]bool
-	return err == nil && json.Unmarshal(b, &kills) == nil && kills != nil && !kills[srv.EffectiveBrokerID(o.Server)]
+	return paused, err == nil && json.Unmarshal(b, &paused) == nil && paused != nil
 }
 
 func (o Options) watch(ctx context.Context, updates chan<- bool) {
@@ -82,9 +88,16 @@ func (o Options) watch(ctx context.Context, updates chan<- bool) {
 	}
 }
 
-func disabled(req stdio.Message, server string) stdio.Message {
+// disabled answers for a server that this agent may not use now, and says what helps.
+func (o Options) disabled(req stdio.Message) stdio.Message {
 	msg := stdio.Message{JSONRPC: "2.0", ID: req.ID}
-	reason := fmt.Sprintf("MCPScope: stdio server %q is currently disabled", server)
+	why := failure.Off
+	if m, err := manifest.Load(o.ManifestPath); err == nil {
+		if paused, _ := o.pauses(); paused[m.Servers[o.Server].EffectiveBrokerID(o.Server)] {
+			why = failure.Paused
+		}
+	}
+	reason := "MCPScope: " + failure.Server{Name: o.Server}.Blocked(why, o.Repo).String()
 	switch req.Method {
 	case "tools/list":
 		msg.Result = json.RawMessage(`{"tools":[]}`)
@@ -116,7 +129,7 @@ func (o Options) initialize(req stdio.Message) stdio.Message {
 			"prompts":      map[string]any{},
 			"experimental": stdio.Experimental,
 		},
-		"serverInfo": map[string]string{"name": "mcpscope-stdio-shim", "version": o.Version},
+		"serverInfo": broker.InfoForAgents(o.Server, p.ProtocolVersion),
 	})
 	return stdio.Message{JSONRPC: "2.0", ID: req.ID, Result: result}
 }
@@ -263,7 +276,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 				if isNotificationID(r.request.ID) {
 					continue
 				}
-				reply = disabled(r.request, o.Server)
+				reply = o.disabled(r.request)
 			}
 		case req, ok := <-input:
 			if !ok {
@@ -298,7 +311,7 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 			case !initialized:
 				reply = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"server not initialized"}`)}
 			case !on:
-				reply = disabled(req, o.Server)
+				reply = o.disabled(req)
 			default:
 				if active.child != nil {
 					select {

@@ -8,9 +8,9 @@ import Observation
 extension MCPScopeSmoke {
     static func checkStore() async throws {
         let checks: [@MainActor () async throws -> Void] = [
-            checkRefresh, checkOldAnswers, checkLaunch, checkFirstRun, checkSwitch, checkQuickSwitches, checkCommandApproval,
-            checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration, checkResults,
-            checkNotices, checkPlaces,
+            checkRefresh, checkOldAnswers, checkLaunch, checkServiceThatEnds, checkFirstRun, checkSwitch, checkQuickSwitches,
+            checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
+            checkResults, checkNotices, checkPlaces,
         ]
         for check in checks { try await check() }
     }
@@ -42,7 +42,7 @@ extension MCPScopeSmoke {
         try expect(!store.isPending(.global(.refresh)) && store.lastUpdated != nil && store.cliLink != nil, "a finished refresh")
         try expect(store.repos.map(\.slug) == ["docs-site", "web-app"] && store.server("notion")?.usedBy == ["docs-site", "web-app"],
                    "the repos and servers of the status")
-        try expect(store.overall == .needsAttention(1) && store.menuBarNumber == 1, "one thing that needs the user")
+        try expect(store.overall == .needsAttention(1), "one thing that needs the user")
 
         // The same answer must not redraw a view.
         let isDrawnAgain = Flag()
@@ -113,6 +113,44 @@ extension MCPScopeSmoke {
         try expect(cli.count("restart") == 1 && third.overall == .needsAttention(1), "a background service that runs again")
     }
 
+    /// The command line tool only knows that the service of the app does not run. The app knows why.
+    static func checkServiceThatEnds() async throws {
+        let reason = "It ended with this error: node (process 4242) has the address of the service."
+        let ran = "mcpscope service 0.4.0 listens on http://127.0.0.1:8787\n", ended = "mcpscope: node (process 4242) has the address of the service\n"
+        for (log, words) in [("", nil), (ran, nil), (ended, reason), (ran + ended, reason), (ended + ran, nil), (ended + "\n", reason),
+                             ("mcpscope: node (process 4242) has the address of the service.", reason),
+                             (ran + "2026/12/25 12:00:00 sync web-app: no such file\n", nil)] {
+            try expect(ServiceLog.whyItEnded(log) == words, "the end of the log \(log.debugDescription): \(ServiceLog.whyItEnded(log) ?? "nothing")")
+        }
+
+        let cli = FakeBackend(), daemon = FakeDaemon(cli)
+        cli.signedOut = []
+        (cli.isRunning, daemon.canStart, daemon.whyItEnded) = (false, false, reason)
+        let store = makeStore(cli, daemon: daemon)
+        await store.start().value
+        let item = store.attention.first
+        try expect(item?.title == "The MCPScope service cannot start" && item?.detail == reason && item?.severity == .critical
+                   && store.serviceState == .cannotStart, "the reason in the first line: \(store.attention)")
+        // The user can end the other program, so Start stays.
+        try expect(item?.action == .startService && item?.command == "mcpscope service install" && store.startObstacle == nil, "a button that tries again")
+        await store.startService().value
+        try expect(store.notices.last?.kind == .error && store.notices.last?.detail == reason, "why the click changed nothing: \(store.notices)")
+
+        // Somebody starts the service in a terminal, and ends it there. The old reason is no news then.
+        cli.isRunning = true
+        await store.refresh().value
+        try expect(store.overall == .fine && store.attention.isEmpty, "a service that answers")
+        cli.isRunning = false
+        await store.refresh().value
+        try expect(store.serviceState == .notRunning && store.attention.first?.detail != reason, "no old reason: \(store.attention)")
+
+        // The other program has ended.
+        (daemon.canStart, daemon.whyItEnded) = (true, nil)
+        await store.startService().value
+        try expect(store.overall == .fine && store.attention.isEmpty, "a service that starts after all: \(store.attention)")
+        store.stop()
+    }
+
     static func checkFirstRun() async throws {
         let cli = FakeBackend()
         cli.on = [:]
@@ -169,7 +207,9 @@ extension MCPScopeSmoke {
         try expect(isOn(store, "notion", "web-app") == true && store.notices.isEmpty, "the new position, without the old notice")
         await on.value
         try expect(isOn(store, "notion", "web-app") == false && store.notices.map(\.detail) == ["the file is in Git"]
-            && store.notices.first?.kind == .error && store.lastSwitch == nil, "the old position and the reason")
+            && store.notices.first?.kind == .error, "the old position and the reason")
+        try expect(store.lastSwitch?.text == "notion is off in web-app from the next session" && store.waitsForNewSession("notion", in: "web-app"),
+                   "Undo for the switch before, and the note about it")
         try await Task.sleep(for: .milliseconds(800))
         try expect(store.notices.count == 1, "an error that stays")
         store.dismiss(store.notices[0])
@@ -254,7 +294,7 @@ extension MCPScopeSmoke {
         let cli = FakeBackend(), host = FakeHost()
         let store = makeStore(cli, host: host)
         await store.refresh().value
-        try expect(store.canSignIn(to: "linear") && !store.canSignIn(to: "notion") && store.canSignOut(of: "notion")
+        try expect(store.canSignIn(to: "linear") && !store.canSignIn(to: "notion")
             && !store.canSignIn(to: "playwright"), "who can sign in")
         store.fix(store.attention[0])
         try expect(store.isFixing(store.attention[0]), "a sign-in that starts")
@@ -266,12 +306,60 @@ extension MCPScopeSmoke {
         try expect(!store.isSigningIn(to: "linear") && store.notices.last?.text == "Signed in to linear." && store.overall == .fine, "a finished sign-in")
         try await eventually("no notice after its time") { store.notices.isEmpty }
 
-        (cli.signedOut, cli.signInPage, host.opened) = (["linear"], "file:///tmp/app", [])
+        // The address comes from a remote server. macOS would open anything.
+        (cli.signedOut, host.opened) = (["linear"], [])
+        for page in ["file:///Applications/Calculator.app", "x-apple.systempreferences:", "https:", ""] {
+            cli.signInPage = page
+            let careful = makeStore(cli, host: host)
+            await careful.refresh().value
+            await careful.signIn(to: "linear").value
+            try expect(host.opened.isEmpty && !careful.isSigningIn(to: "linear") && careful.notices.map(\.kind) == [.error]
+                && careful.notices[0].detail == "The address of the sign-in page is not a web address.", "nothing opens for “\(page)”: \(careful.notices)")
+        }
+        cli.signInPage = "HTTPS://example.com/"
         let impatient = makeStore(cli, host: host, signIn: .milliseconds(100))
         await impatient.refresh().value
         await impatient.signIn(to: "linear").value
-        try expect(host.opened.isEmpty, "no file from a remote server")
+        try expect(host.opened == ["HTTPS://example.com/"], "a web page: \(host.opened)")
         try await eventually("no endless wait for the browser") { !impatient.isSigningIn(to: "linear") }
+
+        // Some servers let everybody in. The service can learn that only when somebody wants to sign in.
+        host.opened = []
+        let early = makeStore(cli, host: host)
+        await early.refresh().value
+        (cli.signedOut, cli.open) = ([], ["linear"])
+        await early.signIn(to: "linear").value
+        try expect(host.opened.isEmpty && !early.isSigningIn(to: "linear")
+            && early.notices.map(\.text) == ["linear needs no sign-in. Agents can use it already."], "nothing to open: \(early.notices)")
+        // Such a server can still want a key for one tool. Then nobody promises that agents can use it.
+        func refuse(_ call: [String: Any]) async -> [String?] {
+            cli.refusedCall = ["http_status": 401, "offers_sign_in": false].merging(call) { $1 }
+            await early.signIn(to: "linear").value
+            return [early.notices.last?.text, early.notices.last?.detail]
+        }
+        var words = await refuse(["method": "tools/call", "tool": "search"])
+        try expect(words == ["linear shows its tools to everybody, but it refused the tool “search” (HTTP 401).", "If this tool needs an API key, save one."],
+                   "a tool with a key: \(words)")
+        words = await refuse(["method": "resources/read", "http_status": 403, "offers_sign_in": true])
+        try expect(words == ["linear shows its tools to everybody, but it refused the request “resources/read” (HTTP 403).", "Sign in for this request."],
+                   "a request with an account: \(words)")
+        cli.refusedCall = nil
+        try expect(!early.canSignIn(to: "linear") && early.overall == .fine
+            && early.server("linear").flatMap(early.state) == nil && early.panelLines.allSatisfy { $0.button == nil },
+                   "a server without an account is just ready: \(early.panelLines)")
+
+        // The account of a paused server is known too.
+        cli.paused = ["linear", "notion"]
+        cli.revision += 1
+        await early.refresh().value
+        try expect(early.server("linear")?.signIn == .notNeeded && early.server("notion")?.signIn == .signedIn, "what a pause hides")
+
+        // Agents cannot use a server that is on nowhere.
+        cli.on = cli.on.mapValues { $0.merging(["linear": false]) { $1 } }
+        cli.revision += 1
+        await early.refresh().value
+        await early.signIn(to: "linear").value
+        try expect(early.notices.last?.text == "linear needs no sign-in. Turn it on in a repository to use it.", "what comes next: \(early.notices)")
     }
 
     // MARK: The event stream
@@ -366,7 +454,7 @@ extension MCPScopeSmoke {
         await store.chooseFolder().value
         guard let scan = store.scan.value, let repo = scan.repos.last else { throw Failure(description: "expected a scan") }
         try expect(host.opened == ["window"] && store.route == .connect && scan.repos.map(\.name) == ["api-server", "mobile-app"]
-            && repo.state == .hasOwnConfig && repo.canConnect && repo.needsReview && repo.connectedSlug == nil, "two repos that can be connected")
+            && repo.state == .hasOwnConfig && repo.canConnect && repo.connectedSlug == nil, "two repos that can be connected")
 
         // A second folder ends the scan of the first one.
         cli.held = ["scan"]
@@ -383,20 +471,28 @@ extension MCPScopeSmoke {
         cli.risks = ["prune"]
         let item = PendingItem.repo(repo.root)
         store.surfaceAppeared(.window)
-        let connect = store.connect(repo, options: ConnectOptions(removesGlobalEntries: true))
+        await store.setOptions(ConnectOptions(removesGlobalEntries: true, agents: ["claude"]), of: repo).value
+        guard let chosen = store.scan.value?.repos.last else { throw Failure(description: "expected a repo") }
+        cli.calls = []
+        let connect = store.connect(chosen)
         try expect(store.isPending(item), "progress on the repo")
         await connect.value
         guard let question = store.confirmation else { throw Failure(description: "expected a question") }
-        try expect(question.message == "This affects prune." && question.item == item && store.repo("mobile-app") == nil, "the effect, before it happens")
+        try expect(question.title == "Also remove the global copies?" && question.button == "Connect and Remove" && question.item == item
+            && question.message == "This affects prune." && store.repo("mobile-app") == nil, "the effect, before it happens")
         store.accept(question)
         try await eventually("a connected repo") { store.repo("mobile-app") != nil && !store.isPending(item) }
-        try expect(cli.calls.filter { $0.hasPrefix("adopt") } == [
-            "adopt mobile-app plan-1 dry-run takeover prune", "adopt mobile-app plan-1 takeover prune confirm=prune",
-        ], "a dry run, then the accepted change")
+        let look = "adopt mobile-app plan-1 dry-run takeover prune agents=claude"
+        try expect(cli.calls.filter { $0.hasPrefix("adopt mobile-app") } == [
+            look, look, "adopt mobile-app plan-1 takeover prune confirm=prune agents=claude", "adopt mobile-app plan-1 dry-run takeover agents=claude",
+        ], "a dry run before the question and after the answer, the accepted change, then a look at the new state")
         try expect(store.notices.first?.backupID == "backup-1" && store.scan.value?.repos.last?.connectedSlug == "mobile-app", "a backup to undo it")
+        try await eventually("a new look at the other repo, because the global settings are not the same") {
+            cli.calls.contains("audit /tmp/projects/api-server")
+        }
 
         // Undo.
-        store.askToUndo(store.notices[0])
+        await store.askToUndo(store.notices[0]).value
         guard let undo = store.confirmation else { throw Failure(description: "expected a question before the undo") }
         store.accept(undo)
         try await eventually("a repo that is gone again") { store.repo("mobile-app") == nil && cli.count("restore backup-1") == 1 }
@@ -405,12 +501,13 @@ extension MCPScopeSmoke {
         // The files changed after the scan.
         guard let other = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
         (cli.risks, cli.planSHA) = ([], "plan-2")
-        await store.connect(other, options: other.suggestedOptions).value
+        await store.connect(other).value
         try expect(store.repo("api-server") == nil && store.notices.last?.kind == .warning
             && store.scan.value?.repos.first?.audit?.planSHA256 == "plan-2", "a new review instead of a change")
+        await store.setOptions(ConnectOptions(readOnly: true), of: other).value
         guard let fresh = store.scan.value?.repos.first else { throw Failure(description: "expected a repo") }
-        await store.connect(fresh, options: ConnectOptions(readOnly: true)).value
-        try expect(cli.calls.last { $0.hasPrefix("adopt") } == "adopt api-server plan-2 shadow" && store.repo("api-server") != nil, "a read-only repo")
+        await store.connect(fresh).value
+        try expect(cli.count("adopt api-server plan-2 shadow") == 1 && store.repo("api-server") != nil, "a read-only repo")
 
         store.askToDisconnect("api-server", removingFiles: true)
         guard let goodbye = store.confirmation else { throw Failure(description: "expected a question before the end") }
@@ -450,12 +547,19 @@ extension MCPScopeSmoke {
         (cli.planSHA, cli.candidates) = ("plan-2", ["sentry"])
         store.accept(question)
         try await eventually("a new list to review") { store.imports.value?.plan.planSHA256 == "plan-2" }
-        try expect(names() == ["sentry"] && store.imports.value?.removesGlobalEntries == false, "new choices for a new list")
+        try expect(names() == [] && store.imports.value?.removesGlobalEntries == false, "the same choices, but the user must agree again")
         try await eventually("the reason") { store.notices.last?.kind == .warning }
 
+        store.setImport(try candidate("sentry"), selected: true)
+        (cli.importWarnings, cli.importSkips) = (["MCPScope does not keep timeout of sentry in ~/.claude.json."], ["github"])
         store.importSelected()
         try await eventually("an import") { store.notices.last?.backupID == "backup-2" }
         try expect(cli.calls.filter { $0.hasPrefix("import") } == ["import plan-1 notion prune", "import plan-2 sentry"], "the exact choices")
+        try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
+            Turn it on in a repository to use it.
+            MCPScope does not keep timeout of sentry in ~/.claude.json.
+            MCPScope left out github.
+            """, "what the list did not say before: \(store.notices)")
     }
 
     static func checkService() async throws {
@@ -550,7 +654,7 @@ extension MCPScopeSmoke {
     static func checkPlaces() async throws {
         let cli = FakeBackend(), host = FakeHost(), defaults = MemoryDefaults()
         let store = makeStore(cli, host: host, defaults: defaults)
-        try expect(store.route == .overview && store.preferences.showsMenuBarIcon && store.preferences.menuBarNumber == .attention, "the defaults")
+        try expect(store.route == .overview && store.preferences.showsMenuBarIcon, "the defaults")
         store.route = .repos("web-app")
         store.section = .servers
         store.route = .servers("notion")
@@ -561,14 +665,12 @@ extension MCPScopeSmoke {
         store.open(URL(string: "mcpscope://toggle/notion")!)
         try expect(host.opened == ["settings", "window"] && store.route == .overview && cli.calls.isEmpty, "the overview for an unknown link")
         store.section = .servers
-        store.preferences.menuBarNumber = .serversOn
         store.preferences.showsMenuBarIcon = false
         await store.refresh().value
-        try expect(store.menuBarNumber == 3, "the number of servers that are on")
 
         let next = makeStore(cli, defaults: defaults)
         try expect(next.route == .servers("notion") && next.preferences.lastOpenedRepo == "web-app"
-            && next.preferences.menuBarNumber == .serversOn && !next.preferences.showsMenuBarIcon, "the choices after a new start")
+            && !next.preferences.showsMenuBarIcon, "the choices after a new start")
         try expect(store.command(for: .serverInRepo(server: "notion", repo: "web-app")) == "mcpscope off notion --repo web-app"
             && store.command(for: .server("linear")) == "mcpscope login linear"
             && store.command(for: .repo("/tmp/it's")) == #"mcpscope adopt '/tmp/it'\''s'"#, "the same in the terminal")

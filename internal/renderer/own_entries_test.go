@@ -110,19 +110,58 @@ func (r *sharedRepo) ownFiles() map[string]string {
 }
 
 // While somebody merges two files by hand, a name can be there twice. The last one counts for the
-// agents, and only that one is from MCPScope.
+// agents, and only that one is from MCPScope. The same is true for the group around it, and for the comment.
 func TestCleanLeavesADraftWithTheSameName(t *testing.T) {
-	r := newSharedRepo(t)
-	r.render(Options{})
-	const draft = "\"notion\": {\"command\": \"my-draft\"},\n    "
-	text := r.read(".mcp.json")
-	if strings.Count(text, "\"notion\": {") != 1 {
-		t.Fatal(text)
+	for ours, draft := range map[string]string{
+		`"notion": {`:     `"notion": {"command": "my-draft"}, `,
+		`"mcpServers": {`: `"mcpServers": {"figma": {"command": "my-draft"}}, `,
+		`"_comment": "`:   `"_comment": "my-draft", `,
+	} {
+		r := newSharedRepo(t)
+		r.write(".mcp.json", "{\n  \"inputs\": []\n}\n")
+		r.render(Options{})
+		text := r.read(".mcp.json")
+		if strings.Count(text, ours) != 1 {
+			t.Fatal(text)
+		}
+		r.write(".mcp.json", strings.Replace(text, ours, draft+ours, 1))
+		r.clean()
+		if text := r.read(".mcp.json"); !strings.Contains(text, strings.TrimSuffix(draft, ", ")) || strings.Contains(text, "mcpscope") {
+			t.Errorf("after the clean:\n%s", text)
+		}
 	}
-	r.write(".mcp.json", strings.Replace(text, "\"notion\": {", draft+"\"notion\": {", 1))
-	r.clean()
-	if text := r.read(".mcp.json"); !strings.Contains(text, "my-draft") || strings.Contains(text, "/mcp/r/") {
-		t.Errorf("after the clean:\n%s", text)
+}
+
+// Their owner has to say which one of two entries counts for him. A takeover replaced the last one, and the other one stayed
+// behind it. Where MCPScope does not need the name, it leaves both alone.
+func TestAnEntryThatIsThereTwiceIsNotTaken(t *testing.T) {
+	const twice = `"NAME": {"command": "my-own"}, "NAME": {"url": "https://mcp.notion.com/mcp"}`
+	for rel, text := range map[string]string{
+		".mcp.json":               `{"mcpServers": {` + twice + `}}`,
+		agyConfig:                 `{"mcpServers": {` + twice + `}}`,
+		".opencode/opencode.json": `{"mcp": {"servers": {` + twice + `}}}`,
+	} {
+		r := newSharedRepo(t)
+		needed := strings.ReplaceAll(text, "NAME", "notion")
+		r.write(rel, needed)
+		for _, o := range []Options{r.opts, {Takeover: true}} {
+			rep, err := Render(r.m, o)
+			if a := r.about(rep, rel); err != nil || !rep.Refused || a.Status != "refused_foreign" || a.Repair != "" || a.Detail != "the file has the entry notion twice, and MCPScope does not know which one counts for you. Delete the other one" {
+				t.Errorf("%+v %v", a, err)
+			}
+			if got := r.read(rel); got != needed {
+				t.Errorf("%s changed: %s", rel, got)
+			}
+		}
+		other := strings.ReplaceAll(text, "NAME", "playwright")
+		r.write(rel, other)
+		r.render(Options{Takeover: true})
+		if got := r.read(rel); strings.Count(got, `"playwright"`) != 2 || !strings.Contains(got, "/s/notion") {
+			t.Errorf("%s does not have all: %s", rel, got)
+		}
+		if r.clean(); r.read(rel) != other {
+			t.Errorf("after the clean: %s", r.read(rel))
+		}
 	}
 }
 
@@ -155,6 +194,32 @@ func TestCleanLeavesTheOwnersFilesAsTheyWere(t *testing.T) {
 	}
 	if text := r.read(".git/info/exclude"); text != exclude {
 		t.Errorf("lines stayed in the exclude file: %q", text)
+	}
+}
+
+// When nothing is left, a file that MCPScope made goes away, and one of the owner stays. Before, his Codex config went away,
+// and then a restore could not tell that he had taken a server out of it himself.
+func TestCleanRemovesOnlyFilesThatMCPScopeMade(t *testing.T) {
+	r := newSharedRepo(t)
+	r.render(Options{})
+	r.clean()
+	for _, rel := range r.configs {
+		if _, err := os.Stat(filepath.Join(r.dir, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s stays: %v", rel, err)
+		}
+	}
+	const server = `"notion": {"url": "https://mcp.notion.com/mcp"}`
+	for rel, text := range map[string][2]string{
+		".mcp.json":               {`{"mcpServers": {` + server + `}}`, `{"mcpServers": {}}`},
+		".codex/config.toml":      {"[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n", ""},
+		agyConfig:                 {`{"mcpServers": {` + server + `}}`, `{"mcpServers": {}}`},
+		".opencode/opencode.json": {`{"mcp": {"servers": {` + server + `}}}`, `{"mcp": {"servers": {}}}`},
+	} {
+		r.write(rel, text[0])
+		r.render(Options{Takeover: true})
+		if r.clean(); r.read(rel) != text[1] {
+			t.Errorf("%s is %q, want %q", rel, r.read(rel), text[1])
+		}
 	}
 }
 

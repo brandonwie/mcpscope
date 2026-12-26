@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -58,6 +59,31 @@ func saveFixture(t *testing.T, home string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// linkSettings moves the settings into a folder of their own and leaves a link, as people do with their dotfiles.
+func linkSettings(t *testing.T, path string) (folder string) {
+	t.Helper()
+	folder = filepath.Join(filepath.Dir(path), "dotfiles")
+	file := filepath.Join(folder, "manifest.json")
+	if err := errors.Join(os.Mkdir(folder, 0o700), os.Rename(path, file), os.Symlink(file, path)); err != nil {
+		t.Fatal(err)
+	}
+	return folder
+}
+
+// readOnly takes away the right to write into a folder, until the test ends or calls restore.
+func readOnly(t *testing.T, folder string) (restore func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the administrator may write into every folder")
+	}
+	restore = func() { _ = os.Chmod(folder, 0o700) }
+	t.Cleanup(restore)
+	if err := os.Chmod(folder, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	return restore
 }
 
 // git runs Git in a folder, with a name for its commits.

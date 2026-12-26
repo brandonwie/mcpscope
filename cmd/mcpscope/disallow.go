@@ -100,7 +100,7 @@ func (r *disallowReport) change(path string) error {
 		for _, slug := range touched {
 			rep, err := renderer.RenderChange(before, after, slug, renderer.Options{EnsureExclude: true})
 			if err != nil {
-				r.outdated = fmt.Errorf("the settings changed, but not every config file did: %w. Try the rest again with: mcpscope render", err)
+				r.outdated = outdated(err)
 				continue
 			}
 			r.Notes = append(r.Notes, rep.News()...)

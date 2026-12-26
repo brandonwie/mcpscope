@@ -2,10 +2,14 @@ package renderer
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -19,7 +23,8 @@ const TempLine = ".mcpscope-*.tmp"
 var tempName = regexp.MustCompile(`^\.mcpscope-(bk-)?[0-9]+\.tmp$`)
 
 // tempsIn returns what stopped commands left in some folders. Nobody needs it any more, whatever its age is,
-// because only the one that has the lock of the manifest writes there.
+// because the caller has the lock of the manifest. Only Begin writes without it, and where its file does not come
+// the caller writes one.
 func tempsIn(dirs ...string) (paths []string) {
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(dir)
@@ -46,9 +51,14 @@ func writtenIn(dir string) []string {
 	return places
 }
 
+// StoppedIn returns the folders in which a change with a backup was writing when it stopped. A restore also writes to
+// places that nobody finds later, such as the one behind a link of the owner. The package with the backups sets it,
+// because that one needs this one.
+var StoppedIn = func(stateDir string) (folders []string) { return nil }
+
 // writtenOutside returns the other folders: those of MCPScope itself, the ones with the lines that hide the files of
-// some repositories, and those with the settings of an agent for all work. A connect or an import can take servers
-// out of these.
+// some repositories, those with the settings of an agent for all work, and those of StoppedIn. A connect or an import
+// can take servers out of the settings.
 func (o Options) writtenOutside(repos ...string) []string {
 	home, _ := os.UserHomeDir()
 	files := append(scanner.GlobalAGYPaths(home), ClaudeConfigPath(o.ClaudeConfigDir), o.forAllWork("codex"))
@@ -58,7 +68,7 @@ func (o Options) writtenOutside(repos ...string) []string {
 		}
 	}
 	state := cmp.Or(o.StateDir, manifest.DefaultStateDir())
-	places := []string{state, manifest.ReceiptsDir(state)}
+	places := append(StoppedIn(state), state, manifest.ReceiptsDir(state))
 	for _, file := range files {
 		places = append(places, filepath.Dir(realFile(file)))
 	}
@@ -74,8 +84,45 @@ func RemoveTemps(opts Options, dirs ...string) {
 		places = append(places, writtenIn(dir)...)
 	}
 	for _, path := range tempsIn(places...) {
-		_ = os.RemoveAll(path)
+		_ = removeAll(path)
 	}
+}
+
+// RemoveFolder takes a folder away in one step, so that nobody ever finds a part of it. ready gets its turn when nobody
+// finds the folder any more, and its error brings it back.
+func RemoveFolder(path string, ready func(folder string) error) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
+	if err != nil {
+		return FileError(path, err)
+	}
+	folder := filepath.Join(tmp, filepath.Base(path))
+	if err := os.Rename(path, folder); err != nil {
+		return errors.Join(FileError(path, err), os.Remove(tmp))
+	}
+	if err := ready(folder); err != nil {
+		if os.Rename(folder, path) == nil {
+			return errors.Join(err, os.Remove(tmp))
+		}
+		kept := strings.TrimSuffix(tmp, ".tmp") + "-kept.tmp" // Git does not see it, and tempName does not fit
+		return errors.Join(fmt.Errorf("somebody made a new one at the same time, so the old one is in %s now", Tilde(kept)), os.Rename(tmp, kept))
+	}
+	_ = removeAll(tmp)
+	return nil
+}
+
+// removeAll removes what has a name of tempName. A second time helps when a program that has the folder open writes into it
+// at the same moment, or when the owner has a read-only folder in it.
+func removeAll(path string) error {
+	if os.RemoveAll(path) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(inside string, entry fs.DirEntry, _ error) error {
+		if entry != nil && entry.IsDir() {
+			_ = os.Chmod(inside, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // removeTemps does this for some folders, and tells it.
@@ -92,7 +139,7 @@ func (r *reconciler) removeTemps(dirs ...string) error {
 		if err := r.stopped(); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := removeAll(path); err != nil {
 			_ = r.action("all", path, "kept", why+", and MCPScope cannot remove it ("+err.Error()+")")
 			continue
 		}

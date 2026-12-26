@@ -3,7 +3,10 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -48,6 +51,13 @@ func setupRender(fs *flag.FlagSet) action {
 		}
 		if !*asJSON {
 			printRender(term.New(os.Stdout), rep)
+			for _, a := range rep.Actions {
+				if a.Exposed && !refused(a) { // the error names the others
+					say("%s: %s. %s\n", tilde(a.Path), a.Detail, a.Advice())
+				}
+			}
+			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
+			sayStopped(m, slugs...) // although the files are as they should be
 		}
 		if err := rep.RefusedError(); err != nil {
 			return err
@@ -57,6 +67,11 @@ func setupRender(fs *flag.FlagSet) action {
 		}
 		return nil
 	}
+}
+
+// outdated says what is true when the settings changed and a config file could not follow.
+func outdated(err error) error {
+	return fmt.Errorf("the settings changed, but not every config file did: %w. Try the rest again with: mcpscope render", err)
 }
 
 func refused(a renderer.Action) bool { return strings.HasPrefix(a.Status, "refused") }
@@ -71,7 +86,9 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 	same := 0
 	for _, a := range rep.Actions {
 		if a.Status == "unchanged" {
-			same++
+			if !a.Exposed { // MCPScope does not need that file
+				same++
+			}
 			continue
 		}
 		if refused(a) || a.IsNews() { // the error names the one with the reason, and a note below has the other

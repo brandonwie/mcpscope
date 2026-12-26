@@ -136,6 +136,7 @@ type Daemon struct {
 	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
 	manifestAgain bool        // something outside that file was in the way, so read it again
 	unwritten     []broker.Unwritten
+	oldKeys       map[string]time.Time // the last request with an old key, by repository, see oldkey.go
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
 
@@ -143,7 +144,9 @@ type Daemon struct {
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
 	follows    bool                   // the watcher runs, see startEvents
+	looked     bool                   // the first look at all folders began
 	lists      listEvents             // see worktree_events.go
+	begins     chan struct{}          // has a place for each new worktree that gets its first files now
 	changed    chan struct{}          // a look found other worktrees than the one before
 	turnEnded  time.Time              // of the watcher, see syncWorktrees
 
@@ -222,6 +225,7 @@ func New(opts Options) (*Daemon, error) {
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
 		lists:        listEvents{folders: map[string]eventFolder{}},
+		begins:       make(chan struct{}, beginsAtOnce),
 		changed:      make(chan struct{}, 1),
 		lostAfter:    2 * time.Second,
 		quiet:        5 * opts.watchInterval(),
@@ -349,6 +353,7 @@ func (d *Daemon) Start() error {
 			sockPath = manifest.SocketPath(d.opts.StateDir)
 		}
 	}
+	d.socketPath = sockPath // known also when the start fails: the path can be the reason
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		_ = tcpLn.Close()
 		return err
@@ -385,7 +390,6 @@ func (d *Daemon) Start() error {
 		return err
 	}
 	d.udsLn = udsLn
-	d.socketPath = sockPath
 
 	d.tcpServer = &http.Server{Handler: d.routes(false), ReadHeaderTimeout: 10 * time.Second}
 	d.udsServer = &http.Server{Handler: d.routes(true), ReadHeaderTimeout: 10 * time.Second}
@@ -406,6 +410,7 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	// A local command can hang, so the daemon waits for it only as long as its caller allows.
 	working := make(chan struct{})
 	go func() {
+		d.oauth.Close()
 		d.bridgeWG.Wait()
 		d.closeStdioLogs()
 		close(working)
@@ -428,6 +433,11 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	if d.udsServer != nil {
 		if err := d.udsServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	for _, ln := range []net.Listener{d.tcpLn, d.udsLn} {
+		if ln != nil {
+			_ = ln.Close() // Its server does not know it yet when the end comes right after the start.
 		}
 	}
 	return errors.Join(errs...)
@@ -531,7 +541,9 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
+		d.proxy.forgetRepos(func(slug string) bool { return d.manifest.Repos[slug].Path != m.Repos[slug].Path })
 		d.manifest, d.manifestErr = m, problem
+		maps.DeleteFunc(d.oldKeys, func(slug string, _ time.Time) bool { _, known := m.Repos[slug]; return !known })
 		d.syncStatesLocked(m)
 		d.setAuthLocked(auth, "")
 		d.cache.UpdateConfig(cacheConfig(m))
@@ -642,8 +654,8 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
 		st := d.states[id]
-		if st != nil && st.srv.URL != srv.URL {
-			d.oauth.CancelLogin(id) // it is for the old address
+		if st != nil && !sameAccount(st.srv, srv) {
+			d.oauth.CancelLogin(id) // it is for the old one
 		}
 		if st == nil || (srv.Transport == "stdio" && !reflect.DeepEqual(st.srv, srv)) || st.srv.URL != srv.URL || st.srv.EffectiveAuthTier() != srv.EffectiveAuthTier() || !maps.Equal(st.srv.Headers, srv.Headers) {
 			d.resetServerLocked(id, srv)
@@ -695,7 +707,7 @@ func (d *Daemon) lookupServer(id string) (manifest.ServerConfig, *serverState, b
 	defer d.mu.RUnlock()
 	st := d.states[id]
 	if st == nil {
-		return manifest.ServerConfig{}, nil, false, false
+		return manifest.ServerConfig{}, nil, !d.kills[id], false
 	}
 	return st.srv, st, !d.kills[id], true
 }
@@ -756,7 +768,9 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 	d.mu.RLock()
 	token := d.localToken
 	d.mu.RUnlock()
-	if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+	right := len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+	d.noteKey(r, right)
+	if !right {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
@@ -808,7 +822,7 @@ func (d *Daemon) health(admin bool) map[string]any {
 	if admin {
 		reply["pid"] = os.Getpid()
 		d.mu.RLock()
-		reply["unwritten"] = append([]broker.Unwritten{}, d.unwritten...)
+		reply["unwritten"], reply["old_keys"] = append([]broker.Unwritten{}, d.unwritten...), d.oldKeysLocked()
 		d.mu.RUnlock()
 	}
 	return reply
@@ -948,8 +962,9 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	action := parts[1]
 
-	srv, _, _, ok := d.lookupServer(id)
-	if !ok {
+	srv, _, allowed, ok := d.lookupServer(id)
+	// The pause of a server that is gone can end too: `mcpscope add` gives its name to another one.
+	if !ok && (allowed || action != "enable") {
 		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("unknown broker server %q", id))
 		return
 	}
@@ -975,7 +990,7 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			NoBrowser bool `json:"no_browser"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		loginOpts := oauth.LoginOptions{NoBrowser: body.NoBrowser}
+		loginOpts := oauth.LoginOptions{NoBrowser: body.NoBrowser, Wanted: func() bool { return d.stillHas(id, srv) }}
 		if srv.OAuth != nil {
 			loginOpts.ClientID = srv.OAuth.ClientID
 			loginOpts.CallbackPort = srv.OAuth.CallbackPort
@@ -993,7 +1008,14 @@ func (d *Daemon) handleServerAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			writeAPIError(w, http.StatusBadGateway, err.Error())
+			code := http.StatusBadGateway
+			switch {
+			case errors.As(err, new(oauth.Damage)): // the trouble is here and not at the server
+				code = http.StatusInternalServerError
+			case errors.As(err, new(oauth.Ended)):
+				code = http.StatusConflict
+			}
+			writeAPIError(w, code, err.Error())
 			return
 		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
@@ -1044,8 +1066,15 @@ func (d *Daemon) setGlobalLocked(id string, enabled bool) error {
 		return err
 	}
 	d.kills = next
+	if !enabled {
+		d.oauth.CancelLogin(id)
+	}
 	if st := d.states[id]; st != nil {
+		lists := d.proxy.whole[st]
 		d.resetServerLocked(id, st.srv)
+		if lists != nil { // it is still the same server and the same account
+			d.proxy.whole = remember(d.proxy.whole, d.states[id], lists)
+		}
 	}
 	d.publishStdioLocked()
 	return nil

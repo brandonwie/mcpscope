@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -57,20 +58,38 @@ func (r *restoration) planSettings() error {
 	return nil
 }
 
-// entryBack gives the folder of the backup its old entry again, or takes away its new one.
+// entryBack gives the folder of the backup its old entry again, or takes away its new one. When it had one before the
+// change and after it, only what the change did to that one goes back.
 func (r *restoration) entryBack() error {
 	if r.rec.RepoPath == "" {
 		return nil
 	}
 	dir := realPath(r.rec.RepoPath)
-	delete(r.next.Repos, connectedAt(r.next, dir))
-	if name := connectedAt(r.before, dir); name != "" {
-		r.connect(name, r.before.Repos[name])
+	was, is, now := connectedAt(r.before, dir), connectedAt(r.after, dir), connectedAt(r.next, dir)
+	entry := r.before.Repos[was]
+	switch moved := r.moved(dir); {
+	case was == "" && is == "" && !r.guessed: // such as the restore of a connect after a disconnect
+	case was == "":
+		delete(r.next.Repos, now)
+	case is != "" && now == "":
+		r.skip("Somebody disconnected %s after this change, so it stays disconnected.", renderer.Tilde(dir))
+	case is != "":
+		delete(r.next.Repos, now)
+		if entry = r.entryWithout(entry, r.after.Repos[is], r.now.Repos[now]); was == is || now != is {
+			was = now // else the change gave it another name
+		}
+		r.connect(was, entry)
+	case now != "" && !sameJSON(r.next.Repos[now], entry):
+		r.skip("%s is connected again already, so it keeps the servers of today.", renderer.Tilde(dir))
+	case now == "" && moved != "":
+		r.skip("%s, so MCPScope does not connect it again.", moved)
+	case now == "":
+		r.connect(was, entry)
 	}
 	// Up to version 0.3, a change could take away the entry of another folder too: see guess. After a later change of
 	// that folder it stays as it is.
 	other, ok := r.before.Repos[r.rec.RepoSlug]
-	if dir = repoFolder(other); !ok || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
+	if dir = repoFolder(other); !ok || !r.guessed || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
 		return nil
 	}
 	list, err := ListBackups(r.state)
@@ -85,12 +104,89 @@ func (r *restoration) entryBack() error {
 	return err
 }
 
-// connect puts a saved entry into the settings, together with the servers that it needs.
+// entryWithout returns the entry of a folder without the change. Each field and each switch that somebody set again
+// since then stays as it is.
+func (r *restoration) entryWithout(before, after, now manifest.RepoConfig) manifest.RepoConfig {
+	entry, ok := undone(before, after, now), false
+	if entry.Vendors, ok = agentsWithout(before.Vendors, after.Vendors, now.Vendors); !ok {
+		r.skip("The agents of %s stay as they are, because somebody chose others since then.", renderer.Tilde(repoFolder(now)))
+		entry.Vendors = now.Vendors
+	}
+	entry.Servers = map[string]manifest.ServerToggle{}
+	maps.Copy(entry.Servers, now.Servers)
+	for name, came := range after.Servers {
+		old, had := before.Servers[name]
+		if today, there := now.Servers[name]; there && had {
+			entry.Servers[name] = undone(old, came, today)
+		} else if !had {
+			delete(entry.Servers, name)
+		}
+	}
+	for name, old := range before.Servers {
+		_, stayed := after.Servers[name]
+		if _, there := now.Servers[name]; !stayed && !there {
+			entry.Servers[name] = old
+		}
+	}
+	return entry
+}
+
+// agentsWithout returns the agents of a repository without a change. It is not ok when none would be left: a repository
+// without agents is read only, and nobody wanted that. One that is read only since then stays that way.
+func agentsWithout(before, after, now []string) (agents []string, ok bool) {
+	sorted := func(agents []string) []string { return slices.Compact(slices.Sorted(slices.Values(agents))) }
+	if slices.Equal(sorted(now), sorted(after)) {
+		return before, true
+	}
+	if len(now) == 0 {
+		return now, true
+	}
+	for _, agent := range renderer.Agents {
+		had, has, there := slices.Contains(before, agent), slices.Contains(after, agent), slices.Contains(now, agent)
+		if had == has && there || had && !has {
+			agents = append(agents, agent)
+		}
+	}
+	return sorted(agents), len(agents) > 0 || len(before) == 0
+}
+
+// undone returns settings without a change: each field has the value from before it again, unless somebody set another
+// one since then.
+func undone[T any](before, after, now T) (without T) {
+	fields := func(settings T) (values map[string]any) {
+		raw, _ := json.Marshal(settings)
+		_ = json.Unmarshal(raw, &values)
+		return values
+	}
+	old, came, today := fields(before), fields(after), fields(now)
+	for _, names := range []map[string]any{old, came} {
+		for name := range names {
+			if value, had := old[name]; !reflect.DeepEqual(today[name], came[name]) {
+				continue
+			} else if had {
+				today[name] = value
+			} else {
+				delete(today, name)
+			}
+		}
+	}
+	raw, _ := json.Marshal(today)
+	_ = json.Unmarshal(raw, &without)
+	return without
+}
+
+// connect puts a saved entry into the settings, together with the servers that it needs. One that somebody removed
+// after the change stays away.
 func (r *restoration) connect(name string, entry manifest.RepoConfig) {
 	entry.Servers = maps.Clone(entry.Servers)
 	for _, server := range sortedKeys(entry.Servers) {
 		srv, there := r.next.Servers[server]
 		if !there {
+			if _, stayed := r.after.Servers[server]; stayed {
+				delete(entry.Servers, server)
+				r.skip("%s did not come back, because somebody removed it from MCPScope after this change.", server)
+				continue
+			}
 			srv = r.before.Servers[server]
 			if other := sameBrokerID(r.next, server, srv); other != "" {
 				delete(entry.Servers, server)
@@ -260,6 +356,9 @@ func (r *restoration) putKeysBack() error {
 	item := r.rec.item("vault")
 	if item == nil || r.keys == nil || len(r.gone)+len(r.back) == 0 {
 		return nil
+	}
+	if err := r.keys.CanSave(); err != nil {
+		return err
 	}
 	now, _, err := describe(item.OriginalPath)
 	if err != nil {

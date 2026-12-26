@@ -73,7 +73,11 @@ func setupAdopt(fs *flag.FlagSet) action {
 		if err != nil || *asJSON {
 			return adoptError(err, o, rep, before)
 		}
-		return printAdoption(term.New(os.Stdout), o, rep, before)
+		err = printAdoption(term.New(os.Stdout), o, rep, before)
+		if after, _ := loadManifest(o.ManifestPath); after != nil && !o.DryRun {
+			sayStopped(after, rep.Slug)
+		}
+		return err
 	}
 }
 
@@ -299,6 +303,7 @@ func setupAddRepo(fs *flag.FlagSet) action {
 			sayName(r.before, r.slug, dir)
 		}
 		r.print()
+		sayStopped(r.after, r.slug)
 		return nil
 	}
 }
@@ -394,8 +399,8 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			return err
 		}
 		r.notes = append(r.notes, gone...)
-		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func() (err error) {
-			if rendered, err = r.write(m); err == nil && rendered.Refused { // somebody changed a file just now
+		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func(opts renderer.Options) (err error) {
+			if rendered, err = r.write(m, opts); err == nil && rendered.Refused { // somebody changed a file just now
 				err = rendered.RefusedError()
 			}
 			return err
@@ -435,13 +440,14 @@ func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
 }
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
-func (r *newRepo) write(m *manifest.Manifest) (*renderer.Report, error) {
-	rendered, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, EnsureExclude: true})
+func (r *newRepo) write(m *manifest.Manifest, opts renderer.Options) (*renderer.Report, error) {
+	opts.RepoFilter, opts.EnsureExclude = r.slug, true
+	rendered, err := renderer.Render(m, opts)
 	leaving := except(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
 	if err != nil || len(leaving) == 0 {
 		return rendered, err
 	}
-	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, renderer.Options{EnsureExclude: true})
+	cleaned, err := renderer.CleanAgents(m, r.slug, leaving, opts)
 	if cleaned != nil {
 		rendered.Actions = append(rendered.Actions, cleaned.Actions...)
 		r.left = migrate.LeftFiles(cleaned)

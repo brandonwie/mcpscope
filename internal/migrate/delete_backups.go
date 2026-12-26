@@ -39,6 +39,7 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			continue
 		}
 		remove := func() error {
+			renderer.RemoveTemps(renderer.Options{StateDir: stateDir}) // without the backup, nobody finds all of them: see stoppedIn
 			if err := rememberMove(stateDir, records[id]); err != nil {
 				return err
 			}

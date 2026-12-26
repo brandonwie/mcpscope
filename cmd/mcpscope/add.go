@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -26,6 +25,7 @@ type addition struct {
 	name        string
 	header      string // a remote server uses a key in this header
 	srv         manifest.ServerConfig
+	paused      bool // it gets a pause that MCPScope remembers for this name
 }
 
 const addForm = "add takes a name and an address, or a name, two dashes and a command"
@@ -50,12 +50,12 @@ func setupAdd(fs *flag.FlagSet) action {
 			return usagef("the address of a remote server starts with https://. A local server has a command in its place, behind two dashes: mcpscope add <name> -- <command>")
 		}
 		// The flags of this command can also stand behind the name.
-		err := fs.Parse(reorderFlags(args, valueFlags(fs)))
+		err := parseFlags(fs, reorderFlags(args, valueFlags(fs)))
 		if errors.Is(err, flag.ErrHelp) {
 			c, _ := findCommand("add")
 			return c.printHelp()
 		} else if err != nil {
-			return flagError(fs, err)
+			return err
 		}
 		a := addition{path: *path, state: *state, name: fs.Arg(0), header: *header}
 		switch {
@@ -67,8 +67,6 @@ func setupAdd(fs *flag.FlagSet) action {
 			return usagef("--key-header is for a remote server. A local one gets a key from its environment")
 		case !local && len(env) > 0:
 			return usagef("--env is for a local server, whose command stands behind two dashes")
-		case isEmpty(fs, "key-header"):
-			return usagef("--key-header is empty. It takes the name of the header, such as X-Api-Key")
 		case *stdin && *header == "":
 			return usagef("--value-stdin gives the key for --key-header")
 		case local:
@@ -87,7 +85,7 @@ func setupAdd(fs *flag.FlagSet) action {
 // flag package would repeat a wrong one in its error, and it can hold a key.
 type repeated []string
 
-func (r *repeated) String() string     { return "" }
+func (r *repeated) String() string     { return strings.Join(*r, " ") }
 func (r *repeated) Set(s string) error { *r = append(*r, s); return nil }
 
 var (
@@ -181,6 +179,9 @@ func (a addition) putInto(m *manifest.Manifest) error {
 		return usagef("this is an address of MCPScope. Take the address of the server itself")
 	}
 	m.Servers[a.name] = a.srv
+	if users := (keyChange{server: a.name}).keyUsers(m, a.srv.Headers[a.header]); a.header != "" && len(users) > 0 {
+		return fmt.Errorf("the name %s is taken, because the key of %s is stored under it. Choose another one", a.name, inWords(users))
+	}
 	if err := m.Validate(); err != nil {
 		for _, name := range slices.Sorted(maps.Keys(a.srv.Env)) {
 			if strings.Contains(err.Error(), ".env."+name+": use $HOME") {
@@ -214,8 +215,14 @@ func (a addition) run(stdin, asJSON bool) error {
 	}
 	key := ""
 	if a.header != "" {
-		var err error
-		if key, err = readKey(stdin, "", fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", a.header, a.name)); err != nil {
+		store, err := openKeyStore(a.state)
+		if err == nil {
+			err = store.CanSave()
+		}
+		if err == nil {
+			key, err = readKey(stdin, "", fmt.Sprintf("Key for the header %s of %s (it stays hidden): ", a.header, a.name))
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -223,43 +230,66 @@ func (a addition) run(stdin, asJSON bool) error {
 		return err
 	}
 	tellService(a.path, a.state)
-	paused := a.pausedStill()
 	if asJSON {
 		return printJSON(map[string]string{"server": a.name, "transport": a.srv.Transport, "auth_tier": a.srv.EffectiveAuthTier()})
 	}
-	a.print(key, paused)
+	a.print(key)
 	return nil
 }
 
-func (a addition) save(key string) error {
+func (a *addition) save(key string) error {
 	m, err := a.settings()
 	if err != nil {
 		return err
 	}
 	if a.header == "" {
-		return manifest.Save(a.path, m)
+		return a.publish(func() error { return manifest.Save(a.path, m) })
 	}
 	store, err := openKeyStore(a.state)
 	if err != nil {
 		return err
 	}
-	return store.WithWriteLock(func(w *oauth.Writer) error {
-		return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })
+	return a.publish(func() error {
+		return store.WithWriteLock(func(w *oauth.Writer) error {
+			return w.SetHeaderAndSave(a.srv.Headers[a.header], a.srv.URL, key, func() error { return manifest.Save(a.path, m) })
+		})
 	})
 }
 
-// pausedStill allows a new server that has the name of one that was paused and removed: the service
-// remembers a pause by the name. It reports whether the new one is paused all the same.
-func (a addition) pausedStill() bool {
-	if !pausedOnDisk(a.name) {
-		return false
+// publish saves the new server. The service remembers a pause by the name of the server, so the pause of an
+// earlier one with this name ends first. From then on, everybody can see the new one and pause it.
+func (a *addition) publish(save func() error) error {
+	ended := false
+	if pausedOnDisk(a.state, a.name) {
+		ended, a.paused = a.endOldPause()
 	}
-	return callService(a.path, 5*time.Second, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
-		return bc.EnableServer(ctx, a.name)
-	}) != nil
+	err := save()
+	if err != nil && ended {
+		err = fmt.Errorf("%w. The pause of an earlier server named %s is gone now. If you bring that server back, pause it again with: mcpscope pause %s", err, a.name, a.name)
+	}
+	return err
 }
 
-func (a addition) print(key string, paused bool) {
+// endOldPause reports whether the pause ended, and else whether the new server gets it. The service can use other
+// settings than these, and a server that it has there under this name is alive. Such a one keeps its pause.
+func (a addition) endOldPause() (ended, stays bool) {
+	bc, err := serviceOf(a.path, a.state)
+	if err != nil || signOfLife(bc) != nil { // one that hangs would end the pause later, and nobody would know
+		return false, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	alive, err := stateOf(ctx, bc, a.name)
+	if alive.ID != "" {
+		return false, false
+	}
+	if err == nil {
+		err = bc.EnableServer(ctx, a.name)
+	}
+	return err == nil, err != nil
+}
+
+func (a addition) print(key string) {
 	with := ""
 	if key != "" {
 		with = ". Its key is in the encrypted vault"
@@ -279,8 +309,8 @@ func (a addition) print(key string, paused bool) {
 	if len(unset) > 0 {
 		say("  %s %s not set in this shell. %s needs %s where your agents start.\n", inWords(unset), oneOrMany(unset, "is", "are"), a.name, oneOrMany(unset, "it", "them"))
 	}
-	if paused {
-		say("  It is paused, as an earlier server with this name was. Allow it with: mcpscope resume %s\n", a.name)
+	if a.paused {
+		say("  It is paused, because MCPScope remembers a pause for this name. Allow it with: mcpscope resume %s\n", a.name)
 	}
 	if a.srv.EffectiveAuthTier() == "broker" {
 		if !a.needsNoSignIn() {
@@ -292,11 +322,13 @@ func (a addition) print(key string, paused bool) {
 	say("Turn it on in a repository with: mcpscope on %s\n", a.name)
 }
 
-// needsNoSignIn reports that the service got the tools of the new server without one.
-func (a addition) needsNoSignIn() (open bool) {
-	_ = callService(a.path, serviceTimeout, func(ctx context.Context, bc *broker.Client, _ *manifest.Manifest) error {
-		open = answerOf(ctx, bc, a.name).AccountStatus == "none"
-		return nil
-	})
-	return open
+// needsNoSignIn reports that the service got the tools of the new server without one. In other settings, the service
+// can have another server under this name.
+func (a addition) needsNoSignIn() bool {
+	bc, err := serviceOf(a.path, a.state)
+	if err != nil {
+		return false
+	}
+	st := answerOf(context.Background(), bc, a.name)
+	return st.AccountStatus == "none" && sameServer(manifest.ServerConfig{Transport: "http", URL: st.URL}, a.srv)
 }

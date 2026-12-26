@@ -17,6 +17,7 @@ extension AppStore {
     @discardableResult
     public func restartService() -> Task<Void, Never> {
         runService("Could not restart the service") { [self] in
+            try await checkThatItCanStart()
             if let daemon, !keepsRunning {
                 try await daemon.stopForHandoff()
             } else {
@@ -39,13 +40,14 @@ extension AppStore {
         guard let daemon, daemon.supportsLaunchAgent else { return Task {} }
         return runService(on ? "Could not keep the service running in the background" : "Could not remove the background service",
                           edit: { $0.service?.installed = on }) { [self] in
+            try await checkThatItCanStart()
             // Two services must never run at once: they would fight over the socket.
             if on {
                 try await daemon.stopForHandoff()
                 _ = try await backend.installService()
             } else {
                 _ = try await backend.uninstallService()
-                await daemon.ensureRunning(afterUninstall: true)
+                await bringUp(afterUninstall: true)
             }
         }
     }
@@ -60,18 +62,32 @@ extension AppStore {
                 try await work()
             } catch {
                 // The old service may be gone already. Without this the agents would have none.
-                await daemon?.ensureRunning(afterUninstall: false)
+                await bringUp()
                 throw error
             }
-            await daemon?.ensureRunning(afterUninstall: false)
-            guard try await backend.status().brokerReachable else { throw NoAnswer(socket: snapshot?.socketPath) }
+            await bringUp()
+            guard try await backend.status().brokerReachable else { throw NoAnswer(reason: whyItEnded, socket: snapshot?.socketPath) }
         }
     }
 
+    /// Nothing may stop a service that works and could not start again. This always asks, because what the page knows can be
+    /// old: somebody has just repaired the problem, or has just made it, with a mistake in the settings file.
+    private func checkThatItCanStart() async throws {
+        guard let now = (try? await backend.status()) ?? snapshot, now.brokerReachable else { return }
+        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
+    }
+
+    private struct WouldNotStart: LocalizedError {
+        let problem: String
+        var errorDescription: String? { "\(problem). The service still works, but it could not start again." }
+    }
+
     private struct NoAnswer: LocalizedError {
+        let reason: String?
         /// `<state folder>/run/mcpscope.sock`. The log is in `<state folder>/logs`.
         let socket: String?
         var errorDescription: String? {
+            if let reason { return reason }
             let folder = socket.map { (($0 as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent }
             let log = folder.map { " Its log can say why: \(($0 as NSString).abbreviatingWithTildeInPath)/logs/daemon.log" }
             return "The service does not answer.\(log ?? "")"
@@ -92,7 +108,7 @@ extension AppStore {
             guard installed else { return try await backend.uninstallCLILink() }
             try await backend.installCLILink()
             let link = await backend.cliLinkStatus()
-            guard !link.inShellPath else { return }
+            guard !link.inShellPath else { return post(.success, "The command mcpscope works in new Terminal windows.", about: item) }
             let folder = ((link.linkPath as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
             post(.warning, "Your shell does not find the mcpscope command yet.",
                  detail: "Add \(folder) to the PATH in the settings of your shell.", about: item)

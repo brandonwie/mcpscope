@@ -70,3 +70,41 @@ func TestOldRefusalSaysNothingAboutANewSignIn(t *testing.T) {
 		t.Errorf("the new sign-in counts as refused: %s", raw)
 	}
 }
+
+// The service remembers a pause by the name of the server, also of one that is gone: it can come back. When its
+// name goes to another server, the pause has to end first. Nobody can pause a server that is not there.
+func TestThePauseOfAServerThatIsGoneCanEnd(t *testing.T) {
+	ctx := context.Background()
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, emptyManifest())
+	has := func(there bool) {
+		t.Helper()
+		noErr(t, edit(d, func(m *manifest.Manifest) {
+			if delete(m.Servers, "linear"); there {
+				m.Servers["linear"] = remoteServer("https://linear.invalid/mcp")
+			}
+		}))
+	}
+	unknown := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "unknown broker server") {
+			t.Errorf("got %v", err)
+		}
+	}
+	unknown(client.DisableServer(ctx, "linear"))
+	unknown(client.EnableServer(ctx, "linear"))
+	has(true)
+	noErr(t, client.DisableServer(ctx, "linear"))
+	has(false)
+	unknown(client.DisableServer(ctx, "linear"))
+	has(true)
+	if serverStatus(t, client, "linear").Enabled {
+		t.Error("the pause did not come back with the server")
+	}
+	has(false)
+	noErr(t, client.EnableServer(ctx, "linear"))
+	unknown(client.EnableServer(ctx, "linear"))
+	has(true)
+	if !serverStatus(t, client, "linear").Enabled {
+		t.Error("the pause did not end")
+	}
+}

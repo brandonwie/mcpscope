@@ -31,11 +31,12 @@ func TestExcludeFileKeepsItsPermissions(t *testing.T) {
 			t.Errorf("%s: %q %v", when, raw, err)
 		}
 	}
-	if added, err := AddExcludeLines(path, "/.mcp.json"); err != nil || len(added) != 1 {
-		t.Fatal(added, err)
+	opts := Options{StateDir: t.TempDir()}
+	if err := opts.AddExcludeLines(path, "/.mcp.json"); err != nil {
+		t.Fatal(err)
 	}
 	check("after a line came", "*.log\n.mcpscope-*.tmp\n/.mcp.json\n")
-	if _, err := DropExcludeLines(&manifest.Manifest{}, path, repo, []string{"/.mcp.json", TempLine}, t.TempDir()); err != nil {
+	if _, err := opts.DropExcludeLines(&manifest.Manifest{}, path, repo, []string{"/.mcp.json", TempLine}); err != nil {
 		t.Fatal(err)
 	}
 	check("after the line went", "*.log\n")
@@ -53,11 +54,11 @@ func TestALineForASharedFileGoes(t *testing.T) {
 		m := &manifest.Manifest{Repos: map[string]manifest.RepoConfig{"login": {Path: worktree, Vendors: []string{"claude", "codex"}, Worktrees: "none"}}}
 		path, _, err := ExcludeFile(r.dir, "claude")
 		r.must(err)
-		lines, err := AddExcludeLines(path, "/.mcp.json", "/.codex/config.toml", "/.opencode/opencode.json")
+		opts, lines := Options{StateDir: t.TempDir()}, []string{"/.mcp.json", "/.codex/config.toml", "/.opencode/opencode.json", TempLine}
+		r.must(opts.AddExcludeLines(path, lines...))
+		left, err := opts.DropExcludeLines(m, path, r.dir, lines)
 		r.must(err)
-		left, err := DropExcludeLines(m, path, r.dir, append(lines, TempLine), t.TempDir())
-		r.must(err)
-		if now := linesIn(path, append(lines, TempLine)); len(left) != 0 || !slices.Equal(now, []string{"/.codex/config.toml", TempLine}) {
+		if now := linesIn(path, lines); len(left) != 0 || !slices.Equal(now, []string{"/.codex/config.toml", TempLine}) {
 			t.Errorf("with %s: left %v, and in the file: %v", name, left, now)
 		}
 	}

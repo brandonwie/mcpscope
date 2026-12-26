@@ -18,6 +18,10 @@ public protocol Backend: Sendable {
     func activity() async throws -> [ActivityEvent]
     func version() async throws -> VersionInfo
     func doctor() async throws -> DoctorReport
+    /// Which config files are out of date, and which ones MCPScope may not write.
+    func checkConfigFiles() async throws -> ConfigFilesReport
+    /// Makes the service read its list of servers again.
+    func syncBroker() async throws -> SyncResult
     /// The saved backups, newest first.
     func backups() async throws -> [BackupRecord]
 
@@ -36,10 +40,16 @@ public protocol Backend: Sendable {
 
     func scan(rootPath: String, depth: Int) async throws -> ScanReport
     func audit(repoPath: String?) async throws -> AuditReport
-    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
-               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult
-    func removeRepo(slug: String, clean: Bool) async throws
-    func renderAll() async throws
+    /// `agents` are IDs from `Agent.connectable`. An empty list leaves the choice to the CLI.
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+               takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
+               dryRun: Bool) async throws -> AdoptResult
+    func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult
+    /// Writes the config files of all repos and their worktrees again. The report names each file that MCPScope has
+    /// written, and each one that it has left alone.
+    func renderAll() async throws -> ConfigFilesReport
+    /// Writes the config files of one repo and its worktrees again.
+    func render(repo: String) async throws
     func restore(backupID: String) async throws -> RestoreResult
 
     // MARK: Managing
@@ -51,8 +61,10 @@ public protocol Backend: Sendable {
     func setAgents(repo: String, agents: [String]) async throws -> AgentsResult
     /// Takes back the permission to run the command of a local server.
     func disallow(server: String) async throws -> DisallowResult
-    /// Saves a key for this header in the vault.
-    func storeKey(server: String, header: String, key: String) async throws
+    /// Saves a key for this header in the vault. It may take the place of a sign-in only when the user has agreed to that.
+    func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws
+    /// Deletes the keys of a server. A sign-in that a key has replaced comes back.
+    func removeKeys(of server: String) async throws
     func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult
 
     // MARK: Import and setup
@@ -100,6 +112,8 @@ extension PartialBackend {
     public func activity() async throws -> [ActivityEvent] { throw unavailable }
     public func version() async throws -> VersionInfo { throw unavailable }
     public func doctor() async throws -> DoctorReport { throw unavailable }
+    public func checkConfigFiles() async throws -> ConfigFilesReport { throw unavailable }
+    public func syncBroker() async throws -> SyncResult { throw unavailable }
     public func backups() async throws -> [BackupRecord] { throw unavailable }
 
     public func toggle(repo: String, server: String, enabled: Bool, exposure: String?,
@@ -113,11 +127,12 @@ extension PartialBackend {
 
     public func scan(rootPath: String, depth: Int) async throws -> ScanReport { throw unavailable }
     public func audit(repoPath: String?) async throws -> AuditReport { throw unavailable }
-    public func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+    public func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
                       takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
                       dryRun: Bool) async throws -> AdoptResult { throw unavailable }
-    public func removeRepo(slug: String, clean: Bool) async throws { throw unavailable }
-    public func renderAll() async throws { throw unavailable }
+    public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult { throw unavailable }
+    public func renderAll() async throws -> ConfigFilesReport { throw unavailable }
+    public func render(repo: String) async throws { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
 
     public func addServer(_ server: NewServer) async throws { throw unavailable }
@@ -125,7 +140,8 @@ extension PartialBackend {
     public func takeOff(server: String, repo: String) async throws { throw unavailable }
     public func setAgents(repo: String, agents: [String]) async throws -> AgentsResult { throw unavailable }
     public func disallow(server: String) async throws -> DisallowResult { throw unavailable }
-    public func storeKey(server: String, header: String, key: String) async throws { throw unavailable }
+    public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws { throw unavailable }
+    public func removeKeys(of server: String) async throws { throw unavailable }
     public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult { throw unavailable }
 
     public func onboardPlan() async throws -> OnboardPlan { throw unavailable }

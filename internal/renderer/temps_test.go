@@ -101,14 +101,17 @@ func TestALeftoverThatCannotGoAway(t *testing.T) {
 		t.Skip("root can remove everything")
 	}
 	r := newSharedRepo(t)
+	repo := r.m.Repos["web-app"]
+	repo.Vendors = []string{"claude"}
+	r.m.Repos["web-app"] = repo
 	r.render(Options{})
-	locked := filepath.Join(r.dir, ".mcpscope-bk-4.tmp", ".codex")
-	r.must(os.MkdirAll(locked, 0o755))
-	r.must(os.WriteFile(filepath.Join(locked, "config.toml"), []byte("Bearer 1"), 0o600))
+	left := ".agents/plugins/.mcpscope-17.tmp"
+	r.write(left, "Bearer 1")
+	locked := filepath.Dir(filepath.Join(r.dir, left))
 	r.must(os.Chmod(locked, 0o500))
 	defer os.Chmod(locked, 0o700)
 	rep := r.clean()
-	if i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Path == filepath.Dir(locked) }); i < 0 || rep.Actions[i].Status != "kept" || !strings.Contains(rep.Actions[i].Detail, "permission denied") {
+	if i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Path == filepath.Join(r.dir, left) }); i < 0 || rep.Actions[i].Status != "kept" || !strings.Contains(rep.Actions[i].Detail, "permission denied") {
 		t.Errorf("%+v", rep.Actions)
 	}
 	if files := r.shown(r.dir); len(files) > 0 {
@@ -139,11 +142,11 @@ func TestAWriteRemovesOldTemps(t *testing.T) {
 			}
 		}
 	}
-	if err := ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
+	if err := (Options{}).ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
 		t.Error(err)
 	}
 	check("without a write", left, other, mine)
-	r.must(ReplaceFile(path, nil, []byte("{}"), 0o600))
+	r.must(Options{}.ReplaceFile(path, nil, []byte("{}"), 0o600))
 	check("after a write", other, mine, path)
 }
 
@@ -163,5 +166,87 @@ func TestALeftoverBesideALinkGoes(t *testing.T) {
 	}
 	if _, err := os.Lstat(mine); err != nil { // that folder belongs to the owner
 		t.Error(err)
+	}
+}
+
+// A folder that cannot go stays as a whole, and nobody ever finds a part of it. When it goes, a read-only folder in it does
+// not stay behind either.
+func TestAFolderGoesInOneStep(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	file := filepath.Join(folder, "skills", "deploy", "SKILL.md")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte("deploy\n"), 0o644), os.Chmod(filepath.Dir(file), 0o555)); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []error{ErrFileChanged, nil} {
+		err := RemoveFolder(folder, func(aside string) error {
+			_, gone := os.Lstat(folder)
+			text, err := os.ReadFile(filepath.Join(aside, "skills", "deploy", "SKILL.md"))
+			if !os.IsNotExist(gone) || err != nil || string(text) != "deploy\n" {
+				t.Errorf("%v %v %q", gone, err, text)
+			}
+			return reason
+		})
+		if !errors.Is(err, reason) {
+			t.Errorf("%v", err)
+		}
+		left, _ := filepath.Glob(filepath.Join(dir, "*"))
+		hidden, _ := filepath.Glob(filepath.Join(dir, ".*"))
+		text, _ := os.ReadFile(file)
+		if len(hidden) != 0 || (len(left) == 1 && string(text) == "deploy\n") != (reason != nil) {
+			t.Errorf("%v: %q %q %q", reason, left, hidden, text)
+		}
+	}
+}
+
+// The error of the system names a folder that nobody knows.
+func TestAFolderThatNobodyMayMove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write everywhere")
+	}
+	for _, closed := range []string{".", "b3-repo-mcp"} { // the one around it, and on Linux the folder itself
+		dir := t.TempDir()
+		folder := filepath.Join(dir, "b3-repo-mcp")
+		if err := errors.Join(os.Mkdir(folder, 0o755), os.Chmod(filepath.Join(dir, closed), 0o555)); err != nil {
+			t.Fatal(err)
+		}
+		err := RemoveFolder(folder, func(string) error { return nil })
+		if err != nil && err.Error() != "cannot change "+folder+": permission denied" || err == nil && closed == "." {
+			t.Errorf("%s: %v", closed, err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if left := tempsIn(dir); len(left) != 0 {
+			t.Errorf("%s: %q", closed, left)
+		}
+	}
+}
+
+// Somebody can also make a new folder there before the old one is back. Then nobody may lose what is in the old one.
+func TestAFolderThatCannotComeBackIsKept(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "b3-repo-mcp")
+	write := func(text string) error {
+		return errors.Join(os.MkdirAll(folder, 0o755), os.WriteFile(filepath.Join(folder, "mine.md"), []byte(text), 0o644))
+	}
+	if err := write("old\n"); err != nil {
+		t.Fatal(err)
+	}
+	err := RemoveFolder(folder, func(string) error { return errors.Join(ErrFileChanged, write("new\n")) })
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, path := range tempsIn(dir) {
+		t.Errorf("the next command removes %s", path)
+	}
+	kept, _ := filepath.Glob(filepath.Join(dir, TempLine, "b3-repo-mcp", "mine.md"))
+	if len(kept) != 1 || !strings.Contains(err.Error(), filepath.Dir(filepath.Dir(kept[0]))) {
+		t.Fatalf("%v: %q", err, kept)
+	}
+	for path, want := range map[string]string{filepath.Join(folder, "mine.md"): "new\n", kept[0]: "old\n"} {
+		if text, _ := os.ReadFile(path); string(text) != want {
+			t.Errorf("%s: %q", path, text)
+		}
 	}
 }

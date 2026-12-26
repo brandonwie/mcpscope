@@ -18,13 +18,30 @@ final class FakeBackend: PartialBackend {
     var gateway: Set<String> = []
     var paused: Set<String> = []
     var signedOut: Set<String> = ["linear"]
+    /// Remote servers that let everybody in, and a call that such a server refused.
+    var open: Set<String> = [], refusedCall: [String: Any]?
     var signInPage = "https://example.com/authorize"
     var hasLegacyHome = false
     var candidates = ["notion", "sentry"]
     var planSHA = "plan-1"
+    /// What an import says besides the servers that it added.
+    var importWarnings: [String] = [], importSkips: [String] = []
     var risks: [String] = []
     var isInstalled = false
     var hasLink = false
+    /// What needs the user, instead of what follows from the state above.
+    var attention: [[String: Any]]?
+    /// Servers that each agent signs in to on its own.
+    var ownSignIn: Set<String> = []
+    /// More facts about a repo, such as `track_only`.
+    var repoFacts: [String: [String: Any]] = [:]
+
+    /// What the next change leaves behind: files, sentences, and the files that agents had.
+    var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
+    /// What else it says, and the files of a worktree that could not get the servers of its repo.
+    var notes: [String] = [], blocked: [[String: Any]] = []
+    /// The repo that the next one that leaves is a worktree of.
+    var worktreeOf = ""
 
     /// The commands in the order they came.
     var calls: [String] = []
@@ -72,20 +89,22 @@ final class FakeBackend: PartialBackend {
         func server(_ name: String) -> [String: Any] {
             let isPaused = paused.contains(name)
             let row: [String: Any] = ["name": name, "broker_alive": isRunning && !isPaused, "killed": isPaused]
-            let kind: [String: Any] = name == "playwright"
-                ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
+            let account = open.contains(name) ? "none" : signedOut.contains(name) ? "sign_in_required" : "authenticated"
+            let kind: [String: Any] = ownSignIn.contains(name) ? ["transport": "http", "auth_tier": "vendor_managed"]
+                : name == "playwright" ? ["transport": "stdio", "auth_tier": "none", "command": "npx", "args": ["@playwright/mcp"]]
                 : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
-                   "oauth_status": !isRunning ? "unknown" : isPaused ? "disabled"
-                       : signedOut.contains(name) ? "sign_in_required" : "authenticated"]
+                   "oauth_status": !isRunning ? "daemon_offline" : isPaused ? "disabled" : account,
+                   "account_status": isRunning ? account : "daemon_offline"]
             return row.merging(kind) { $1 }
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
-            ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
+            let row: [String: Any] = ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
              "servers": on[slug]!.keys.sorted().map { name in
                  server(name).merging(["enabled": on[slug]![name]!,
                                        "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native"]) { $1 }
              }]
+            return row.merging(repoFacts[slug] ?? [:]) { $1 }
         }
         var attention: [[String: Any]] = []
         if !isRunning {
@@ -108,7 +127,7 @@ final class FakeBackend: PartialBackend {
             "catalog": names.map { name in
                 server(name).merging(["used_by": on.keys.sorted().filter { on[$0]?[name] == true }]) { $1 }
             },
-            "repos": repos, "attention": attention,
+            "repos": repos, "attention": self.attention ?? attention,
             "cache": ["entries": 0, "max_entries": 1, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0,
                       "invalidations": 0, "bytes_saved": 0, "tier2_enabled": false] as [String: Any],
         ] as [String: Any])
@@ -155,6 +174,9 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
+        if open.contains(where: { "\($0)-id" == server }) {
+            return try answer((refusedCall.map { ["refused_call": $0] } ?? [:]).merging(["sign_in": "not_needed"]) { $1 } as [String: Any])
+        }
         return LoginStart(authURL: signInPage, browserOpened: false)
     }
 
@@ -185,36 +207,66 @@ final class FakeBackend: PartialBackend {
     func audit(repoPath: String?) async throws -> AuditReport {
         try await run("audit \(repoPath ?? "")")
         let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
+        // The folder around the repos is in no repo itself.
+        let gitRoot = ["api-server", "mobile-app"].contains(slug) ? path : ""
+        let copy = ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
+                    "global_config_path": "/tmp/.claude.json", "message": ""]
         return try answer([
             "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
                                                           "warning_count": 0, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [copy], "sources": [],
+                       "git_root": gitRoot, "main_worktree": gitRoot,
                        "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
                        "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],
         ] as [String: Any])
     }
 
-    func adopt(repoPath: String, fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool, takeoverForeign: Bool,
-               pruneGlobal: Bool, shadowOnly: Bool, confirm: [String], dryRun: Bool) async throws -> AdoptResult {
+    func adopt(repoPath: String, agents: [String], fromConfig: String?, planSHA: String?, claudeLocalFallback: Bool,
+               takeoverForeign: Bool, pruneGlobal: Bool, shadowOnly: Bool, confirm: [String],
+               dryRun: Bool) async throws -> AdoptResult {
         let slug = (repoPath as NSString).lastPathComponent
         let flags = [dryRun ? "dry-run" : nil, takeoverForeign ? "takeover" : nil, pruneGlobal ? "prune" : nil,
-                     shadowOnly ? "shadow" : nil, confirm.isEmpty ? nil : "confirm=" + confirm.joined(separator: ",")]
+                     shadowOnly ? "shadow" : nil, confirm.isEmpty ? nil : "confirm=" + confirm.joined(separator: ","),
+                     agents == Agent.connectable || agents.isEmpty ? nil : "agents=" + agents.joined(separator: ",")]
         try await run((["adopt \(slug) \(planSHA ?? "")"] + flags.compactMap { $0 }).joined(separator: " "))
         guard planSHA == self.planSHA else {
-            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: --plan-sha mismatch; rescan")
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: the config files changed since the audit. "
+                + "Look at them again with: mcpscope audit \(repoPath)")
         }
         if !dryRun { on[slug] = ["linear": true] }
         return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
                            "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
-                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }] as [String: Any])
+                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes] as [String: Any])
     }
 
-    func removeRepo(slug: String, clean: Bool) async throws {
+    func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
         try await run("remove-repo \(slug)" + (clean ? " clean" : ""))
         on[slug] = nil
+        return try answer(["removed": slug, "cleaned": clean, "backup_id": "backup-4", "left": left, "worktree_of": worktreeOf,
+                           "blocked_files": blocked, "notes": notes] as [String: Any])
     }
 
-    func renderAll() async throws { try await run("render") }
+    /// Without `notes`, as in the versions that do not have them.
+    func disallow(server: String) async throws -> DisallowResult {
+        try await run("disallow \(server)")
+        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left] as [String: Any])
+    }
+
+    func removeServer(name: String) async throws -> RemoveServerResult {
+        try await run("remove \(name)")
+        for slug in on.keys { on[slug]?[name] = nil }
+        return try answer(["server": name, "repos": [], "backup_id": "backup-5", "left": left, "skipped": skipped] as [String: Any])
+    }
+
+    func setAgents(repo: String, agents: [String]) async throws -> AgentsResult {
+        try await run("agents \(repo) \(agents.joined(separator: ","))")
+        return try answer(["repo": repo, "agents": agents, "render": ["actions": files], "backup_id": files.isEmpty ? "" : "backup-6"] as [String: Any])
+    }
+
+    func renderAll() async throws -> ConfigFilesReport {
+        try await run("render")
+        return try answer(["actions": []])
+    }
 
     func restore(backupID: String) async throws -> RestoreResult {
         try await run("restore \(backupID)")
@@ -247,7 +299,7 @@ final class FakeBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: onboarding plan SHA mismatch; rescan before applying")
         }
         return try answer(["dry_run": false, "plan_sha256": planSHA, "backup_id": "backup-2", "imported_servers": servers,
-                           "vaulted_servers": [], "skipped_servers": [], "pruned_global": []] as [String: Any])
+                           "vaulted_servers": [], "skipped_servers": importSkips, "pruned_global": [], "warnings": importWarnings] as [String: Any])
     }
 
     func migrateHome(dryRun: Bool) async throws -> MigrateHomeResult {
@@ -292,6 +344,7 @@ final class FakeDaemon: DaemonManaging {
     let cli: FakeBackend
     var supportsLaunchAgent = true
     var canStart = true
+    var whyItEnded: String?
     /// The service needs as long as the check wants.
     var isSlow = false
     var strangerHoldsSocket = false
@@ -321,6 +374,7 @@ final class FakeDaemon: DaemonManaging {
 final class FakeHost: AppHost {
     var opened: [String] = []
     var folder: URL?
+    var hasOpenSheet = false
     func openWindow() { opened.append("window") }
     func openSettings() { opened.append("settings") }
     func closePanel() { opened.append("no panel") }

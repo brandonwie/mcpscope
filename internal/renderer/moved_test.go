@@ -293,7 +293,11 @@ func TestTwoNamesForOneFile(t *testing.T) {
 	for _, more := range []string{"shop", "web-app"} { // has more servers in the file
 		for name, join := range map[string]func(r *sharedRepo){
 			"an old name": func(r *sharedRepo) {},
-			"a worktree goes back": func(r *sharedRepo) {
+			"a worktree goes back after an update": func(r *sharedRepo) {
+				raw, err := os.ReadFile(receipts("shop"))
+				r.must(err)
+				updated := strings.ReplaceAll(string(raw), "unknown", "joined") // this version wrote there again, and did not see the other receipt
+				r.must(os.WriteFile(receipts("shop"), []byte(updated), 0o600))
 				r.must(TakeReceipts(r.m, "shop", "web-app", Options{StateDir: manifest.DefaultStateDir()}))
 				r.must(os.Remove(receipts("shop")))
 			},
@@ -315,8 +319,8 @@ func TestTwoNamesForOneFile(t *testing.T) {
 					r.render(Options{})
 					raw, err := os.ReadFile(receipts(slug))
 					r.must(err)
-					saved[slug] = strings.ReplaceAll(string(raw), "from_sha256", "unknown") // version 0.3 did not note that
-					r.must(os.Remove(receipts(slug)))                                       // so the next name does not look at it
+					saved[slug] = strings.ReplaceAll(string(raw), "joined", "unknown") // version 0.3 did not note that
+					r.must(os.Remove(receipts(slug)))                                  // so the next name does not look at it
 				}
 				for slug, text := range saved {
 					r.must(os.WriteFile(receipts(slug), []byte(text), 0o600))
@@ -340,7 +344,8 @@ func TestTwoNamesForOneFile(t *testing.T) {
 }
 
 // A worktree with an entry of its own knows its files better than its main folder, which has only older receipts of them.
-// There the owner can add a server that MCPScope took out, and it can be just as MCPScope had written it.
+// There the owner can add a server that MCPScope took out, and it can be just as MCPScope had written it. With two of them
+// more of the old receipt fits than of the new one.
 func TestAServerOfTheOwnerThatIsLikeAnOldOne(t *testing.T) {
 	r := newSharedRepo(t)
 	login := filepath.Join(r.home, "web-app-login")
@@ -349,23 +354,25 @@ func TestAServerOfTheOwnerThatIsLikeAnOldOne(t *testing.T) {
 	r.render(Options{})
 
 	file, state := "../web-app-login/"+OpenCodeConfigRel, Options{StateDir: manifest.DefaultStateDir()}
-	repo := r.m.Repos["web-app"]
-	repo.Path, repo.Worktrees, repo.Servers = login, "none", map[string]manifest.ServerToggle{"notion": {Enabled: true}}
+	off, repo := false, r.m.Repos["web-app"]
+	repo.Path, repo.Worktrees, repo.Gateway = login, "none", &off
+	repo.Servers = map[string]manifest.ServerToggle{"notion": {Enabled: true}}
 	r.m.Repos["login"] = repo
 	r.must(TakeReceipts(r.m, "web-app", "login", state))
 	r.render(Options{})
 	if text := r.read(file); strings.Contains(text, "playwright") {
 		t.Fatalf("the server is still there: %s", text)
 	}
-	r.write(file, strings.Replace(r.read(file), `"servers": {`, `"servers": {"playwright": {"type": "local", "command": ["playwright"]},`, 1))
+	r.write(file, strings.Replace(r.read(file), `"servers": {`, `"servers": {"playwright": {"type": "local", "command": ["playwright"]},
+		"postgres-local": {"type": "local", "command": ["postgres-local", "--port", "5432"]},`, 1))
 	r.render(Options{})
 
 	delete(r.m.Repos, "login")
 	r.must(TakeReceipts(r.m, "login", "web-app", state))
 	r.render(Options{})
 	r.clean()
-	if text := r.read(file); !strings.Contains(text, "playwright") || strings.Contains(text, "postgres-local") {
-		t.Errorf("only the server of the owner should be there: %s", text)
+	if text := r.read(file); !strings.Contains(text, "playwright") || !strings.Contains(text, "postgres-local") || strings.Contains(text, "notion") {
+		t.Errorf("only the servers of the owner should be there: %s", text)
 	}
 }
 

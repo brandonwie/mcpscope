@@ -78,9 +78,11 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 			return err
 		}
 		return c.savePlaces(m, opts.Slug, renderer.Agents, render)
-	}, func() (err error) {
+	}, func(c *change) (err error) {
 		if opts.Clean {
-			if rep.Clean, err = renderer.CleanAgents(m, opts.Slug, renderer.Agents, render); err != nil {
+			clean := render
+			clean.Writing = c.writing
+			if rep.Clean, err = renderer.CleanAgents(m, opts.Slug, renderer.Agents, clean); err != nil {
 				return err
 			}
 		}

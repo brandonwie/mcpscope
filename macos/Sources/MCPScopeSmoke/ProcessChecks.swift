@@ -34,6 +34,15 @@ extension MCPScopeSmoke {
                 try expect(command == "scan" && seconds == 1, "the name of the slow command")
             }
             try expect(ContinuousClock.now - begin < .seconds(6), "a stopped command after its time limit")
+
+            // This one puts things in order first, and it needs longer than most commands get.
+            let ready = folder.appendingPathComponent("ready").path, done = folder.appendingPathComponent("done").path
+            let tidy = try cli("trap \"kill \\$!; sleep 2.3; touch '\(done)'; exit 0\" TERM; sleep 30 & touch '\(ready)'; wait")
+            let ending = Task { try await tidy.runRaw([], grace: .seconds(20)) }
+            for _ in 0..<1000 where !FileManager.default.fileExists(atPath: ready) { try await Task.sleep(for: .milliseconds(10)) }
+            ending.cancel()
+            _ = await ending.result
+            try expect(FileManager.default.fileExists(atPath: done), "a command that had the time to end well")
         }
     }
 

@@ -3,14 +3,12 @@ package renderer
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -40,13 +38,7 @@ type sharedJSON struct {
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
-	for try := 1; ; try++ {
-		// Claude Code rewrites its settings all day. Then the edit starts again from the new text.
-		if err := r.editShared(t, desired); !errors.Is(err, ErrFileChanged) || try == FileTries {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	return Again(func() error { return r.editShared(t, desired) })
 }
 
 func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
@@ -75,11 +67,13 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	rec := r.files[t.key]
 	// Somebody copied the file, or the receipts are gone.
 	t.unknown = rec.SHA == "" && (traced(t.vendor, t.path, old) || r.forgot(t.vendor) && r.traces)
-	plan := r.planEntries(t, rec, old, names, entries, desired)
+	plan := r.planEntries(t, rec, old, names, entries, desired, doc.Twice(t.object...))
 	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
 	case b3 && !r.Takeover && !r.clean:
 		return r.refuse(t.vendor, t.path, "refused_foreign", "B3 manages this file", r.takeoverCommand())
+	case len(plan.twice) > 0:
+		return r.refuse(t.vendor, t.path, "refused_foreign", TwiceReason(plan.twice), "")
 	case len(plan.changed) > 0:
 		return r.refuse(t.vendor, t.path, "refused_drift", changedReason(plan.changed), r.takeoverCommand())
 	case len(plan.foreign) > 0:
@@ -90,7 +84,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		_, _ = doc.Set(nil, t.first[0], t.first[1])
 	}
 	for _, name := range plan.drop {
-		doc.DropLast(t.object, name) // the user can have the same name above it, and that one stays
+		doc.Drop(t.object, name)
 	}
 	for _, name := range plan.set {
 		made, err := doc.Set(t.object, name, desired[name])
@@ -110,7 +104,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	}
 	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || t.unknown)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
-		doc.DropLast(nil, t.first[0])
+		doc.Drop(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
 		_, _ = doc.Set(nil, t.first[0], t.first[1], t.first[0])
 	}
@@ -167,6 +161,9 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if len(plan.unsure) > 0 {
 		_ = r.action(t.vendor, t.path, "kept", "kept "+entryList(plan.unsure)+", because nothing tells whether MCPScope wrote "+itOrThem(plan.unsure))
 	}
+	if len(plan.both) > 0 {
+		_ = r.action(t.vendor, t.path, "kept", "kept "+entryList(plan.both)+", because "+TwiceReason(plan.both))
+	}
 	return r.reportLink(t.vendor, t.path, rec.Link)
 }
 
@@ -191,13 +188,15 @@ type entryPlan struct {
 	set, drop []string
 	changed   []string                   // MCPScope's own, but somebody changed them: it must not write them
 	foreign   []string                   // somebody else's under a name that MCPScope needs
+	twice     []string                   // the same, and the name is there twice
+	both      []string                   // no more needed, but the name is there twice, and MCPScope did not write the last one
 	kept      []string                   // once MCPScope's own, now somebody else's
 	equal     []string                   // somebody else's, and just what MCPScope would write
 	unsure    []string                   // the same while cleaning, when nothing tells whose they are
 	others    map[string]json.RawMessage // everything that is not MCPScope's
 }
 
-func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []string, entries map[string]json.RawMessage, desired map[string]any) entryPlan {
+func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []string, entries map[string]json.RawMessage, desired map[string]any, twice []string) entryPlan {
 	plan := entryPlan{others: map[string]json.RawMessage{}}
 	served := r.served(t.vendor)
 	for _, name := range names {
@@ -211,6 +210,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			if mine = author != theirs || r.Takeover; !mine {
 				plan.equal = append(plan.equal, name)
 			}
+		case author != ours && slices.Contains(twice, name) && (wanted || r.Takeover && served[name]):
+			plan.twice = append(plan.twice, name)
 		case author == ours, r.Takeover && served[name], r.clean && leadsHere(value):
 			if mine = true; wanted {
 				plan.set = append(plan.set, name)
@@ -228,6 +229,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			plan.drop = append(plan.drop, name)
 		case wanted || pointsHere(r.m, name, value):
 			plan.changed = append(plan.changed, name)
+		case slices.Contains(twice, name):
+			plan.both = append(plan.both, name)
 		default:
 			plan.kept = append(plan.kept, name)
 		}
@@ -465,10 +468,12 @@ func (r *reconciler) takeOver(v, path string, object ...string) (servers map[str
 		return nil, false, r.unreadable(v, path, err)
 	}
 	doc, err := ParseJSON(raw)
-	if err == nil {
-		_, servers, err = doc.Entries(object...)
-	} else {
+	if err != nil {
 		err = fmt.Errorf("it is %w", err)
+	} else if twice := doc.Twice(object...); len(twice) > 0 {
+		err = fmt.Errorf("it has %s twice", entryList(twice))
+	} else {
+		_, servers, err = doc.Entries(object...)
 	}
 	if err != nil {
 		return nil, false, r.refuse(v, path, "refused_foreign", err.Error()+", so MCPScope cannot take over the servers in it", r.withoutCommand(v))

@@ -26,25 +26,63 @@ public struct RemoveServerResult: Codable, Equatable, Sendable {
     /// The repos where it was on or off, sorted.
     public let repos: [String]
     public let backupID: String?
+    /// The config files that still have an entry for it.
+    public let left: [FileNote]?
+    /// What else stays, in a sentence each.
+    public let skipped: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case server, repos
+        case server, repos, left, skipped
         case backupID = "backup_id"
+    }
+}
+
+public struct RemoveRepoResult: Codable, Equatable, Sendable {
+    public let removed: String
+    public let backupID: String?
+    /// The files and folders that still have entries of MCPScope, although it was asked to take them out.
+    public let left: [FileNote]?
+    /// The repo that this one is a worktree of. Its agents get the servers of that repo now. Empty for any other.
+    public let worktreeOf: String?
+    /// The files that could not get the servers of that repo.
+    public let blockedFiles: [FileNote]?
+    /// What else MCPScope found, in a sentence each, such as an earlier change that somebody stopped in the middle.
+    public let notes: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case removed, left, notes
+        case backupID = "backup_id"
+        case worktreeOf = "worktree_of"
+        case blockedFiles = "blocked_files"
     }
 }
 
 public struct AgentsResult: Codable, Equatable, Sendable {
     public let repo: String
     public let agents: [String]
+    /// The config files of the agents that came or left.
+    public let files: ConfigFilesReport?
+    /// Empty when the same choice as before brings everything back.
+    public let backupID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case repo, agents
+        case files = "render"
+        case backupID = "backup_id"
+    }
 }
 
 public struct DisallowResult: Codable, Equatable, Sendable {
     public let server: String
     /// The repos where the server was live and is now for new sessions.
     public let changedRepos: [String]
+    /// The files that could not get the server, so their agents have it no longer.
+    public let left: [FileNote]?
+    /// What else MCPScope found, in a sentence each.
+    public let notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case server
+        case server, left, notes
         case changedRepos = "changed_repos"
     }
 }
@@ -85,8 +123,13 @@ extension CLIRunner {
         try decode(await change(["disallow", server, "--json"] + manifestArgs()))
     }
 
-    public func storeKey(server: String, header: String, key: String) async throws {
-        try await change(["vault", "set-header", server, header, "--value-stdin", "--json"] + manifestArgs(), input: key)
+    public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
+        let consent = replacesSignIn ? ["--confirm", "sign-in"] : []
+        try await change(["vault", "set-header", server, header, "--value-stdin", "--json"] + consent + manifestArgs(), input: key)
+    }
+
+    public func removeKeys(of server: String) async throws {
+        try await change(["vault", "clear-headers", server, "--json"] + manifestArgs())
     }
 
     public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult {

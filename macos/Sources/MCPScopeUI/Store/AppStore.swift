@@ -69,22 +69,31 @@ public final class AppStore {
     public internal(set) var connection: Connection = .connecting
     /// The app starts or restarts the service at this moment.
     public internal(set) var isServiceStarting = false
+    /// The service has started a moment ago. A server that it does not know yet is no problem then.
+    public private(set) var isServiceNew = false
 
     // MARK: - Results
 
     /// The repos in the last scanned folder. Start with `scan(folder:)` or `chooseFolder()`.
     public internal(set) var scan = Loadable<FolderScan>()
+    /// The folder of the scan that runs now or has ended last, also when it has failed.
+    public internal(set) var scannedFolder: URL?
     /// The servers in the global configs of the agents, with the user's selection. See `loadImports()`.
     public internal(set) var imports = Loadable<ImportDraft>()
     /// The checks of `mcpscope doctor`. See `loadHealth()`.
     public internal(set) var health = Loadable<DoctorReport>()
+    /// The config files that MCPScope keeps for the agents, and what is wrong with them. See
+    /// `loadConfigFiles()`.
+    public internal(set) var configFiles = Loadable<ConfigFilesReport>()
     /// Servers that agents get in the connected repos without MCPScope. See `loadAudit()`.
     public internal(set) var audit = Loadable<AuditReport>()
     /// The saved config files, newest first. See `loadBackups()`.
     public internal(set) var backups = Loadable<[BackupRecord]>()
     /// The versions of the parts of MCPScope. See `loadVersions()`.
     public internal(set) var versions = Loadable<VersionInfo>()
-    var connectionTests: [ServerInRepo: Loadable<VerifyReport>] = [:]
+    var connectionTests: [ServerInRepo: ConnectionTest] = [:]
+    /// The config files that the last rewrite of a repo has left alone, by slug. See `rewriteConfigFiles(of:)`.
+    var refusedFiles: [String: [ConfigFile]] = [:]
 
     /// The requests of the agents. It is an object of its own, so that a busy feed redraws only the
     /// views that show it.
@@ -93,13 +102,17 @@ public final class AppStore {
     // MARK: - Messages and navigation
 
     /// The last switch or pause, for Undo. Nil after a minute and after `undoLastSwitch()`.
-    public internal(set) var lastSwitch: SwitchUndo?
+    public var lastSwitch: SwitchUndo? { switches.last }
+    /// The switches of the last minute, oldest first. One that fails goes, and the one before it is the last again.
+    var switches: [SwitchUndo] = []
+    /// The switch whose message the user has seen. It must not come back on the next page. Undo still works.
+    var seenSwitch: SwitchUndo.ID?
     var newSessionSwitches: Set<ServerInRepo> = []
     /// The server whose key the user wants to enter. The Servers page shows the form and sets it to nil.
     public var keyRequest: String?
 
     /// Messages about finished work, oldest first. They leave by themselves, except errors, which stay
-    /// until the user dismisses them or tries the same thing again.
+    /// until the user dismisses them, tries the same thing again, or has no such problem any more.
     public internal(set) var notices: [Notice] = []
     /// The open question, or nil. The main window shows it as an alert or a dialog with its `button` and
     /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
@@ -157,10 +170,13 @@ public final class AppStore {
     @ObservationIgnored private var newestRevision: [String: UInt64] = [:]
     @ObservationIgnored private var didLookForImports = false
 
+    /// Why the service of this app did not stay when it was started last. Nil once a service answers.
+    @ObservationIgnored private(set) var whyItEnded: String?
     @ObservationIgnored private var starting: Task<Void, Never>?
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var debounce: Task<Void, Never>?
+    @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var streamInstance: String?
     @ObservationIgnored private var announcedRevision: UInt64 = 0
 
@@ -204,7 +220,7 @@ public final class AppStore {
         isServiceStarting = daemon != nil
         let first = reload(includingSetup: true)
         let task = Task {
-            await daemon?.ensureRunning(afterUninstall: false)
+            await bringUp()
             await first.value
             guard !Task.isCancelled else { return }
             isServiceStarting = false
@@ -215,11 +231,17 @@ public final class AppStore {
         return task
     }
 
+    /// Starts the service of this app, unless one answers already.
+    func bringUp(afterUninstall: Bool = false) async {
+        await daemon?.ensureRunning(afterUninstall: afterUninstall)
+        whyItEnded = daemon?.whyItEnded
+    }
+
     /// Stops the listener and the timers. Call it when the app quits. A change that already runs still
     /// finishes.
     public func stop() {
-        for task in [starting, listening, polling, debounce] { task?.cancel() }
-        (starting, listening, polling, debounce) = (nil, nil, nil, nil)
+        for task in [starting, listening, polling, debounce, settling] { task?.cancel() }
+        (starting, listening, polling, debounce, settling) = (nil, nil, nil, nil, nil)
         cancelScan()
     }
 
@@ -259,24 +281,11 @@ public final class AppStore {
     /// The short answer to "is everything fine?", for the menu bar icon and the head of the panel.
     public var overall: Overall {
         if isServiceStarting { return .starting }
-        guard let snapshot else { return loadError == nil ? .starting : .stopped }
+        // An older state can still be on the page, but nobody knows if it is still true.
+        if loadError != nil { return .unreadable }
+        guard let snapshot else { return .starting }
         guard snapshot.brokerReachable else { return .stopped }
-        let count = attention.filter { $0.severity != .info }.count
-        return count == 0 ? .fine : .needsAttention(count)
-    }
-
-    /// The number for the menu bar icon, as the user chose it in the settings. Nil shows no number.
-    public var menuBarNumber: Int? {
-        switch preferences.menuBarNumber {
-        case .off:
-            return nil
-        case .attention:
-            guard case let .needsAttention(count) = overall else { return nil }
-            return count
-        case .serversOn:
-            let count = repos.reduce(0) { $0 + $1.servers.filter(\.enabled).count }
-            return count == 0 ? nil : count
-        }
+        return problemCount == 0 ? .fine : .needsAttention(problemCount)
     }
 
     /// The connected repo with this slug.
@@ -317,8 +326,9 @@ extension AppStore {
         /// This many things need the user. Something that the user chose, such as a paused server, is
         /// in `attention` but does not count.
         case needsAttention(Int)
-        /// The service does not run, or the state cannot be read at all (then see `loadError`).
         case stopped
+        /// The state cannot be read, and `loadError` says why. An older one can still be on the page.
+        case unreadable
     }
 
     /// The pauses and life times of the store. Only tests change them.
@@ -328,11 +338,13 @@ extension AppStore {
         /// Between two refreshes without an event stream, while a surface is visible or not.
         public var poll: Duration = .seconds(15)
         public var hiddenPoll: Duration = .seconds(60)
-        /// How long a notice stays. A notice with Undo stays longer. An error stays.
+        /// How long a notice stays. One with something to do, such as Undo, stays as long as `undo`. An error stays.
         public var success: Duration = .seconds(5)
         public var info: Duration = .seconds(8)
         public var warning: Duration = .seconds(20)
         public var undo: Duration = .seconds(60)
+        /// How long the service can need after its start until it knows all servers.
+        public var serviceStart: Duration = .seconds(10)
         /// How long the store waits for the user to finish a sign-in in the browser.
         public var signIn: Duration = .seconds(300)
         public init() {}
@@ -346,6 +358,8 @@ extension AppStore {
     func publish() {
         var facts = confirmed
         for edit in edits { edit.apply(&facts) }
+        if isServiceNew { facts.snapshot?.attention.removeAll(where: \.isAboutUnknownServer) }
+        if let whyItEnded { facts.snapshot?.attention.sayWhyItEnded(whyItEnded) }
         func set<T: Equatable>(_ property: ReferenceWritableKeyPath<AppStore, T>, _ value: T) {
             if self[keyPath: property] != value { self[keyPath: property] = value }
         }
@@ -356,6 +370,7 @@ extension AppStore {
         set(\.snapshot, facts.snapshot)
         set(\.service, facts.service)
         set(\.cliLink, facts.cliLink)
+        forgetOldTests()
     }
 
     private func nextID() -> Int {
@@ -397,6 +412,7 @@ extension AppStore {
             }
             edits.removeAll { $0.id == id }
             changesDone += 1
+            forgetTests(after: item)
             publish()
         }
         lastChange = run
@@ -426,6 +442,7 @@ extension AppStore {
             } catch {
                 self[keyPath: target].error = describe(error)
             }
+            if !Task.isCancelled { self[keyPath: target].loadedAt = Date() }
             if loads[target]?.id == id { self[keyPath: target].isLoading = false }
         }
         loads[target] = (id, task)
@@ -472,7 +489,9 @@ extension AppStore {
             guard isCurrent() else { return }
             accept(fresh)
         } catch {
+            let isNew = loadError == nil
             loadError = describe(error)
+            if isNew, connection == .live { poll() }
         }
         guard wantsSetup else { return }
         let link = await backend.cliLinkStatus()
@@ -505,10 +524,28 @@ extension AppStore {
             guard confirmed.snapshot == nil else { return }
             fresh.attention = []
         }
+        let before = confirmed.snapshot?.attention ?? []
+        if fresh.brokerReachable { whyItEnded = nil }
+        noticeStart(of: fresh)
         confirmed.snapshot = fresh
         publish()
+        removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
         finishSignIns()
         lookForImportsOnFirstRun()
+    }
+
+    /// Another service answers now, or one that did not answer before.
+    private func noticeStart(of fresh: StatusSnapshot) {
+        guard fresh.brokerReachable, let before = confirmed.snapshot,
+              !before.brokerReachable || before.instanceID != fresh.instanceID else { return }
+        isServiceNew = true
+        settling?.cancel()
+        settling = Task {
+            try? await Task.sleep(for: timing.serviceStart)
+            guard !Task.isCancelled else { return }
+            isServiceNew = false
+            publish()
+        }
     }
 
     /// Two readers can answer in the wrong order. Revisions only compare within one daemon instance.
@@ -579,18 +616,22 @@ extension AppStore {
         poll()
     }
 
-    /// Reads the state on a timer, but only while no event stream reports changes.
+    /// Reads the state on a timer, but only while nothing else tells the store about changes.
     private func poll() {
         polling?.cancel()
         polling = nil
-        guard connection != .live else { return }
+        guard needsTimer else { return }
         polling = Task { [weak self] in
             while let pause = self.map({ $0.visible.isEmpty ? $0.timing.hiddenPoll : $0.timing.poll }) {
                 try? await Task.sleep(for: pause)
                 guard !Task.isCancelled, let self else { return }
                 await reload(includingSetup: true).value
                 if !visible.isEmpty { loadActivity() }
+                guard needsTimer else { return }
             }
         }
     }
+
+    /// No event of the stream says that a damaged state can be read again.
+    private var needsTimer: Bool { connection != .live || loadError != nil }
 }
