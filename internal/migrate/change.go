@@ -28,6 +28,7 @@ type change struct {
 	wrote         map[string]string       // the sum of what this change left at a path
 	first         map[string]BackedUpItem // the items as they were before somebody else worked there too, by path
 	failed        bool                    // it goes back now
+	met           func() error            // is called when somebody else worked at a path that this change is about to write
 	names         map[string]string       // the folders that a step names in its own way, and their names in the backup
 }
 

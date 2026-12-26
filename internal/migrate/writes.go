@@ -276,6 +276,11 @@ func (c *change) meet(item *BackedUpItem, path string, now BackedUpItem, old []b
 	case item.EntryType == "dir" && now.EntryType == "dir" && c.onlyOneIn(item):
 		return apart, nil
 	}
+	if c.met != nil && !c.failed {
+		if err := c.met(); err != nil {
+			return false, err
+		}
+	}
 	if _, met := c.first[item.OriginalPath]; !met {
 		c.first[item.OriginalPath] = *item
 	}

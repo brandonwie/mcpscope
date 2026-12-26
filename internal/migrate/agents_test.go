@@ -2,7 +2,9 @@ package migrate
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -235,6 +237,52 @@ func TestAnAgentLeavesWithWorkOfTheOwner(t *testing.T) {
 			}
 			s.takeBack(id)
 			s.same("after the restore", s.tree(s.home), before)
+		})
+	}
+}
+
+// The look at the files comes before the first of them changes, and the last one can have its turn much later. What
+// somebody saved in between was gone together with its only backup. Here that is the first question to Git after the look.
+func TestAnAgentLeavesWithWorkOfTheLastMoment(t *testing.T) {
+	for _, c := range []struct{ name, agent, file, says string }{
+		{"an answer of Codex", "codex", ".codex/config.toml", "somebody changed the entry notion "},
+		{"the file of the plugin", "agy", ".agents/plugins/mcpscope-repo/plugin.json", "somebody changed the file "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			old, file, saved := s.backup(s.last().ID).ID, filepath.Join(web, c.file), s.at("saved")
+			text := s.read(file) + "\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n"
+			if c.agent != "codex" {
+				text = strings.Replace(s.read(file), "{", "{\"author\": \"me\",", 1)
+			}
+			s.write(saved, text)
+			git, err := exec.LookPath("git")
+			s.must(err)
+			s.write(s.at("bin/git"), fmt.Sprintf("#!/bin/sh\nfor r in '%s'/*/receipt.json; do\n  case $r in *'%s'*) ;; *) [ -f \"$r\" ] && [ -f '%s' ] && mv '%s' '%s' ;; esac\ndone\nexec '%s' \"$@\"\n", backupsRoot(s.state), old, saved, saved, file, git))
+			s.must(os.Chmod(s.at("bin/git"), 0o755))
+			t.Setenv("PATH", s.at("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			rep, id, err := s.setAgents("web-app", slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return agent == c.agent })...)
+			s.must(err)
+			said := ""
+			for _, a := range rep.Actions {
+				if a.Path == file {
+					said += a.Detail
+				}
+			}
+			if _, err := os.Stat(saved); err == nil {
+				t.Fatal("nobody saved the file")
+			}
+			if id == "" || !strings.Contains(said, c.says) || !strings.Contains(said, "Only the backup has that now") {
+				t.Fatalf("the work of the owner is gone, and nobody says where it is: %q, %q", id, said)
+			}
+			s.takeBack(id)
+			if got := s.read(file); got != text {
+				t.Errorf("after the restore: %s", got)
+			}
 		})
 	}
 }
