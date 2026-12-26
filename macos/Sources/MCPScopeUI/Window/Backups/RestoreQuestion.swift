@@ -64,7 +64,7 @@ private struct Words {
         case let .disconnectedRepo(slug):
             effect = "\(slug) is connected again, with the agents and switches that it had."
         case let .changedAgents(slug):
-            effect = "\(slug) gets back the agents and switches that it had. A server that this change opened for an agent closes again, "
+            effect = "\(slug) gets back the agents that it had. A server that this change opened for an agent closes again, "
                 + "also in other repositories, unless a newer repository needs it."
             // The backup can also have files of these other repositories, so nobody counts the files.
             parts = ["The config files of \(slug) go back to how they were, but later edits stay."]

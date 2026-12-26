@@ -221,7 +221,7 @@ extension MCPScopeSmoke {
         try expect(new.title.hasPrefix("Undo this restore (") && new.message.hasPrefix("The settings from before the restore come back."), "the new settings: \(new)")
         let agents = RestoreQuestion(try backup("web-app", path: "/tmp/web-app", [file], kind: "agents"))
         try expect(agents.title.hasPrefix("Take back “Changed agents of web-app” (") && agents.message == """
-            web-app gets back the agents and switches that it had. A server that this change opened for an agent closes again, also in other \
+            web-app gets back the agents that it had. A server that this change opened for an agent closes again, also in other \
             repositories, unless a newer repository needs it.
 
             The config files of web-app go back to how they were, but later edits stay.
