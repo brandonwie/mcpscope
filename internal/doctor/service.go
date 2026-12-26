@@ -35,9 +35,12 @@ func (r *Report) checkService(ctx context.Context, m *manifest.Manifest) {
 	if err != nil {
 		c := CheckResult{"broker.health", "warn", fmt.Sprintf("mcpscope daemon not reachable (%s): %v", client.Transport, err), "The service does not answer.", restartService}
 		var dial *net.OpError
+		var long *manifest.LongSocketError
 		switch {
 		case errors.Is(err, fs.ErrPermission): // it can still run
 			c.Message, c.Remediation = "The system blocks the connection to the service, as it does in a sandbox.", "Run `mcpscope doctor` in a normal terminal."
+		case errors.As(err, &long):
+			c.Message, c.Remediation = "The service cannot start, because "+long.Reason+".", long.Fix
 		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout() && !opens:
 			c.Message, c.Remediation = "The service cannot start without its key store.", "Repair the key store first."
 		case errors.As(err, &dial) && dial.Op == "dial" && !dial.Timeout():

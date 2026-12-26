@@ -549,6 +549,11 @@ func (s serviceStatus) mayChange(verb string) error {
 // canStart refuses to start a service that would end at once, or that would miss something. One that runs has read its
 // settings and its key store before, so it still works, and what it cannot save is only in its memory.
 func (s serviceStatus) canStart() error {
+	if bc, err := serviceClient(manifest.DefaultManifestPath()); err == nil {
+		if err := manifest.CheckSocketPath(bc.SocketPath); err != nil {
+			return err
+		}
+	}
 	misses, has, fix := "read its settings", "the settings from before", "Find out more with: mcpscope doctor"
 	if _, err := manifest.Load(manifest.DefaultManifestPath()); err == nil || errors.Is(err, os.ErrNotExist) {
 		keys := oauth.FindDamage("")
@@ -682,7 +687,7 @@ func (s serviceStatus) print(p *term.Printer) {
 	}
 	switch {
 	case obstacle != nil && !s.SocketAlive:
-		p.Printf("The service is %s. %s\n", p.Red("not running"), obstacle)
+		p.Printf("The service is %s. %s\n", p.Red("not running"), sentence(obstacle.Error()))
 	case gone && s.SocketAlive:
 		p.Printf("The service is %s. It does not start again after a restart of this computer, because its program is %s: %s\nRepair it with: mcpscope service install\n",
 			p.Green("running"), p.Red("gone"), tilde(s.ServiceBinary))
