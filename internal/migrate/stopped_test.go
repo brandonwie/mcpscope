@@ -167,6 +167,13 @@ var restorable = map[string]func(s *sandbox, web string) (id string){
 		s.connect(web, with("notion"))
 		return s.disconnect("web-app", true).BackupID
 	},
+	"disconnect that came back already": func(s *sandbox, web string) string {
+		s.connect(web, with("notion"))
+		s.edit("web-app/.mcp.json", "\n  }\n", ",\n    "+postgresEntry+"\n  }\n") // behind the entries of MCPScope
+		id := s.disconnect("web-app", true).BackupID
+		s.restore(id)
+		return id
+	},
 }
 
 // The files with the access token came back before the lines that hide them from Git, so a stop in

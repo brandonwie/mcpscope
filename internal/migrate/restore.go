@@ -61,7 +61,7 @@ import (
 // file that its owner moved behind a link only loses the entries of MCPScope. Where a link goes back to
 // its place, later work cannot stay: the report names it. It has a sentence for everything that did not
 // go back. A worktree that loses its own entry gets the config of its main repository, when that one is
-// connected.
+// connected. When it left since the change, its entries do not come back with the files.
 //
 // A restore makes a backup of its own first. That one follows the same table: it takes the
 // restore back, so the entry, the files, the servers and the keys come again.
@@ -98,6 +98,7 @@ type restoration struct {
 	globals map[string]takenEntries // by path
 	repos   []restoredRepo
 	served  bool                // MCPScope keeps the files of the folder up to date now
+	leaves  bool                // this is a disconnect with removal, so no entry comes back
 	keeps   map[string][]string // see writer
 	folders []string            // of these repositories and their worktrees
 	files   []*BackedUpItem     // of these folders: they go back
@@ -123,9 +124,6 @@ type restoredRepo struct {
 // Restore takes back the change behind a backup, as the table above says. Everything goes back or
 // nothing: after an error, all is as it was before the restore.
 func Restore(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
 	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
@@ -147,6 +145,9 @@ func Restore(stateDir, backupID string) (*RestoreReport, error) {
 
 // newRestoration returns a restore that has not begun. Its run needs the lock of the settings.
 func newRestoration(stateDir, backupID string) (*restoration, error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
 	rec, err := readReceipt(stateDir, backupID)
 	if err != nil {
 		return nil, err
@@ -307,7 +308,7 @@ func (r *restoration) planGlobals(c *change) error {
 func (r *restoration) apply() error {
 	return inOrder(slices.Concat(
 		[]func() error{r.cleanRepos, r.hideFiles, r.putReceiptsBack}, r.fileSteps(),
-		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.showFiles, r.markRestored},
+		[]func() error{r.putGlobalsBack, r.putKeysBack, r.saveSettings, r.writeEntries, r.cleanStray, r.showFiles, r.markRestored},
 	)...)
 }
 
@@ -373,7 +374,7 @@ func (r *restoration) cleans(dir, agent string) bool {
 	}
 	return !slices.ContainsFunc(r.rec.Items, func(item BackedUpItem) bool {
 		saved, _ := item.content(r.bundle)
-		return item.Kind == "receipt" && renderer.Knows(saved, dir, agent)
+		return item.Kind == "receipt" && !r.isOld(item.repo(), dir) && renderer.Knows(saved, dir, agent)
 	})
 }
 
@@ -452,24 +453,24 @@ func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
 func (r *restoration) putReceiptsBack() error {
-	var saved [][]byte
+	saved := map[string][]byte{} // by the name of the repository
 	for i := range r.rec.Items {
 		if item := &r.rec.Items[i]; item.Kind == "receipt" && item.EntryType == "file" {
 			raw, err := item.content(r.bundle)
 			if err != nil {
 				return err
 			}
-			saved = append(saved, raw)
+			saved[item.repo()] = raw
 		}
 	}
 	for n, repo := range r.repos {
-		name := repo.slug
-		if repo.entry != "" {
-			name = repo.entry
-		}
-		back := func(key, folder string) bool {
+		name := cmp.Or(repo.entry, repo.slug)
+		back := func(from, key, folder string) bool {
 			if folder == "" { // the lines that hide the files
 				return slices.ContainsFunc(repo.folders, func(dir string) bool { p, _, _ := renderer.ExcludeFile(dir, "claude"); return p == key })
+			}
+			if r.isOld(from, folder) { // it is right again when somebody takes that connect back, so only the main folder gets it
+				return from == name && !slices.Contains(repo.folders, folder)
 			}
 			owner := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return slices.Contains(repo.folders, folder) })
 			return n == max(owner, 0) && r.recordGoesBack(key, folder) // of a folder that is gone, the first one knows it
@@ -479,6 +480,13 @@ func (r *restoration) putReceiptsBack() error {
 		}
 	}
 	return nil
+}
+
+// isOld reports whether a saved record of a repository about a folder tells only of a time before the backup. The folder
+// had an entry of its own by then, and this is what its main folder had written there before that.
+func (r *restoration) isOld(repo, folder string) bool {
+	own := connectedAt(r.before, folder)
+	return own != "" && own != repo
 }
 
 // recordGoesBack reports whether a saved record about a folder is right again after the restore, because
@@ -560,6 +568,37 @@ func (r *restoration) writeEntries() error {
 				text, _ := os.ReadFile(a.Path)
 				r.refused(a, renderer.HasToken(text) && !slices.Contains(r.rep.RestoredItems, a.Path))
 			}
+		}
+	}
+	return nil
+}
+
+// cleanStray takes the entries of MCPScope out again that came back with the files although nobody would keep them up to
+// date. A worktree had them from its main repository, and that one left since the change. Or an earlier disconnect left
+// them, and this one is to remove them.
+func (r *restoration) cleanStray() error {
+	dir := realPath(r.rec.RepoPath)
+	if r.rec.RepoPath == "" || r.next == nil || connectedAt(r.next, dir) != "" || renderer.KeptBy(r.next, dir) != "" {
+		return nil
+	}
+	keeper := renderer.KeptBy(r.before, dir)
+	if keeper == "" && !r.leaves {
+		return nil
+	}
+	rep, err := renderer.CleanAgents(r.repos[0].settings, r.repos[0].slug, renderer.Agents, renderer.Options{StateDir: r.state})
+	if err != nil {
+		return err
+	}
+	for _, a := range rep.Actions {
+		switch {
+		case a.Status == "removed":
+			r.rep.RestoredItems = slices.DeleteFunc(r.rep.RestoredItems, func(path string) bool { return path == a.Path })
+			r.report(a.Path, true)
+		case a.Status == "kept", strings.HasPrefix(a.Status, "refused"):
+			r.refused(a, true)
+		}
+		if !r.leaves && (a.Status == "removed" || a.Status == "updated") {
+			r.notes[dir] = fmt.Sprintf("%s belonged to %s, and %s is not connected any more, so its entries did not come back.", renderer.Tilde(dir), keeper, keeper)
 		}
 	}
 	return nil

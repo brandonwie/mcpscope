@@ -103,8 +103,9 @@ func TestARemovalCanBeTakenBack(t *testing.T) {
 				t.Errorf("%+v", rep)
 			}
 			removed := s.tree(s.home)
+			had := regexp.MustCompile(`"had": \[[^]]*\]`) // the name stays there, for what an open Codex saves about the server later
 			for path, text := range removed {
-				if entryOf(name).MatchString(text) {
+				if entryOf(name).MatchString(had.ReplaceAllString(text, "")) {
 					t.Errorf("the server is still in %s:\n%s", path, text)
 				}
 			}

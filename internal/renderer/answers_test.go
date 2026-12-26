@@ -1,6 +1,11 @@
 package renderer
 
 import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,5 +79,91 @@ func TestAnAnswerIsNoEntry(t *testing.T) {
 	r.write(file, changed)
 	if rep, err := Render(r.m, r.opts); err != nil || !rep.Refused || r.read(file) != changed {
 		t.Errorf("somebody changed the entry itself: %+v, %v", rep, err)
+	}
+}
+
+// An agent that is open when a server leaves can save an answer about it after that. Codex does not start with an
+// answer about a server that it does not know. MCPScope said that the file is right, and left it as it was.
+func TestAnAnswerThatComesLate(t *testing.T) {
+	const file, answer = ".codex/config.toml", "\n[mcp_servers.notion.tools.search]\napproval_mode = \"approve\"\n"
+	leave := func(r *sharedRepo) { // MCPScope has no such server any more
+		r.m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+		r.m.Repos["web-app"].Servers["linear"] = manifest.ServerToggle{Enabled: true}
+		delete(r.m.Repos["web-app"].Servers, "notion")
+		delete(r.m.Servers, "notion")
+		r.render(Options{})
+	}
+	forget := func(r *sharedRepo) { r.must(os.RemoveAll(manifest.ReceiptsDir(manifest.DefaultStateDir()))) }
+	withoutCodex := func(r *sharedRepo) {
+		before, repo := *r.m, r.m.Repos["web-app"]
+		before.Repos = maps.Clone(r.m.Repos)
+		repo.Vendors = []string{"claude"}
+		r.m.Repos["web-app"] = repo
+		_, err := RenderChange(&before, r.m, "web-app", Options{})
+		r.must(err)
+	}
+	for name, c := range map[string]struct {
+		before func(r *sharedRepo) // what happened before the answer
+		goes   bool
+	}{
+		"the receipt knows the server": {func(r *sharedRepo) { leave(r); r.render(Options{}) }, true},
+		"an old line in the file names it": {func(r *sharedRepo) {
+			leave(r)
+			forget(r)
+			r.write(file, strings.Replace(r.read(file), "mcp-ids-v1: linear", "mcp-ids-v1: notion, linear", 1))
+		}, true},
+		"the settings know it": {func(r *sharedRepo) {
+			notion := r.m.Servers["notion"]
+			leave(r)
+			forget(r)
+			r.m.Servers["notion"] = notion
+		}, true},
+		"Codex left the repository too": {withoutCodex, true},
+		"Codex left, and the owner has something in the file": {func(r *sharedRepo) {
+			withoutCodex(r)
+			r.write(file, "model = \"o3\"\n")
+		}, true},
+		"Codex left, and Git shares the file": {func(r *sharedRepo) {
+			withoutCodex(r)
+			r.write(file, "model = \"o3\"\n")
+			runGit(r.t, r.dir, "add", file)
+		}, false},
+		"nobody knows the server": {func(r *sharedRepo) { leave(r); forget(r) }, false},
+		"the owner wrote more than an answer": {func(r *sharedRepo) {
+			leave(r)
+			r.write(file, r.read(file)+"[mcp_servers.notion]\nstartup_timeout_sec = 30\n")
+		}, false},
+		"Codex knows the server itself": {func(r *sharedRepo) {
+			leave(r)
+			r.write("../.codex/config.toml", "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n")
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.render(Options{})
+			c.before(r)
+			text, _ := os.ReadFile(filepath.Join(r.dir, file))
+			r.write(file, string(text)+answer)
+			check := r.render(Options{CheckOnly: true})
+			if check.Drifted != c.goes {
+				t.Errorf("the check: %+v", check)
+			}
+			rep := r.render(Options{})
+			if text = []byte(strings.Replace(string(text), "v1: notion, ", "v1: ", 1)); !c.goes {
+				text = append(text, answer...)
+			}
+			if now, err := os.ReadFile(filepath.Join(r.dir, file)); string(now) != string(text) || len(text) == 0 && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the file has %q, want %q, %v", now, text, err)
+			}
+			const note = "it loses what Codex saved about notion after that had left, because Codex does not start with it"
+			if got := slices.ContainsFunc(rep.Actions, func(a Action) bool { return a.Detail == note }); got != c.goes {
+				t.Errorf("the report: %+v", rep)
+			}
+			r.write(file, string(text)+strings.Repeat(answer, map[bool]int{true: 1}[c.goes]))
+			r.clean()
+			if now, _ := os.ReadFile(filepath.Join(r.dir, file)); strings.Contains(string(now), answer) == c.goes {
+				t.Errorf("after the disconnect: %q", now)
+			}
+		})
 	}
 }

@@ -99,8 +99,9 @@ There is no telemetry, no update check and no MCPScope account.
   `~/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist`, or on Linux
   `~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service`. The global configs of
   Claude Code, Codex and Antigravity change only when you ask to remove the old entries,
-  or when you choose your private `~/.claude.json` for a repository whose `.mcp.json` Git
-  tracks. That file then holds the access token too.
+  when you choose your private `~/.claude.json` for a repository whose `.mcp.json` Git
+  tracks, or when you let Codex use the settings of a repository with `mcpscope trust`.
+  That private file then holds the access token too.
 
 Connecting, disconnecting, importing, removing and starting over make a backup first.
 `mcpscope backups` lists them with their IDs. `mcpscope restore <backup-id>`, or `--last`
