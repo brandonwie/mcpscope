@@ -77,8 +77,7 @@ func (r *restoration) restoreServers() error {
 		if err != nil {
 			return fmt.Errorf("the restore failed: %w", err)
 		}
-		r.rep.UndoBackupID = id
-		r.markRestored(len(r.files) == len(r.rec.Items)) // else the rest is still lost
+		r.finish(id, len(r.files) == len(r.rec.Items)) // else the rest is still lost
 		if m, err := manifest.Load(settings); err == nil && connectedAt(m, r.rec.RepoPath) != "" {
 			// The receipts have to know these servers too, because Git can take them away again.
 			opts := renderer.Options{RepoFilter: connectedAt(m, r.rec.RepoPath), EnsureExclude: true, StateDir: r.state}

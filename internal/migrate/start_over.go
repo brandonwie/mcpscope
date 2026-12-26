@@ -67,11 +67,11 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 		}
 	}
 	undo := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, RepoSlug: startOver, ManifestPath: r.rec.ManifestPath}
-	r.rep.UndoBackupID, err = withBackup(r.state, undo, r.captureSettings, func(*change) error { return r.saveSettings() })
+	id, err := withBackup(r.state, undo, r.captureSettings, func(*change) error { return r.saveSettings() })
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.markRestored(true)
+	r.finish(id, true)
 	if len(r.rep.RestoredItems) > 0 {
 		r.noteOldFiles(item.OriginalPath)
 	}

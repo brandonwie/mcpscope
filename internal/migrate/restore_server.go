@@ -84,8 +84,7 @@ func (r serverRestore) run() error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	r.reportAccount()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
@@ -278,9 +277,12 @@ func (r serverRestore) changeKeys() error {
 		uses := keysOf(srv, emptyManifest(r.next.Broker))
 		back = slices.DeleteFunc(saved, func(rec oauth.TokenRecord) bool { return !uses(rec) })
 	}
+	before, _, _ := describe(r.keys.Path())
 	if err := r.keys.Swap(gone, back); err != nil {
 		return fmt.Errorf("cannot write the key store: %w", err)
 	}
+	now, _, _ := describe(r.keys.Path())
+	r.newKeys = !before.sameAs(now)
 	return nil
 }
 

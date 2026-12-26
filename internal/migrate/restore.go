@@ -210,8 +210,7 @@ func (r *restoration) run() error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.rep.UndoBackupID = id
-	r.markRestored(true)
+	r.finish(id, true)
 	for _, where := range r.covered {
 		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
 	}
@@ -755,6 +754,36 @@ func lineSet(text []byte) []string {
 	}
 	slices.Sort(lines)
 	return slices.Compact(lines)
+}
+
+// finish ends a restore whose backup is undo. When nothing had to change, there is no such backup and no mark: to take that
+// restore back would only take away the mark of an earlier one. A change that did not finish gets its mark all the same,
+// because then nobody has to look at it any more.
+func (r *restoration) finish(undo string, whole bool) {
+	r.rep.UndoBackupID = undo
+	if rec, err := readReceipt(r.state, undo); err == nil && !r.newKeys && !rec.changedAnything() {
+		_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo)) // one that stays does no harm
+		r.rep.UndoBackupID, r.rep.RestoredItems, r.rep.RemovedPaths = "", []string{}, []string{}
+		if r.rec.Finished() {
+			return
+		}
+	}
+	r.markRestored(whole)
+}
+
+// changedAnything reports whether something is not as it was before the change. The records about the entries of MCPScope
+// do not count, because they say nothing to anybody else.
+func (rec *BackupRecord) changedAnything() bool {
+	return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool {
+		switch item.Kind {
+		case "receipt":
+			return false
+		case "manifest", "vault": // nobody notes what a change writes there: see change
+			now, _, err := describe(realPath(item.OriginalPath))
+			return err != nil || !item.file().sameAs(now)
+		}
+		return item.touched()
+	})
 }
 
 // markRestored notes for the list of backups that this one is restored, unless something of it is still to restore. That
