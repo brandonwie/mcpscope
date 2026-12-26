@@ -94,4 +94,16 @@ func TestVerifyNamesTheConflictsBehindItsTexts(t *testing.T) {
 	if !strings.Contains(string(out), `"conflicts":[]`) {
 		t.Errorf("a list that is empty is still a list: %s", out)
 	}
+
+	// Codex gets notion from nobody when it does not start.
+	real, err := filepath.EvalSymlinks(filepath.Join(home, "web-app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(home, "web-app", ".codex", "config.toml"), "[mcp_servers.notion]\nurl = \"http://127.0.0.1:18787/mcp/r/web-app/s/notion\"\n")
+	write(filepath.Join(home, ".codex", "config.toml"), "[projects.\""+real+"\"]\ntrust_level = \"trusted\"\n[mcp_servers.notion]\ncommand = \"notion-mcp\"\n")
+	rep := verify("web-app", "notion")
+	if got, want := kinds(rep), []string{"codex codex_does_not_start"}; !slices.Equal(got, want) || !slices.ContainsFunc(rep.Failures, func(text string) bool { return strings.HasPrefix(text, "Codex does not start in ") }) {
+		t.Errorf("notion: got %q, want %q: %q", got, want, rep.Failures)
+	}
 }

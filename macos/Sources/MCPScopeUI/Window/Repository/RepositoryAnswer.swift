@@ -41,6 +41,8 @@ extension AppStore {
         if item.missesConfigFiles {
             // MCPScope has left some of them alone, and a second try would end the same way.
             line.repair = refusedFiles[slug]?.isEmpty == false ? .review : .rewriteFiles
+        } else {
+            line.repair = item.tokenRepair
         }
         line.button = line.repair?.title
         return line

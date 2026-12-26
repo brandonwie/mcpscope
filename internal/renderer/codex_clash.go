@@ -14,34 +14,20 @@ import (
 // A clash that was there before the change does not stop it, and settings that MCPScope cannot read
 // do not either.
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
-	path := opts.forAllWork("codex")
-	own, err := opts.codexServers()
-	if err != nil {
-		return nil
-	}
 	var clashes []Action
-	was, will := codexForms(before, slug), codexForms(after, slug)
-	for _, name := range sortedKeys(will) {
-		form := codexForm(own[name])
-		if form == "" || form == will[name] || was[name] == will[name] {
+	path, was := opts.forAllWork("codex"), codexForms(before, slug)
+	own, _ := codexServers(path)
+	for _, c := range own.against(codexForms(after, slug)) {
+		if was[c.Server] == c.Ours {
 			continue
 		}
 		clashes = append(clashes, Action{
 			Repo: slug, Vendor: "codex", Path: path, Status: "refused_foreign",
-			Detail: "it has " + form + " for " + name + ", and MCPScope has " + will[name] + " for it. Codex does not start in a folder with both",
-			Repair: "codex mcp remove " + name,
+			Detail: "it has " + c.Own + " for " + c.Server + ", and MCPScope has " + c.Ours + " for it. Codex does not start in a folder with both",
+			Repair: RemoveFromCodex(c),
 		})
 	}
 	return clashes
-}
-
-// codexServers returns the servers in the settings that Codex has for every folder.
-func (o Options) codexServers() (map[string]any, error) {
-	raw, err := readFile(o.forAllWork("codex"))
-	if err != nil {
-		return nil, err
-	}
-	return CodexServerTables(string(raw))
 }
 
 // codexForms tells what the tables have that MCPScope writes for Codex in a repository.
