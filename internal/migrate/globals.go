@@ -412,27 +412,33 @@ func (c *change) editGlobal(path string, edit func(now []byte) ([]byte, error)) 
 // the edit starts again from the new text. The text is nil without a file: edit can make one, and it can
 // take one away. The file gets the given mode, and 0 keeps the one that it has.
 func (c *change) editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, error)) error {
-	return renderer.Again(func() error {
-		file, now, err := describe(realPath(path)) // a write must not replace a link of the owner
-		if err != nil {
-			return err
-		}
-		switch file.EntryType {
-		case "dir":
-			return fmt.Errorf("%w: a folder is in its place", errNoGlobal)
-		case "symlink":
-			return fmt.Errorf("%w: it is a link to a file that is gone", errNoGlobal)
-		}
-		next, err := edit(now)
-		if err != nil {
-			return err
-		}
-		return c.replace(file, now, next, mode)
-	})
+	return renderer.Again(func() error { return c.editFileOnce(path, mode, nil, edit) })
+}
+
+func (c *change) editFileOnce(path string, mode os.FileMode, ready func() error, edit func(now []byte) ([]byte, error)) error {
+	file, now, err := describe(realPath(path)) // a write must not replace a link of the owner
+	if err != nil {
+		return err
+	}
+	switch file.EntryType {
+	case "dir":
+		return fmt.Errorf("%w: a folder is in its place", errNoGlobal)
+	case "symlink":
+		return fmt.Errorf("%w: it is a link to a file that is gone", errNoGlobal)
+	}
+	next, err := edit(now)
+	if err != nil {
+		return err
+	}
+	return c.replaceWith(file, now, next, mode, ready)
 }
 
 // replace writes a new text for a file, unless it has that already. file says how it is now.
 func (c *change) replace(file BackedUpItem, now, next []byte, mode os.FileMode) error {
+	return c.replaceWith(file, now, next, mode, nil)
+}
+
+func (c *change) replaceWith(file BackedUpItem, now, next []byte, mode os.FileMode, ready func() error) error {
 	keep := mode == 0
 	if keep {
 		mode = os.FileMode(file.Mode)
@@ -443,7 +449,9 @@ func (c *change) replace(file BackedUpItem, now, next []byte, mode os.FileMode) 
 	if sameText(now, next) && (next == nil || keep || mode == os.FileMode(file.Mode)) {
 		return nil
 	}
-	return c.options().ReplaceFile(file.OriginalPath, now, next, mode)
+	opts := c.options()
+	opts.Ready = ready
+	return opts.ReplaceFile(file.OriginalPath, now, next, mode)
 }
 
 // WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved

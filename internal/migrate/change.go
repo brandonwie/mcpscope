@@ -492,13 +492,17 @@ func (c *change) goBack(item *BackedUpItem) error {
 // putBack makes a path what a backup has. now says what is there, and text what a file has then. For a folder or a link
 // that has to go first. It is a write of its own, because the second one can fail.
 func (c *change) putBack(path string, saved *BackedUpItem, text []byte, bundle string, now BackedUpItem) error {
+	return c.putBackGuarded(path, saved, text, bundle, now, nil)
+}
+
+func (c *change) putBackGuarded(path string, saved *BackedUpItem, text []byte, bundle string, now BackedUpItem, ready func() error) error {
 	if now.EntryType != "absent" && (saved.EntryType == "dir" || saved.EntryType == "symlink") {
 		none := &BackedUpItem{EntryType: "absent", OriginalPath: saved.OriginalPath}
-		if err := c.put(path, none, nil, func() error { return none.putBack(bundle, now) }); err != nil {
+		if err := c.put(path, none, nil, func() error { return none.putBackWith(bundle, now, ready) }); err != nil {
 			return err
 		}
 	}
-	return c.put(path, saved, text, func() error { return saved.putBack(bundle, now) })
+	return c.put(path, saved, text, func() error { return saved.putBackWith(bundle, now, ready) })
 }
 
 // isBack reports whether a path is as the backup has it. Of a global agent config only the servers count, or how
@@ -525,8 +529,17 @@ func (item *BackedUpItem) isBack(bundle string) bool {
 
 // putBack makes a path what it was. now says what is there. A folder or a link only comes where nothing is.
 func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
+	return item.putBackWith(bundle, now, nil)
+}
+
+func (item *BackedUpItem) putBackWith(bundle string, now BackedUpItem, ready func() error) error {
 	switch item.EntryType {
 	case "absent":
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
 		return item.remove(now)
 	case "file":
 		if now.EntryType == "dir" {
@@ -540,13 +553,26 @@ func (item *BackedUpItem) putBack(bundle string, now BackedUpItem) error {
 		if mode == 0 {
 			mode = 0o600
 		}
+		if ready != nil {
+			return renderer.Options{Ready: ready}.WriteFile(item.OriginalPath, raw, mode, now.EntryType == "absent")
+		}
 		if now.EntryType == "absent" {
 			return renderer.NewFile(item.OriginalPath, raw, mode)
 		}
 		return writePrivateFile(item.OriginalPath, raw, mode)
 	case "dir":
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
 		return copyDir(filepath.Join(bundle, item.SnapshotRel), item.OriginalPath)
 	case "symlink":
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
 		if err := os.MkdirAll(filepath.Dir(item.OriginalPath), 0o700); err != nil {
 			return err
 		}

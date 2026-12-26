@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -117,6 +118,7 @@ type restoration struct {
 	toMain  *handBack           // of a worktree whose entry goes away
 	changed map[string]string   // what somebody had changed in the entries of MCPScope, by path
 	newKeys bool                // the key store has others now, which no backup of a restore notes
+	watches map[string]gitrepo.IndexWatch
 }
 
 // restoredRepo is a repository whose config files go back.

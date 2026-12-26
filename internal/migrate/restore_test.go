@@ -538,3 +538,44 @@ func TestARestoreOfAMoveLeavesTheEntriesBehindTheLinks(t *testing.T) {
 		t.Errorf("%q", rep.Skipped)
 	}
 }
+
+// Switching to a branch that tracks .mcp.json during a restore of a disconnect must not write
+// MCPScope's access token into the tracked file.
+func TestRestoreRefusesTrackedFileAfterBranchSwitch(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.git(web, "checkout", "-q", "-b", "tracked")
+	tracked := `{"branch":"tracked","mcpServers":{` + postgresEntry + `}}` + "\n"
+	s.write(filepath.Join(web, ".mcp.json"), tracked)
+	s.git(web, "add", ".mcp.json")
+	s.git(web, "commit", "-q", "-m", "track mcp")
+	s.git(web, "checkout", "-q", "main")
+
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+	disc := s.disconnect("web-app", true)
+
+	// Switch to the tracked branch right before putFileBack runs (step 3 in restoration.apply).
+	oldStep := atStep
+	defer func() { atStep = oldStep }()
+	switched := false
+	atStep = func(n int) error {
+		if n == 3 && !switched {
+			switched = true
+			s.git(web, "checkout", "-q", "-f", "tracked")
+		}
+		return nil
+	}
+	rep := s.restore(disc.BackupID)
+	if !switched {
+		t.Fatal("checkout hook did not fire")
+	}
+	if got := s.read(filepath.Join(web, ".mcp.json")); got != tracked {
+		t.Fatalf("tracked .mcp.json was modified during restore: got %q, want %q", got, tracked)
+	}
+	if !slices.ContainsFunc(rep.Skipped, func(note string) bool {
+		return strings.Contains(note, "Git shares") || strings.Contains(note, "Git tracks")
+	}) {
+		t.Errorf("expected refusal note in Skipped, got %q", rep.Skipped)
+	}
+}

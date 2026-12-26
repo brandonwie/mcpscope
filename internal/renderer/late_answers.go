@@ -71,28 +71,43 @@ func lateNote(late map[string]bool) string {
 func (r *reconciler) dropLateAnswers(dir string) error {
 	rel := agentFiles["codex"][0]
 	path := filepath.Join(dir, rel)
-	old, _ := readFile(path)
-	doc, err := parseCodex(string(old))
-	if err != nil {
-		return nil
-	}
-	late := r.lateAnswers(doc, receipt{})
-	if len(late) == 0 {
-		return nil
-	}
-	fi, err := os.Lstat(path)
-	if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) || r.lock != "" || IsGitTracked(dir, rel) {
-		return nil
-	}
-	var next []byte
-	if text := doc.without(late); strings.TrimSpace(text) != "" {
-		next = []byte(text)
-	}
-	out := *r
-	out.clean = true // nothing of MCPScope is in the file after that
-	err = out.apply("codex", path, path, old, next, receipt{Mode: uint32(fi.Mode().Perm())}, false, lateNote(late))
-	if err == nil && next == nil && !r.DryRun && !r.CheckOnly {
-		err = removeEmpty(filepath.Dir(path))
-	}
-	return err
+	first := true
+	return Again(func() error {
+		if !first {
+			r.settleRetry(dir)
+		}
+		first = false
+		if r.lock != "" {
+			return nil
+		}
+		old, _ := readFile(path)
+		doc, err := parseCodex(string(old))
+		if err != nil {
+			return nil
+		}
+		late := r.lateAnswers(doc, receipt{})
+		if len(late) == 0 {
+			return nil
+		}
+		fi, err := os.Lstat(path)
+		if link, _ := above(dir, rel); err != nil || link || !fi.Mode().IsRegular() || SameFolder(path, r.forAllWork("codex")) {
+			return nil
+		}
+		git := r.askGit(dir)
+		git.open.Wait()
+		if git.sharedErr != nil || git.shares("codex") {
+			return nil
+		}
+		var next []byte
+		if text := doc.without(late); strings.TrimSpace(text) != "" {
+			next = []byte(text)
+		}
+		out := *r
+		out.clean = true // nothing of MCPScope is in the file after that
+		err = out.apply("codex", path, path, old, next, receipt{Mode: uint32(fi.Mode().Perm())}, false, lateNote(late))
+		if err == nil && next == nil && !r.DryRun && !r.CheckOnly {
+			err = removeEmpty(filepath.Dir(path))
+		}
+		return err
+	})
 }

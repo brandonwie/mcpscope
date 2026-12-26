@@ -53,22 +53,52 @@ func (r *reconciler) attach(wt, v string) (err error) {
 			return r.cleanMoved(wt, v, path)
 		}
 	}
-	switch v {
-	case "claude":
-		err = r.attachClaude(wt)
-	case "codex":
-		err = Again(func() error { return r.attachCodex(wt) })
-	case "agy":
-		err = Again(func() error { return r.attachAGY(wt) })
-	case "opencode":
-		err = r.attachOpenCode(wt)
-	default:
-		return fmt.Errorf("unsupported vendor %q", v)
+	if r.begins {
+		return r.attachOnce(wt, v)
+	}
+	before := len(r.report.Actions)
+	var committed []Action
+	first := true
+	err = Again(func() error {
+		if !first {
+			for _, a := range r.report.Actions[before:] {
+				if a.changed() {
+					committed = append(committed, a)
+				}
+			}
+			r.report.Actions = r.report.Actions[:before]
+			r.unlinked = false
+			r.settleRetry(wt)
+		}
+		first = false
+		return r.attachOnce(wt, v)
+	})
+	for _, a := range committed {
+		if i := slices.IndexFunc(r.report.Actions[before:], func(b Action) bool { return b.Path == a.Path && b.Status == "unchanged" }); i >= 0 {
+			r.report.Actions[before+i] = a
+		} else if !slices.ContainsFunc(r.report.Actions[before:], func(b Action) bool { return b.Path == a.Path }) {
+			r.report.Actions = append(r.report.Actions, a)
+		}
 	}
 	if r.unlinked && r.files[filepath.Join(wt, agentFiles[v][0])].Gone != "" { // no file came in its place
 		err = errors.Join(err, r.relink(v, wt))
 	}
 	return err
+}
+
+func (r *reconciler) attachOnce(wt, v string) error {
+	switch v {
+	case "claude":
+		return r.attachClaude(wt)
+	case "codex":
+		return r.attachCodex(wt)
+	case "agy":
+		return r.attachAGY(wt)
+	case "opencode":
+		return r.attachOpenCode(wt)
+	default:
+		return fmt.Errorf("unsupported vendor %q", v)
+	}
 }
 
 // place is what stands where the config of an agent belongs.
@@ -447,18 +477,19 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return Again(func() error {
-		sum, err := TreeDigest(b3Plugin)
-		if err != nil {
-			return err
-		}
-		return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error {
-			return RemoveFolder(b3Plugin, func(folder string) error {
-				if now, err := TreeDigest(folder); err != nil || now != sum { // the backup does not have that
-					return errors.Join(ErrFileChanged, err)
-				}
-				return nil
-			})
+	sum, err := TreeDigest(b3Plugin)
+	if err != nil {
+		return err
+	}
+	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error {
+		return RemoveFolder(b3Plugin, func(folder string) error {
+			if r.gitChanged(wt) {
+				return ErrFileChanged
+			}
+			if now, err := TreeDigest(folder); err != nil || now != sum { // the backup does not have that
+				return errors.Join(ErrFileChanged, err)
+			}
+			return nil
 		})
 	})
 }
@@ -687,6 +718,9 @@ func (r *reconciler) gatewayName() []string {
 func (r *reconciler) unlink(v, wt, dir string) (ok bool, err error) {
 	if r.DryRun || r.CheckOnly {
 		return true, nil
+	}
+	if r.gitChanged(wt) {
+		return false, ErrFileChanged
 	}
 	key := filepath.Join(wt, agentFiles[v][0])
 	rec := r.files[key]
