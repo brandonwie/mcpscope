@@ -62,7 +62,7 @@ func TestTheNextCommandAfterAStop(t *testing.T) {
 	stopChange(t, id)
 	note, way := "The last change of ~/mobile-app was stopped in the middle, and since then this is gone: the server notion in ~/mobile-app/.mcp.json.", "Take it back with: mcpscope restore "+id
 	for _, line := range commands {
-		if out := health(line); strings.Count(out, note) != 1 || strings.Count(out, way) != 1 {
+		if out := health(line); strings.Count(out, note) != 1 || strings.Count(out, way) != 1 || strings.Count(out, "mcpscope restore "+id) != 1 {
 			t.Errorf("%s does not say it once: %s", line, out)
 		}
 	}
@@ -70,6 +70,9 @@ func TestTheNextCommandAfterAStop(t *testing.T) {
 		if out := succeeds(t, line); strings.Contains(out, "stopped") {
 			t.Errorf("%s is about something else: %s", line, out)
 		}
+	}
+	if out := health("audit mobile-app --json"); !strings.Contains(out, note) || !strings.Contains(out, way) {
+		t.Error(out)
 	}
 	if out := health("doctor --json"); !strings.Contains(out, `"name": "change.stopped",`+"\n"+`      "status": "warn"`) {
 		t.Error(out)

@@ -123,19 +123,17 @@ func setupAudit(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		var about []string
 		if target != "" {
 			if target, err = auditFolder(m, target); err != nil {
 				return err
 			}
-			about = append(about, target)
 		}
 		rep, err := audit.Run(audit.Options{RepoPath: target, Manifest: m})
 		if err != nil {
 			return err
 		}
 		audit.AddBlockedFiles(rep, m)
-		gone := migrate.AddLost(rep, m, target == "")
+		gone := migrate.AddLost(rep, m, target == "", migrate.UnfinishedChanges("", *path)...)
 		if *asJSON {
 			return printJSON(rep)
 		}
@@ -162,7 +160,6 @@ func setupAudit(fs *flag.FlagSet) action {
 			list(r.Conflicts)
 		}
 		list(gone)
-		sayUnfinished(manifest.DefaultStateDir(), *path, about...)
 		p.Printf("%s, %s.\n", count(rep.Summary.CriticalCount, "problem", "problems"), count(rep.Summary.WarningCount, "warning", "warnings"))
 		return nil
 	}

@@ -334,8 +334,11 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 // AddLost adds the lost servers to the review of their repository, and what MCPScope left in a folder that is not connected
 // any more. all says that the review is about every repository. Then it returns those of a folder that the review leaves
 // out, because it is gone or not connected.
-func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+func AddLost(rep *audit.Report, m *manifest.Manifest, all bool, unfinished ...Unfinished) (gone []audit.ShadowConflict) {
 	var found []audit.ShadowConflict
+	for _, u := range unfinished {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: u.RepoPath, Message: u.Note, Remediation: u.Repair})
+	}
 	for _, lost := range Lost(m, "") {
 		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair})
 	}

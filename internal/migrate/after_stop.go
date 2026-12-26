@@ -395,7 +395,10 @@ func LostSinceStop(stateDir string) (list []LostServers) {
 		folders = append(folders, rec.RepoPath)
 		stops, _ := stoppedChanges(stateDir, rec.ManifestPath, rec.RepoPath) // the next change says when nobody can take them back
 		for _, s := range stops {
-			if gone := slices.Concat(s.gone, s.away); len(gone) > 0 {
+			// UnfinishedChanges already names what the command took, including possible 0.3 prunes.
+			// Here the owner needs to hear about files that somebody else took after the stop.
+			gone := slices.DeleteFunc(slices.Clone(s.away), func(name string) bool { return slices.Contains(s.maybe, name) })
+			if len(gone) > 0 {
 				note := fmt.Sprintf("%s: %sand since then this is gone: %s.", renderer.Tilde(rec.RepoPath), stoppedNote, inWords(gone))
 				repair := fmt.Sprintf("`mcpscope restore %s` takes that change back, and brings it back or says where a copy is. To go on without it: `mcpscope backups delete %s --confirm lost`.", s.rec.ID, s.rec.ID)
 				list = append(list, LostServers{rec.RepoPath, note, repair})
