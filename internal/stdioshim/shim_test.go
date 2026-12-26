@@ -608,34 +608,33 @@ done`
 		ended <- Run(ctx, Options{Repo: "r", Server: "playwright", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script}}, in, send)
 		send.Close()
 	}()
-	go func() {
-		for _, msg := range []string{
-			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
-			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"count"}}`,
-			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export"}}`,
-			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"count"}}`,
-		} {
-			fmt.Fprintln(write, msg)
-		}
-	}()
 	lines := bufio.NewScanner(out)
-	answers := map[string]string{}
-	for len(answers) < 4 && lines.Scan() {
-		var msg struct{ ID json.RawMessage }
-		if json.Unmarshal(lines.Bytes(), &msg) == nil && len(msg.ID) > 0 {
-			answers[string(msg.ID)] = lines.Text()
+	ask := func(id, msg string) string {
+		t.Helper()
+		if _, err := fmt.Fprintln(write, msg); err != nil {
+			t.Fatalf("write %s: %v", id, err)
 		}
+		for lines.Scan() {
+			var got struct{ ID json.RawMessage }
+			if json.Unmarshal(lines.Bytes(), &got) == nil && string(got.ID) == id {
+				return lines.Text()
+			}
+		}
+		t.Fatalf("no answer for %s: %v", id, lines.Err())
+		return ""
 	}
-	if !strings.Contains(answers["2"], `"n":1`) {
-		t.Errorf("first count: %s", answers["2"])
+	ask("1", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
+	if got := ask("2", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"count"}}`); !strings.Contains(got, `"n":1`) {
+		t.Errorf("first count: %s", got)
 	}
 	const want = "MCPScope: The answer of playwright has more than 16 MB. Ask for less"
-	if !strings.Contains(answers["3"], want) {
-		t.Errorf("oversized answer: %s, want %q", answers["3"], want)
+	if got := ask("3", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export"}}`); !strings.Contains(got, want) {
+		t.Errorf("oversized answer: %s, want %q", got, want)
 	}
-	if !strings.Contains(answers["4"], `"n":2`) {
-		t.Errorf("server restarted after oversized answer: %s", answers["4"])
+	if got := ask("4", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"count"}}`); !strings.Contains(got, `"n":2`) {
+		t.Errorf("server restarted after oversized answer: %s", got)
 	}
+	_ = write.Close()
 	cancel()
 	go io.Copy(io.Discard, out)
 	<-ended
