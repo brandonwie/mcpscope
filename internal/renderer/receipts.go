@@ -105,7 +105,7 @@ type reconciler struct {
 	settings          *JSONDoc        // Claude Code's own, as they were at first
 	lock              string          // of a Git command that still changes the folder
 	unlinked          bool            // an old link is gone, and the files in its place have to come
-	seenNow           []string        // files of the owner that Git saw before hide added its first line
+	seenNow           []ownFile       // see ownFiles
 	exposed           map[string]bool // those that are hidden now
 	way, effect       string          // see wayOut
 	begins            bool            // see Begin
@@ -193,8 +193,8 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
-	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
-		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
+	if note := r.exposedNote(); note != "" {
+		_ = r.action("all", r.root, "hidden", note)
 	}
 	if !r.clean {
 		return nil
@@ -211,7 +211,10 @@ func (r *reconciler) run() (retErr error) {
 	r.agents = slices.DeleteFunc(slices.Clone(r.agents), func(v string) bool { // one line hides the files of all folders
 		return slices.ContainsFunc(folders, func(dir string) bool { return r.leaves(dir, v) })
 	})
-	return r.unhide()
+	if err := r.unhide(); err != nil {
+		return err
+	}
+	return r.tellHidden(folders)
 }
 
 func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Leave(dir, v) }
@@ -361,10 +364,11 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][
 				r.files[key] = rec
 				continue
 			}
-			if err := r.AddExcludeLines(key, rec.Lines...); err != nil {
+			lines := LinesFor(m, slug, r.root, rec.Lines)
+			if err := r.AddExcludeLines(key, lines...); err != nil {
 				return err
 			}
-			r.note(key, rec.Lines...)
+			r.note(key, lines...)
 		}
 	}
 	if name != slug { // what is about another repository keeps its name: see foreign

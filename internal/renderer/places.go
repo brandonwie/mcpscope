@@ -133,13 +133,23 @@ func SharedInGit(dir, agent string) (path, why string) {
 }
 
 // UsesClaudeSettings reports whether the entries for a folder of a repository are in Claude Code's
-// own settings, because Git sees the .mcp.json there.
+// own settings, because Git sees the .mcp.json there. Without the line that hides it, MCPScope writes none: see hidesOther.
 func UsesClaudeSettings(repo manifest.RepoConfig, dir string) bool {
 	if !repo.ClaudeLocalFallback {
 		return false
 	}
-	shared, _ := SharedInGit(dir, "claude")
-	return shared != ""
+	if shared, _ := SharedInGit(dir, "claude"); shared != "" {
+		return true
+	}
+	path, line, err := ExcludeFile(dir, "claude")
+	text, _ := os.ReadFile(ConfigFile(dir, "claude"))
+	return err == nil && len(linesIn(path, []string{line})) == 0 && !HasToken(text)
+}
+
+// HidesOther returns a function that says why MCPScope cannot write the config of an agent into a folder of a repository,
+// although Git does not share or see it there: see hidesOther.
+func HidesOther(m *manifest.Manifest, slug string) (why func(dir, agent string) string) {
+	return lookAt(m, slug, Options{}).otherReason
 }
 
 // sharedFiles returns the config files of all agents that Git shares in a folder.

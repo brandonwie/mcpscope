@@ -508,7 +508,7 @@ func TestPlainCommandsWithoutTheReceipts(t *testing.T) {
 // leftOf returns what a report says about files that are not clean.
 func leftOf(rep *Report) (left []Action) {
 	for _, a := range rep.Actions {
-		if a.Status != "removed" && a.Status != "updated" {
+		if a.Status != "removed" && a.Status != "updated" && a.Status != "hidden" { // that is about a file of the owner
 			left = append(left, a)
 		}
 	}

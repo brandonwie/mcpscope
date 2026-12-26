@@ -72,7 +72,7 @@ type place struct {
 	link    bool   // a link that MCPScope may replace
 	legacy  bool   // a link that an old version made
 	tracked bool   // Git shares the file
-	seen    string // why Git sees it: it shares the file, or a rule shows it in spite of hide
+	seen    string // why MCPScope cannot hide it: Git shares the file, a rule shows it, or see hidesOther
 	blocked bool   // MCPScope must leave it alone, and the report says why if that matters
 }
 
@@ -116,7 +116,9 @@ func (r *reconciler) look(v, wt, top, part string) (at place, err error) {
 	if at.tracked, err = git.shares(v), git.sharedErr; at.tracked {
 		at.seen = trackedReason
 	} else if err == nil && !r.clean {
-		at.seen, err = seenReason(git.seen[v]), git.seenErr
+		if at.seen, err = seenReason(git.seen[v]), git.seenErr; err == nil && at.seen == "" {
+			at.seen = r.otherReason(wt, v)
+		}
 	}
 	if err != nil {
 		if _, e := gitrepo.Locate(wt); !errors.Is(e, gitrepo.ErrNotGit) && !errors.Is(e, os.ErrNotExist) {

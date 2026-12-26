@@ -159,7 +159,8 @@ func Exposes(dir, agent string, text []byte) string {
 }
 
 // hide keeps the config of an agent out of Git. It remembers the line when it was not there: every
-// other one belongs to the owner.
+// other one belongs to the owner. When a rule hides the file already, and the line would hide one of
+// the owner in another worktree, that line does not come: see hidesOther.
 func (r *reconciler) hide(wt, v string) error {
 	if !r.EnsureExclude {
 		return nil
@@ -169,7 +170,17 @@ func (r *reconciler) hide(wt, v string) error {
 		return err
 	}
 	hidden := len(linesIn(path, []string{line})) > 0
-	r.expose(filepath.Join(wt, agentFiles[v][0]), hidden)
+	if !hidden {
+		if git := r.askGit(wt); r.hidesOther(wt, v) != "" {
+			git.open.Wait()
+			hidden = !git.unhidden[v]
+		}
+		if hidden {
+			line = TempLine // the rule can be for the name of the file alone
+		} else {
+			r.expose(v)
+		}
+	}
 	if r.DryRun || r.CheckOnly {
 		return nil
 	}
@@ -188,45 +199,158 @@ func (r *reconciler) hide(wt, v string) error {
 	return err
 }
 
-// expose notes a file of the owner that Git sees until now: see lost. All folders of a repository share the
-// lines, so the first one that is missing is the last moment to ask Git about all of them.
-func (r *reconciler) expose(path string, hidden bool) {
-	if !hidden && r.seenNow == nil {
-		r.seenNow, r.exposed = []string{}, map[string]bool{}
-		for _, dir := range Folders(r.m, r.slug) { // also those that the caller leaves out: see Options.New
-			var own []string
-			for _, v := range Agents {
-				rec := r.files[filepath.Join(dir, agentFiles[v][0])]
-				made := rec.SHA != "" && rec.Preimage == "" && len(rec.Passthrough) == 0 // by MCPScope, and nothing else is in it
-				if fi, err := os.Lstat(filepath.Join(dir, agentFiles[v][0])); err == nil && fi.Mode().IsRegular() && !made {
-					own = append(own, agentFiles[v][0])
-				}
+// ownFile is a file of the owner that Git sees until the line for an agent hides it: see lost.
+type ownFile struct {
+	agent, path string
+	kept        bool // the receipts know the servers in it
+	elsewhere   bool // in a worktree where nobody connected the agent
+}
+
+// ownFiles finds these files. All worktrees of a repository share the lines, so it looks at all of them. The first
+// line that is missing is the last moment for that.
+func (r *reconciler) ownFiles() []ownFile {
+	if r.seenNow != nil {
+		return r.seenNow
+	}
+	r.seenNow, r.exposed = []ownFile{}, map[string]bool{}
+	folders := Folders(r.m, r.slug) // also those that the caller leaves out: see Options.New
+	place, err := gitrepo.Locate(r.root)
+	way, errWay := place.Below(r.root) // an old entry can be a folder below a worktree
+	if own := finder(folders); err == nil && errWay == nil {
+		for _, wt := range append(gitrepo.Worktrees(place.Common), gitrepo.Worktree{Folder: place.Main}) {
+			dir := filepath.Join(wt.Folder, way)
+			if wt.Folder != "" && own(dir) == "" && SameFolder(commonDir(wt.Folder), place.Common) && !wt.BeingMade() {
+				folders = append(folders, dir)
 			}
-			if len(own) == 0 {
-				continue
-			}
-			seen, _ := gitrepo.Untracked(dir, own...)
-			for _, rel := range own {
-				if slices.Contains(seen, rel) {
-					r.seenNow = append(r.seenNow, filepath.Join(dir, rel))
+		}
+	}
+	keep := map[string]func(dir string) string{}
+	for slug := range r.m.Repos {
+		keep[slug] = finder(Folders(r.m, slug))
+	}
+	for _, dir := range folders {
+		there := slices.DeleteFunc(slices.Collect(maps.Values(hiddenFiles)), func(file string) bool {
+			_, err := os.Lstat(filepath.Join(dir, file))
+			return err != nil
+		})
+		if len(there) == 0 {
+			continue // as nearly always
+		}
+		seen, _ := gitrepo.Untracked(dir, there...)
+		for _, v := range Agents {
+			keeps := func(slug string) bool { return slices.Contains(r.m.Repos[slug].Vendors, v) && keep[slug](dir) != "" }
+			kept := slices.ContainsFunc(sortedKeys(keep), keeps)
+			for _, file := range seen {
+				f := ownFile{agent: v, path: filepath.Join(dir, file), kept: kept && file == agentFiles[v][0], elsewhere: !kept}
+				if strings.HasPrefix(file+"/", hiddenFiles[v]+"/") && r.isOwn(f) {
+					r.seenNow = append(r.seenNow, f)
 				}
 			}
 		}
 	}
-	if slices.Contains(r.seenNow, path) {
-		r.exposed[path] = true
+	return r.seenNow
+}
+
+// isOwn reports whether such a file has something of the owner. When only its text can tell that, the access token in it
+// counts more. The report about a link in the place of a config file says itself what goes away.
+func (r *reconciler) isOwn(f ownFile) bool {
+	if rec := r.files[f.path]; rec.SHA != "" {
+		return rec.Preimage != "" || len(rec.Passthrough) > 0
+	}
+	fi, err := os.Lstat(f.path)
+	text, _ := os.ReadFile(f.path)
+	return err == nil && (fi.Mode().IsRegular() || f.elsewhere) && !traced(f.agent, f.path, text)
+}
+
+// hidesOther names a file of the owner that Git would not see any more either when it gets the line for an agent in a
+// folder. Then it could replace or delete that file without a question, in a worktree where nobody connected the agent.
+// It is "" when there is none, or when the line is there already.
+func (r *reconciler) hidesOther(wt, v string) string {
+	path, line, err := ExcludeFile(wt, v)
+	if err != nil || len(linesIn(path, []string{line})) > 0 {
+		return ""
+	}
+	for _, f := range r.ownFiles() {
+		if f.agent == v && f.elsewhere {
+			return f.path
+		}
+	}
+	return ""
+}
+
+// otherReason says why MCPScope does not write its access token into the config of an agent then. An access token that
+// is in the file already counts more.
+func (r *reconciler) otherReason(wt, v string) string {
+	git, other := r.askGit(wt), r.hidesOther(wt, v)
+	if git.open.Wait(); other == "" || !git.unhidden[v] || r.hasInside(filepath.Join(wt, agentFiles[v][0]), r.accessToken()) {
+		return ""
+	}
+	return "MCPScope cannot hide this file from Git without hiding your " + Tilde(other) + " too, and then Git could replace or delete that one without a question"
+}
+
+// LinesFor returns those of some lines for a folder of a repository that hide no file of the owner in another worktree.
+func LinesFor(m *manifest.Manifest, slug, dir string, lines []string) []string {
+	why := HidesOther(m, slug)
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return slices.ContainsFunc(Agents, func(v string) bool {
+			_, its, err := ExcludeFile(dir, v)
+			return err == nil && its == line && why(dir, v) != ""
+		})
+	})
+}
+
+// WatchOwn looks which files of the owner Git sees now in the worktrees of a repository. After a change, the function that
+// it returns says which of them Git can replace from then on, as the report of a Render does, or "".
+func WatchOwn(m *manifest.Manifest, slug string, opts Options) (note func() string) {
+	r := lookAt(m, slug, opts)
+	_, _, _ = r.loadReceipts() // when nobody can read them, the change says so
+	r.ownFiles()
+	return func() string {
+		_, _, _ = r.loadReceipts()
+		for _, f := range r.seenNow {
+			seen, err := gitrepo.Untracked(filepath.Dir(f.path), filepath.Base(f.path))
+			r.exposed[f.path] = err == nil && len(seen) == 0 && r.isOwn(f)
+		}
+		return r.exposedNote()
 	}
 }
 
-func exposedNote(paths []string) string {
-	files, these, them := []string{}, "that file", "it"
-	for _, path := range paths {
-		files = append(files, Tilde(path))
+// expose notes that Git does not see the files behind the line for an agent any more.
+func (r *reconciler) expose(v string) {
+	for _, f := range r.ownFiles() {
+		if f.agent == v {
+			r.exposed[f.path] = true
+		}
 	}
+}
+
+// exposedNote says it, or "" when there is no such file.
+func (r *reconciler) exposedNote() string {
+	var files, saved []string
+	for _, f := range r.seenNow {
+		if r.exposed[f.path] {
+			files = append(files, Tilde(f.path))
+		}
+		if r.exposed[f.path] && f.kept {
+			saved = append(saved, Tilde(f.path))
+		}
+	}
+	if len(files) == 0 {
+		return ""
+	}
+	these, them := "that file", "it"
 	if len(files) > 1 {
 		these, them = "these files", "them"
 	}
-	return fmt.Sprintf("from now on Git can replace or delete %s without a question, because MCPScope hides %s from it. Your servers in %s would go into a backup", inWords(files), these, them)
+	note := fmt.Sprintf("from now on Git can replace or delete %s without a question, because MCPScope hides %s from it", inWords(files), these)
+	switch len(saved) {
+	case 0:
+	case len(files):
+		note += ". Your servers in " + them + " would go into a backup"
+	default:
+		note += ". Your servers in " + inWords(saved) + " would go into a backup"
+	}
+	return note
 }
 
 // note remembers lines of MCPScope in an exclude file.
@@ -420,6 +544,28 @@ func (r *reconciler) unhide() error {
 		}
 	}
 	return nil
+}
+
+// tellHidden names the files of the owner in the cleaned folders that Git does not see even now: another folder of the
+// repository is connected and needs the line.
+func (r *reconciler) tellHidden(folders []string) error {
+	var files []string
+	for _, dir := range folders {
+		for _, v := range r.agents {
+			exclude, line, err := ExcludeFile(dir, v)
+			if err != nil || len(linesIn(exclude, []string{line})) == 0 || !r.isOwn(ownFile{agent: v, path: ConfigFile(dir, v), kept: true}) {
+				continue
+			}
+			if lines, _ := NotedLines(r.StateDir, exclude); slices.Contains(lines, line) { // else the owner hides it himself
+				files = append(files, Tilde(ConfigFile(dir, v)))
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	return r.action("all", folders[0], "hidden", fmt.Sprintf("Git still ignores %s, because the lines for another connected folder of this repository count here too. So it can replace or delete %s without a question",
+		inWords(files), itOrThem(files)))
 }
 
 // awayWorktrees returns the folders of linked worktrees that Git knows and that are not there now:
