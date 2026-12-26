@@ -34,9 +34,9 @@ type change struct {
 
 // withBackup makes a change that a backup can take back. capture saves everything that the
 // change can touch, and an error there leaves nothing behind. When do fails, everything goes
-// back to the way it was, and the error says so. last is what no backup can take back, such as the end of a
-// sign-in, so it comes when nothing else can fail. The caller holds the locks. The id of the
-// backup is empty when the change was not made.
+// back to the way it was, and the error says so. last runs after do and before complete (for
+// example updating the key store), so a stop before last never marks the backup complete.
+// The caller holds the locks. The id of the backup is empty when the change was not made.
 func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) error, last ...func() error) (id string, err error) {
 	_, _ = dropLeftovers(stateDir) // one that stays harms nobody, and `mcpscope backups delete` names it
 	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
@@ -52,7 +52,7 @@ func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) err
 	if err != nil {
 		return "", errors.Join(err, os.RemoveAll(c.bundle)) // nothing was changed yet
 	}
-	for _, step := range append([]func() error{func() error { return do(c) }, c.complete}, last...) {
+	for _, step := range append(append([]func() error{func() error { return do(c) }}, last...), c.complete) {
 		if err := step(); err != nil {
 			return "", c.rollbackError(err)
 		}

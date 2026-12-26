@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -110,6 +111,10 @@ func (s *stopped) look(folder string) error {
 	}
 	s.did = !sameJSON(entry(s.now), entry(s.before))
 	s.half = !s.did && s.rec.item("manifest").AfterRel != "" && !sameJSON(entry(s.before), entry(s.after))
+	if s.leftInVault() {
+		s.half = true
+		s.did = true
+	}
 	s.as = s.rec.item("manifest").AfterRel != "" && (!s.did || sameJSON(entry(s.now), entry(s.after)))
 	var left, others []string // files and folders in which only MCPScope worked since the backup, and those of others
 	for i := range s.rec.Items {
@@ -143,6 +148,32 @@ func (s *stopped) look(folder string) error {
 	// One of the others can be behind a link. And a restore leaves alone what somebody else did, also when it runs again.
 	s.as = s.as && (s.rec.RestoreOf != "" || !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }))
 	return nil
+}
+
+// leftInVault reports whether an unfinished server removal still left that server's own key or
+// sign-in in the live key store.
+func (s *stopped) leftInVault() bool {
+	if s.rec.Kind != "remove" || s.rec.Server == "" || s.rec.Finished() || s.before == nil || s.now == nil {
+		return false
+	}
+	srv, had := s.before.Servers[s.rec.Server]
+	if !had || srv.Transport != "http" || !oauth.HasStore(s.state) {
+		return false
+	}
+	store, err := oauth.NewStore(s.state)
+	if err != nil {
+		return false
+	}
+	id := srv.EffectiveBrokerID(s.rec.Server)
+	shared := slices.ContainsFunc(sortedKeys(s.now.Servers), func(name string) bool {
+		other := s.now.Servers[name]
+		return other.UsesDaemonProxy() && other.EffectiveBrokerID(name) == id
+	})
+	ownKey := keysOf(s.rec.Server, srv, s.now)
+	ownSignIn := func(rec oauth.TokenRecord) bool {
+		return !shared && rec.ServerID == id && urlsEquivalent(rec.UpstreamURL, srv.URL)
+	}
+	return store.Has(func(rec oauth.TokenRecord) bool { return ownKey(rec) || ownSignIn(rec) })
 }
 
 // byMCPScope reports whether nobody but MCPScope worked at a place since the backup. It is as the change left it, or it
