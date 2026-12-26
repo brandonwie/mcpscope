@@ -131,7 +131,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (*VerifyReport, error) {
 	}
 	wantWorktree := ""
 	if gateway || sc.UsesDaemonStdio() {
-		wantWorktree = repoAbs
+		wantWorktree = manifest.InHeader(repoAbs)
 	}
 
 	rep := &VerifyReport{

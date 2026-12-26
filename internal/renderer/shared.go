@@ -424,7 +424,7 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 func (r *reconciler) httpEntry(v, endpoint, wt string) map[string]any {
 	headers := map[string]string{"Authorization": "Bearer " + r.token}
 	if wt != "" {
-		headers["X-MCPScope-Worktree"] = wt
+		headers["X-MCPScope-Worktree"] = manifest.InHeader(wt)
 	}
 	entry := map[string]any{"url": endpoint, "headers": headers}
 	if v == "claude" {
