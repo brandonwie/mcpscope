@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -282,5 +283,106 @@ func TestRenewalEndsWithTheService(t *testing.T) {
 	}
 	if _, _, err := d.renewal(time.Second); err == nil {
 		t.Error("a renewal starts after the end of the service")
+	}
+}
+
+// Many calls can leave with an access token right before another request renews it. On a server
+// that ends the older access token at each renewal, each of those calls gets HTTP 401. None of
+// them may start another renewal when the vault already holds a newer token.
+func TestOneRenewalServesAllInFlightCalls(t *testing.T) {
+	var current, renewals atomic.Int64
+	current.Store(1)
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("refresh_token") != fmt.Sprint("refresh-", current.Load()) {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		n := current.Add(1)
+		renewals.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"access_token":"access-%d","refresh_token":"refresh-%d","token_type":"Bearer","expires_in":3600}`, n, n)
+	}))
+	defer tokens.Close()
+
+	const inFlight = 6
+	arrived := make(chan struct{}, inFlight)
+	release := make(chan struct{})
+	var holdCalls atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method == "tools/call" && holdCalls.Load() && r.Header.Get("Authorization") == "Bearer access-1" {
+			arrived <- struct{}{}
+			<-release
+		}
+		if r.Header.Get("Authorization") != fmt.Sprint("Bearer access-", current.Load()) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"tools":[{"name":"search"}],"content":[]}}`, req.ID)
+	}))
+	defer up.Close()
+
+	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"github": remoteServer(up.URL)}))
+	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{
+		ServerID: "github", UpstreamURL: up.URL, AccessToken: "access-1", RefreshToken: "refresh-1",
+		ClientID: "fake", TokenEndpoint: tokens.URL, ExpiresAt: time.Now().Add(time.Hour),
+	}))
+	noErr(t, client.Reload(context.Background()))
+	waitFor(t, "initial tools", func() bool {
+		return strings.Contains(asAgent(t, d, "github", "tools/list", "{}"), `"search"`)
+	})
+
+	// Hold six calls in flight with access-1, then have one request renew to access-2.
+	holdCalls.Store(true)
+	results := make(chan string, inFlight)
+	for range inFlight {
+		go func() {
+			got, err := agentAsks(context.Background(), d, "github", "tools/call", `{"name":"search"}`)
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			results <- got
+		}()
+	}
+	for range inFlight {
+		<-arrived
+	}
+
+	// Expire access-1 in the store so one new call renews access-1 -> access-2, revoking access-1.
+	noErr(t, d.oauth.Store.Put(oauth.TokenRecord{
+		ServerID: "github", UpstreamURL: up.URL, AccessToken: "access-1", RefreshToken: "refresh-1",
+		ClientID: "fake", TokenEndpoint: tokens.URL, ExpiresAt: time.Now().Add(-time.Minute),
+	}))
+	holdCalls.Store(false)
+	if got := asAgent(t, d, "github", "tools/call", `{"name":"search"}`); strings.Contains(got, `"error"`) {
+		t.Fatalf("triggering renewal failed: %s", got)
+	}
+	if renewals.Load() != 1 {
+		t.Fatalf("expected 1 renewal before releasing held calls, got %d", renewals.Load())
+	}
+
+	// Release all six held calls: each gets HTTP 401 for access-1 and must reuse access-2.
+	close(release)
+	for range inFlight {
+		if got := <-results; strings.Contains(got, `"error"`) || !strings.Contains(got, `"content"`) {
+			t.Errorf("in-flight call failed after renewal: %s", got)
+		}
+	}
+	if n := renewals.Load(); n != 1 {
+		t.Errorf("server got %d renewals, want 1", n)
+	}
+	if s := serverStatus(t, client, "github"); s.LastError != "" {
+		t.Errorf("status kept an error after clean renewal: %+v", s)
 	}
 }

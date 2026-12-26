@@ -664,12 +664,18 @@ func (v *folderView) add(w gitrepo.Worktree, root string) []string {
 		return nil
 	}
 	if !making {
-		v.worktrees[w.Folder] = 0
-		if fi, err := os.Stat(filepath.Join(w.Folder, ".git")); err == nil { // Git writes this file once.
-			v.worktrees[w.Folder] = fi.ModTime().UnixNano()
-		}
+		v.worktrees[w.Folder] = madeAt(w.Folder)
 	}
 	return []string{w.Folder + " " + branchOf(w.Meta)}
+}
+
+// madeAt returns when Git made a worktree, or zero when nobody can tell.
+func madeAt(folder string) int64 {
+	fi, err := os.Stat(filepath.Join(folder, ".git")) // Git writes this file once
+	if err != nil {
+		return 0
+	}
+	return fi.ModTime().UnixNano()
 }
 
 // branchOf reads the branch of one checkout. Status shows every commit without a branch as

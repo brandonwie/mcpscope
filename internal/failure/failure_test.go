@@ -125,6 +125,7 @@ func TestNotMCP(t *testing.T) {
 		"upstream RPC error -32000: missing upstream JSON-RPC result":   false,
 		"dial tcp: lookup linear.example on 1.1.1.1:53: no such host":   false,
 		"http2: server sent GOAWAY and closed the connection; NO_ERROR": false,
+		"the answer is larger than 16 MB":                               false,
 	} {
 		if got := NotMCP(raw); got != want {
 			t.Errorf("NotMCP(%q) = %v", raw, got)
@@ -242,6 +243,7 @@ func TestExplain(t *testing.T) {
 		{"refusal that looks like something else", "upstream RPC error -32000: oauth sign-in required", `linear answered "oauth sign-in required"`},
 		{"refusal without a text", "upstream RPC error -32000: ", "linear refused the request"},
 		{"cancelled", "context canceled", "The agent stopped the request"},
+		{"too large", "the answer is larger than 16 MB", "The answer of linear has more than 16 MB. Ask for less"},
 		{"another account", "the sign-in changed during the request: context canceled", "The sign-in of linear changed during the request. Try again"},
 		{"its own words", keyStore, keyStore},
 		{"unknown", "it is " + strings.Repeat("x", 200), `The request to linear failed with "it is ` + strings.Repeat("x", 91) + `..."`},

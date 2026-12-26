@@ -34,7 +34,12 @@ func openChat(t *testing.T, d *Daemon, repo, server string) *chat {
 
 func openChatIn(t *testing.T, d *Daemon, repo, worktree, server string) *chat {
 	t.Helper()
-	c := &chat{d: d, url: d.ListenURL() + "/mcp/r/" + repo + "/s/" + server, worktree: worktree}
+	return openChatAt(t, d, "/mcp/r/"+repo+"/s/"+server, worktree)
+}
+
+func openChatAt(t *testing.T, d *Daemon, path, worktree string) *chat {
+	t.Helper()
+	c := &chat{d: d, url: d.ListenURL() + path, worktree: worktree}
 	first, err := c.send(t.Context(), http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
 	noErr(t, err)
 	first.Body.Close()
@@ -657,8 +662,7 @@ func TestTheLastListHasAllPages(t *testing.T) {
 	}
 }
 
-// A local server follows the same rule. Its list can depend on the repository, and all worktrees of one
-// share it.
+// A local server follows the same rule. Its list can depend on the repository.
 func TestALocalServerThatFailsIsQuiet(t *testing.T) {
 	const script = `
 test -e works || exit 3
@@ -711,6 +715,130 @@ done
 	if got := openChat(t, d, "web-app", "postgres-local").tools(); got != "" {
 		t.Errorf("the name is for another folder now, and an agent there gets the old list: %q", got)
 	}
+}
+
+// startInWorktrees is startQuiet with a local server in web-app and in two worktrees of it. The server names its only
+// tool and its only prompt after its folder, and the file "tool" there gives the tool another name. While there is a
+// file "fails", it ends in place of an answer, and while there is a file "hangs", it does not answer.
+func startInWorktrees(t *testing.T) (d *Daemon, client *broker.Client, root, fixLogin, newPage string) {
+	t.Helper()
+	const script = `
+while read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  name=${PWD##*/}
+  if test -e tool; then name=$(cat tool); fi
+  case "$line" in
+    *notifications/*) continue;;
+    *'"initialize"'*) answer='"result":{}';;
+    *tools/call*) answer='` + refuses + `';;
+    *)
+      echo "$line" >> asked
+      while test -e hangs; do sleep 0.05; done
+      if test -e fails; then exit 3; fi
+      list=tools
+      case "$line" in *prompts/list*) list=prompts;; esac
+      answer='"result":{"'$list'":[{"name":"'$name'"}]}';;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$answer"
+done
+`
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	root, fixLogin, newPage = filepath.Join(folder, "web-app"), filepath.Join(folder, "fix-login"), filepath.Join(folder, "new-page")
+	initTestRepo(t, root)
+	runGitCmd(t, root, "worktree", "add", "--detach", fixLogin)
+	runGitCmd(t, root, "worktree", "add", "--detach", newPage)
+	m := webApp(map[string]manifest.ServerConfig{"postgres-local": {
+		Transport: "stdio", Command: "sh", Args: []string{"-c", script}, StdioMode: "daemon_managed", AllowDaemonStdio: true,
+	}})
+	m.Repos["web-app"] = manifest.RepoConfig{Path: root, Vendors: []string{"claude"}, Servers: m.Repos["web-app"].Servers}
+	d, client = startQuiet(t, time.Hour, m)
+	return d, client, root, fixLogin, newPage
+}
+
+func putFile(t *testing.T, folder, name, text string) {
+	t.Helper()
+	noErr(t, os.WriteFile(filepath.Join(folder, name), []byte(text), 0o600))
+}
+
+func takeFile(t *testing.T, folder, name string) {
+	t.Helper()
+	noErr(t, os.Remove(filepath.Join(folder, name)))
+}
+
+// A local server can have other tools in each worktree. When it fails in one, the agents there get its own last lists.
+// Where nobody saw it work yet, as in a new worktree, they get the newest ones of the repository.
+func TestEachWorktreeHasItsOwnLastLists(t *testing.T) {
+	d, _, root, fixLogin, newPage := startInWorktrees(t)
+	inMain, inFix := openChat(t, d, "web-app", "postgres-local"), openChatIn(t, d, "web-app", fixLogin, "postgres-local")
+	inNew := openChatIn(t, d, "web-app", newPage, "postgres-local")
+	gets := func(when string, c *chat, want string) {
+		t.Helper()
+		if tools, prompts := c.tools(), c.prompts(); tools != want || prompts != want {
+			t.Errorf("%s: the agent gets the tools %q and the prompts %q, want %s", when, tools, prompts, want)
+		}
+	}
+	gets("a worktree", inFix, "fix-login")
+	gets("the main folder", inMain, "web-app")
+	for _, folder := range []string{root, fixLogin, newPage} {
+		putFile(t, folder, "fails", "")
+	}
+	d.cache.InvalidateServer("postgres-local")
+	gets("a worktree where the server fails", inFix, "fix-login")
+	gets("the main folder, where it fails too", inMain, "web-app")
+	gets("a worktree where it never worked", inNew, "web-app")
+
+	// What the server says in one folder is no news for the agents in another one.
+	takeFile(t, root, "fails")
+	putFile(t, root, "tool", "query")
+	d.cache.InvalidateServer("postgres-local")
+	gets("the main folder after the repair", inMain, "query")
+	takeFile(t, newPage, "fails")
+	other, told := openChatIn(t, d, "web-app", newPage, "postgres-local"), inNew.told.Load()
+	gets("a worktree after its repair", other, "new-page")
+	waitFor(t, "the notice", func() bool { return inNew.told.Load() > told })
+	gets("the agent that had other tools", inNew, "new-page")
+	putFile(t, newPage, "fails", "")
+	d.cache.InvalidateServer("postgres-local")
+	gets("a worktree where it worked once", inNew, "new-page")
+	gets("a worktree where nothing changed", inFix, "fix-login")
+
+	// The server ends with its worktree, but not while T3 Code still works on a new one.
+	processes := func() map[string]bool {
+		d.refreshFolders()
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		in := map[string]bool{}
+		for key := range d.bridges {
+			in[key.worktree] = true
+		}
+		return in
+	}
+	takeFile(t, newPage, "fails")
+	gets("a worktree after its repair", inNew, "new-page")
+	if in := processes(); !in[newPage] || !in[root] {
+		t.Fatalf("the server runs in %v", in)
+	}
+	runGitCmd(t, root, "worktree", "lock", "--reason", "t3-create-1", newPage)
+	putFile(t, filepath.Join(root, ".git", "worktrees", "new-page"), "index.lock", "")
+	for range 3 {
+		if in := processes(); !in[newPage] {
+			t.Fatal("the server ends in a worktree that is still there")
+		}
+	}
+	takeFile(t, filepath.Join(root, ".git", "worktrees", "new-page"), "index.lock")
+
+	// A new worktree can have the name of an old one. The process of the old one would work in a folder that is gone.
+	takeFile(t, fixLogin, "fails")
+	gets("a worktree that somebody removes", inFix, "fix-login")
+	d.cache.InvalidateServer("postgres-local")
+	gets("the newest list", inNew, "new-page")
+	runGitCmd(t, root, "worktree", "remove", "--force", fixLogin)
+	runGitCmd(t, root, "worktree", "add", "--detach", fixLogin)
+	waitFor(t, "the end of the server in the old worktree", func() bool { return !processes()[fixLogin] })
+	putFile(t, fixLogin, "fails", "")
+	gets("a new worktree with an old name", openChatIn(t, d, "web-app", fixLogin, "postgres-local"), "new-page")
 }
 
 // startOpenQuiet is startQuiet with deepwiki, which needs no sign-in. Its agents wait for an hour, so whoever

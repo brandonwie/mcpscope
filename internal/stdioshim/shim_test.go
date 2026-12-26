@@ -394,8 +394,12 @@ done
 	req(`{"jsonrpc":"2.0","id":"req-42","method":"tools/call","params":{"name":"slow"}}`)
 	time.Sleep(80 * time.Millisecond)
 	req(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"req-42","reason":"user"}}`)
-	_ = next() // tools/call response
-	cancelBytes, err := os.ReadFile(cancelFile)
+	// The agent waits for no answer any more, so the next message below is the one about the tools.
+	var cancelBytes []byte
+	for ctx.Err() == nil && len(cancelBytes) == 0 {
+		time.Sleep(10 * time.Millisecond)
+		cancelBytes, err = os.ReadFile(cancelFile)
+	}
 	if err != nil || !strings.Contains(string(cancelBytes), `"requestId":4`) {
 		t.Fatalf("expected translated numeric requestId:4, got %q err=%v", string(cancelBytes), err)
 	}
@@ -499,6 +503,63 @@ func askServer(t *testing.T, settings, agent map[string]string) (reply string) {
 	return reply
 }
 
+// A person can stop a call before the server has started for it. The tool must not run after that.
+func TestACallThatIsCancelledBeforeTheServerIsThere(t *testing.T) {
+	dir := t.TempDir()
+	got, path := filepath.Join(dir, "got"), filepath.Join(dir, "manifest.json")
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"s": {Transport: "stdio", Command: "sh"}},
+		Repos:   map[string]manifest.RepoConfig{"r": {Path: dir, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"s": {Enabled: true}}}},
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+while read -r line; do
+  echo "$line" >> "$1"
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in *notifications/*) continue;; esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+done`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in, write := io.Pipe()
+	out, send := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- Run(ctx, Options{Repo: "r", Server: "s", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script, "script", got}}, in, send)
+		send.Close()
+	}()
+	go func() {
+		for _, msg := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write"}}`,
+			`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+		} {
+			fmt.Fprintln(write, msg)
+		}
+	}()
+	lines, answers := bufio.NewScanner(out), []string{}
+	for len(answers) < 2 && lines.Scan() {
+		if strings.Contains(lines.Text(), `"id":`) {
+			answers = append(answers, lines.Text())
+		}
+	}
+	if len(answers) != 2 || !strings.Contains(answers[1], `"id":3,`) {
+		t.Errorf("the agent gets %q", answers)
+	}
+	calls, err := os.ReadFile(got)
+	if err != nil || strings.Contains(string(calls), "tools/call") {
+		t.Errorf("the server gets the call all the same: %s %v", calls, err)
+	}
+	cancel()
+	go io.Copy(io.Discard, out)
+	<-ended
+}
+
 // The shim agrees only on a revision that it speaks, as the service does. See stdio.NegotiateProtocol.
 func TestTheRevisionOfTheShim(t *testing.T) {
 	for asked, want := range map[string]string{"2025-06-18": "2025-06-18", "2025-03-26": "2024-11-05", "": "2025-11-25"} {
@@ -508,4 +569,73 @@ func TestTheRevisionOfTheShim(t *testing.T) {
 			t.Errorf("an agent that asks for %q gets %s, %v", asked, answer.Result, err)
 		}
 	}
+}
+
+// One oversized answer in direct mode must explain the 16 MB limit and keep the server running.
+func TestShimOversizedAnswerKeepsServerAlive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manifest.json")
+	huge := filepath.Join(dir, "huge.txt")
+	if err := os.WriteFile(huge, []byte(strings.Repeat("x", (16<<20)+1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "sh"}},
+		Repos:   map[string]manifest.RepoConfig{"r": {Path: dir, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+n=0
+while read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/*) continue;;
+    *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id";;
+    *export*) printf '{"jsonrpc":"2.0","id":%s,"result":{"text":"' "$id"; cat "` + huge + `"; printf '"}}\n';;
+    *) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"result":{"n":%d}}\n' "$id" "$n";;
+  esac
+done`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in, write := io.Pipe()
+	out, send := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- Run(ctx, Options{Repo: "r", Server: "playwright", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script}}, in, send)
+		send.Close()
+	}()
+	lines := bufio.NewScanner(out)
+	ask := func(id, msg string) string {
+		t.Helper()
+		if _, err := fmt.Fprintln(write, msg); err != nil {
+			t.Fatalf("write %s: %v", id, err)
+		}
+		for lines.Scan() {
+			var got struct{ ID json.RawMessage }
+			if json.Unmarshal(lines.Bytes(), &got) == nil && string(got.ID) == id {
+				return lines.Text()
+			}
+		}
+		t.Fatalf("no answer for %s: %v", id, lines.Err())
+		return ""
+	}
+	ask("1", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
+	if got := ask("2", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"count"}}`); !strings.Contains(got, `"n":1`) {
+		t.Errorf("first count: %s", got)
+	}
+	const want = "MCPScope: The answer of playwright has more than 16 MB. Ask for less"
+	if got := ask("3", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export"}}`); !strings.Contains(got, want) {
+		t.Errorf("oversized answer: %s, want %q", got, want)
+	}
+	if got := ask("4", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"count"}}`); !strings.Contains(got, `"n":2`) {
+		t.Errorf("server restarted after oversized answer: %s", got)
+	}
+	_ = write.Close()
+	cancel()
+	go io.Copy(io.Discard, out)
+	<-ended
 }
