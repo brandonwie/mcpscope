@@ -54,8 +54,8 @@ func setupServe(fs *flag.FlagSet) action {
 // are also what "mcpscope status" shows then, because they are the last ones in the log.
 func startError(path, socket string, err error) error {
 	taken := errors.Is(err, syscall.EADDRINUSE)
-	if longest := len(syscall.RawSockaddrUnix{}.Path) - 1; errors.Is(err, syscall.EINVAL) && len(socket) > longest {
-		return fmt.Errorf("the path of the control socket is too long (%d characters, and the system allows %d). Choose a folder with a shorter path in MCPSCOPE_STATE_DIR: %s", len(socket), longest, tilde(socket))
+	if long := manifest.CheckSocketPath(socket); long != nil && errors.Is(err, syscall.EINVAL) {
+		return long
 	}
 	if !taken && !strings.Contains(err.Error(), "already listening") {
 		return err

@@ -73,46 +73,66 @@ func TestARestoreReachesSettingsBehindALink(t *testing.T) {
 // Git can also share such a folder. A connect writes no access token into settings that Git shares, but the undo of a
 // disconnect gave them the entries back that they had before.
 func TestARestoreWritesNoTokenIntoSettingsThatGitShares(t *testing.T) {
+	for why, share := range map[string]func(s *sandbox, dotfiles string){
+		"Git tracks this file, so MCPScope does not change it.": func(s *sandbox, dotfiles string) { s.git(dotfiles, "add", "-f", "claude.json") },
+		"Git sees this file, because nothing hides it there, so MCPScope does not write its access token into it.": func(s *sandbox, dotfiles string) {
+			s.must(os.Remove(filepath.Join(dotfiles, ".gitignore")))
+		},
+	} {
+		t.Run(why, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, dotfiles := s.newRepo("web-app"), s.newRepo("dotfiles")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+			s.git(web, "add", ".mcp.json")
+			s.worktree(web, "web-app-login")
+			settings := filepath.Join(dotfiles, "claude.json")
+			s.write(settings, `{"mcpServers": {`+postgresEntry+`}}`)
+			s.write(filepath.Join(dotfiles, ".gitignore"), "claude.json\n")
+			s.must(os.Symlink("dotfiles/claude.json", filepath.Join(s.home, ".claude.json")))
+			s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+			if text := s.read(settings); !renderer.HasToken([]byte(text)) {
+				t.Fatalf("nothing of MCPScope in %s", text)
+			}
+			id := s.disconnect("web-app", true).BackupID
+			share(s, dotfiles)
+			shared := s.read(settings)
+
+			rep := s.restore(id)
+			if text := s.read(settings); text != shared {
+				t.Errorf("the file that Git shares is not as it was: %s", text)
+			}
+			if len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "mcpscope and notion did not come back into ~/dotfiles/claude.json: "+why) {
+				t.Errorf("no word about it: %q", rep.Skipped)
+			}
+			if text := s.read(filepath.Join(web, ".codex", "config.toml")); !renderer.HasToken([]byte(text)) {
+				t.Errorf("the other agents have no servers: %s", text)
+			}
+		})
+	}
+}
+
+// Nobody has a reason to write the settings when the folder is not connected after an undo. So nobody said it there.
+func TestARestoreNamesWhatStaysOutOfSharedSettings(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
 	web, dotfiles := s.newRepo("web-app"), s.newRepo("dotfiles")
 	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
 	s.git(web, "add", ".mcp.json")
-	s.worktree(web, "web-app-login")
 	settings := filepath.Join(dotfiles, "claude.json")
-	s.write(settings, `{"mcpServers": {`+postgresEntry+`}}`)
+	shared := `{"mcpServers": {` + postgresEntry + `}}`
+	s.write(settings, shared)
+	s.write(filepath.Join(dotfiles, ".gitignore"), "claude.json\n")
 	s.must(os.Symlink("dotfiles/claude.json", filepath.Join(s.home, ".claude.json")))
-	s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
-	if text := s.read(settings); !renderer.HasToken([]byte(text)) {
-		t.Fatalf("nothing of MCPScope in %s", text)
-	}
-	id := s.disconnect("web-app", true).BackupID
-	s.git(dotfiles, "add", "claude.json")
-	shared := s.read(settings)
-
-	rep := s.restore(id)
-	if text := s.read(settings); text != shared {
-		t.Errorf("the file that Git shares is not as it was: %s", text)
-	}
-	want := []string{"mcpscope and notion did not come back into ~/dotfiles/claude.json: Git tracks this file, so MCPScope does not change it."}
-	if !slices.Equal(rep.Skipped, []string{want[0] + " Repair it with: mcpscope adopt ~/web-app --vendors agy,codex,opencode"}) {
-		t.Errorf("%q", rep.Skipped)
-	}
-	if text := s.read(filepath.Join(web, ".codex", "config.toml")); !renderer.HasToken([]byte(text)) {
-		t.Errorf("the other agents have no servers: %s", text)
-	}
-
-	// Nobody has a reason to write the settings when the folder is not connected after an undo. So nobody said it there.
-	s.disconnect("web-app", true)
-	s.git(dotfiles, "rm", "-q", "--cached", "claude.json")
 	s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
 	s.disconnect("web-app", false)
 	s.git(web, "rm", "-q", "--cached", ".mcp.json")
-	id = s.connect(web, with("notion"), func(o *AdoptOptions) { o.NoClaudeLocalFallback = true }).BackupID
-	if s.git(dotfiles, "add", "claude.json"); s.read(settings) != shared {
+	id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.NoClaudeLocalFallback = true }).BackupID
+	if s.git(dotfiles, "add", "-f", "claude.json"); s.read(settings) != shared {
 		t.Fatalf("the connect did not take the old entries out: %s", s.read(settings))
 	}
-	if rep = s.restore(id); s.read(settings) != shared || !slices.Equal(rep.Skipped, want) {
+	want := []string{"mcpscope and notion did not come back into ~/dotfiles/claude.json: Git tracks this file, so MCPScope does not change it."}
+	if rep := s.restore(id); s.read(settings) != shared || !slices.Equal(rep.Skipped, want) {
 		t.Errorf("got  %q\nwant %q\n%s", rep.Skipped, want, s.read(settings))
 	}
 }

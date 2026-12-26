@@ -65,6 +65,20 @@ func TestTrust(t *testing.T) {
 	succeeds(t, "trust web-app --yes", "from the next chat on."+restedChat+"\n")
 }
 
+// The yes was not for an answer that Codex got while the command waited for another one.
+func TestTrustLooksAgainAfterItWaited(t *testing.T) {
+	home, config := codexHome(t, codexModel)
+	no := trustEntry(filepath.Join(home, "web-app"), "untrusted")
+	err := whileItWaits(t, manifest.DefaultManifestPath(), "trust web-app --yes", func() { writeFile(t, config, no) })
+	if err == nil || !strings.Contains(err.Error(), "the settings of Codex changed while the question was open, so nothing changed here.") {
+		t.Errorf("got %v", err)
+	}
+	if got := readFile(t, config); got != no {
+		t.Errorf("the settings of Codex:\n%s", got)
+	}
+	hasBackups(t, 0)
+}
+
 // A program gets the answer as JSON, and the words for people do not get between it.
 func TestTrustAnswersPrograms(t *testing.T) {
 	_, config := codexHome(t, trustEntry("WEB", "untrusted"))

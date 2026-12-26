@@ -339,11 +339,15 @@ func TestARestoreThatStopsCanBeTakenBack(t *testing.T) {
 			s.save(catalog("notion"))
 			web := s.newRepo("web-app")
 			id := change(s, web)
-			before, records := s.work(), s.records()
+			before, records, newest := s.work(), s.records(), s.last().ID
 			for step, stopped := 0, true; stopped; step++ { // each one begins where the undo of the last one ended
 				stopped = s.stopAt(step, func() { s.restore(id) })
 				s.hidden("after the stop", web)
 				undo := s.last()
+				if undo.ID == newest && !stopped { // nothing was left to restore
+					s.same("after the restore", s.work(), before)
+					break
+				}
 				if undo.RestoreOf != id || (undo.CompletedAt == "") != stopped {
 					t.Errorf("%+v", undo)
 				}
@@ -390,8 +394,11 @@ func TestARestoreThatIsMadeAgainCanBeTakenBack(t *testing.T) {
 	before := s.work()
 	for step := 0; s.stopAt(step, func() { s.restore(id) }); step++ {
 		first := s.last().ID
-		second := s.restore(id).UndoBackupID
-		again, rep := s.restore(second), s.restore(first)
+		second, third := s.restore(id).UndoBackupID, ""
+		if second != "" { // it did the rest
+			third = s.restore(second).UndoBackupID
+		}
+		rep := s.restore(first)
 		if len(rep.Skipped) != 0 {
 			t.Errorf("%q", rep.Skipped)
 		}
@@ -399,7 +406,7 @@ func TestARestoreThatIsMadeAgainCanBeTakenBack(t *testing.T) {
 		if t.Failed() {
 			t.Fatalf("stopped before step %d", step)
 		}
-		s.forget(first, second, again.UndoBackupID, rep.UndoBackupID)
+		s.forget(first, second, third, rep.UndoBackupID)
 	}
 }
 

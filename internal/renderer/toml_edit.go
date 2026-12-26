@@ -134,6 +134,7 @@ type tomlDoc struct {
 	parts  []tomlPart
 	owned  map[string]bool
 	on     map[string]bool // see turnOn
+	taken  []string        // the owner's tables that a takeover takes out
 	marked bool
 }
 
@@ -393,7 +394,7 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 			if localToken != "" {
 				fmt.Fprintf(&b, "http_headers = { \"Authorization\" = %q", "Bearer "+localToken)
 				if id == manifest.GatewayServerName || srv.UsesDaemonStdio() {
-					fmt.Fprintf(&b, ", \"X-MCPScope-Worktree\" = %q", wt)
+					fmt.Fprintf(&b, ", \"X-MCPScope-Worktree\" = %q", manifest.InHeader(wt))
 				}
 				b.WriteString(" }\n")
 			}

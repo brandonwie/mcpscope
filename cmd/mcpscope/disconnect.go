@@ -34,6 +34,8 @@ func setupRemoveRepo(fs *flag.FlagSet) action {
 		printDisconnect(rep, repo, *clean)
 		if !*clean {
 			sayStopped(m, rep.Removed) // by the files that are still there
+		} else {
+			sayLeftFolders(m) // the settings can have had another folder before
 		}
 		return nil
 	}

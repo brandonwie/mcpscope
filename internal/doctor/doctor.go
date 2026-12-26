@@ -187,6 +187,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 			repairs = append(repairs, a.Path)
 		case strings.HasPrefix(a.Status, "refused"), a.Exposed:
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
+		case a.Status == "two_writers":
+			r.add(CheckResult{"render.two_writers", "warn", "another access token in the config files of " + a.Repo, file + ": " + a.Detail + ".", a.Advice()})
 		case a.Status == "skipped_missing":
 			gone.add(a.Repo, "mcpscope remove-repo "+a.Repo)
 		}
@@ -221,7 +223,8 @@ func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 	return repairs
 }
 
-// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go. It also names
+// places where the access token stays, or where it can go, that Git does not show.
 func (r *Report) checkLost(m *manifest.Manifest) {
 	var notes []string
 	list := migrate.Lost(m, "")
@@ -230,6 +233,14 @@ func (r *Report) checkLost(m *manifest.Manifest) {
 	}
 	if len(list) > 0 {
 		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
+	for _, left := range migrate.LeftFolders(m, "") {
+		r.add(CheckResult{"render.left", "warn", "entries of MCPScope in a folder that is not connected: " + left.Path, left.Note, left.Repair})
+	}
+	for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
+		if note, repair := renderer.Published(m, slug, renderer.Options{}); note != "" {
+			r.add(CheckResult{"render.published", "warn", "npm publish would send the access token: " + slug, note, repair})
+		}
 	}
 }
 
