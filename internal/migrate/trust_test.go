@@ -29,7 +29,9 @@ func trusting(t *testing.T, settings string) (s *sandbox, codex, web string) {
 
 func (s *sandbox) trust(folder string) (id string) {
 	s.Helper()
-	id, err := TrustCodex(s.state, s.path, "web-app", folder)
+	state, at, err := PlanTrust(folder)
+	s.must(err)
+	id, err = TrustCodex(s.state, s.path, "web-app", folder, state, at)
 	s.must(err)
 	return id
 }
@@ -222,7 +224,7 @@ func TestATrustThatFailsLeavesNothing(t *testing.T) {
 	s, codex, web := trusting(t, ownSettings)
 	full := errors.New("the disk is full")
 	s.during(0, codex, full, func() {
-		_, err := TrustCodex(s.state, s.path, "web-app", web)
+		_, err := TrustCodex(s.state, s.path, "web-app", web, audit.NotTrusted, web)
 		s.mentions(err, "nothing was changed", "the disk is full")
 	})
 	if s.read(codex) != ownSettings+laterWork || len(s.backupIDs()) != 0 {
