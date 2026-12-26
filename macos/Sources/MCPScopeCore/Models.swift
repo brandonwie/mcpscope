@@ -733,7 +733,11 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case ok, warning, failure
     }
 
-    public var id: String { name + ":" + detail }
+    public var id: String {
+        // Every stopped change has the same detail. Its message names the folder and its advice names the backup.
+        if name == "change.stopped" { return "\(name):\(detail):\(message ?? ""):\(remediation ?? "")" }
+        return name + ":" + detail
+    }
     public let name: String
     public let status: String
     /// What the check found, and often the command that repairs it.
@@ -759,6 +763,7 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "service.program": return "Program of the service"
         case "vault.open", "vault.save": return "Key store"
         case "broker.servers": return "Servers in the service"
+        case "change.stopped": return "A change did not finish"
         case "render.drift": return "Config files of the repositories"
         case "render.lost": return "Your own servers in the config files"
         case "render.left": return "Config files of folders that are not connected"

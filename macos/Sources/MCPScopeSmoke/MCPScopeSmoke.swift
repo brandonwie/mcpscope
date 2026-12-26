@@ -372,6 +372,7 @@ struct MCPScopeSmoke {
         }
 
         try await checkOverviewPages(with: runner)
+        try await checkStoppedChanges(with: runner, in: tmpDir)
         let restored = try await runner.restore(backupID: backupID)
         guard !restored.restoredItems.isEmpty else {
             throw NSError(domain: "MCPScopeSmoke", code: 6, userInfo: [NSLocalizedDescriptionKey: "restore returned no restored items"])

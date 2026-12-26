@@ -54,6 +54,13 @@ extension Scene {
             await loadChecks(store)
             await store.tellServiceAboutServers().value
         },
+        page("health-stopped-changes", .health, { ChangedSample {
+            $0.moreChecks = ["web-app", "api-server"].map { repo in
+                ["name": "change.stopped", "status": "warn", "detail": "a change was stopped in the middle",
+                 "message": "The last change of ~/dev/\(repo) was stopped in the middle, so only a part of it is done.",
+                 "remediation": "Take it back with: mcpscope restore 20260102-030405-\(repo)"]
+            }
+        } }) { await loadChecks($0) },
         // Git took a config file with servers of the user, and a backup has them.
         page("health-lost-servers", .health, { ChangedSample {
             let message = "~/dev/web-app: these servers of yours are gone, because Git or somebody else replaced or deleted the file: figma-local and "
