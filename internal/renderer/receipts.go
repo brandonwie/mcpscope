@@ -465,6 +465,19 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
+// Written returns the servers that are in a config file just as MCPScope wrote them last, as its receipts say, and whether
+// the whole file is as MCPScope left it.
+func Written(stateDir, path string) (servers []string, whole bool) {
+	text, _ := os.ReadFile(path) // of a file that nobody can read, nothing is known
+	for key, rec := range everyReceipt(stateDir) {
+		if key == path {
+			rec = rec.settled(key)
+			servers, whole = append(servers, sortedKeys(rec.fit(key))...), whole || rec.SHA == digest(text)
+		}
+	}
+	return servers, whole
+}
+
 // and joins two receipts about one file, because MCPScope can have written into it under two names. rec is the newer one,
 // and it knows what the other name had written. Version 0.3 did not look at that. There the one that fits better is the
 // newer one, and what is still in the file as the other one says is MCPScope's too: a plain command does not show it.
