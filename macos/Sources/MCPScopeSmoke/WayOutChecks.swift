@@ -60,7 +60,7 @@ extension MCPScopeSmoke {
         let store = await makePageStore(cli)
         await store.loadHealth().value
         await store.loadAudit().value
-        let files = ["Some config files are out of date", "A config file of web-app was changed by hand"]
+        let files = ["1 config file is out of date", "A config file of web-app was changed by hand"]
         try expect(store.healthSummary.findings.map(\.title) == files + ["MCPScope does not write a config file of web-app"],
                    "without the service only the files say it: \(store.healthSummary.findings.map(\.title))")
 
