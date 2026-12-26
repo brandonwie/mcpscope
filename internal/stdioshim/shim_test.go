@@ -570,3 +570,73 @@ func TestTheRevisionOfTheShim(t *testing.T) {
 		}
 	}
 }
+
+// One oversized answer in direct mode must explain the 16 MB limit and keep the server running.
+func TestShimOversizedAnswerKeepsServerAlive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manifest.json")
+	huge := filepath.Join(dir, "huge.txt")
+	if err := os.WriteFile(huge, []byte(strings.Repeat("x", (16<<20)+1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"playwright": {Transport: "stdio", Command: "sh"}},
+		Repos:   map[string]manifest.RepoConfig{"r": {Path: dir, Vendors: []string{"codex"}, Servers: map[string]manifest.ServerToggle{"playwright": {Enabled: true}}}},
+	}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+n=0
+while read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *notifications/*) continue;;
+    *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id";;
+    *export*) printf '{"jsonrpc":"2.0","id":%s,"result":{"text":"' "$id"; cat "` + huge + `"; printf '"}}\n';;
+    *) n=$((n+1)); printf '{"jsonrpc":"2.0","id":%s,"result":{"n":%d}}\n' "$id" "$n";;
+  esac
+done`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	in, write := io.Pipe()
+	out, send := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- Run(ctx, Options{Repo: "r", Server: "playwright", ManifestPath: path, StateDir: dir, Command: []string{"sh", "-c", script}}, in, send)
+		send.Close()
+	}()
+	go func() {
+		for _, msg := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"count"}}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"export"}}`,
+			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"count"}}`,
+		} {
+			fmt.Fprintln(write, msg)
+		}
+	}()
+	lines := bufio.NewScanner(out)
+	answers := map[string]string{}
+	for len(answers) < 4 && lines.Scan() {
+		var msg struct{ ID json.RawMessage }
+		if json.Unmarshal(lines.Bytes(), &msg) == nil && len(msg.ID) > 0 {
+			answers[string(msg.ID)] = lines.Text()
+		}
+	}
+	if !strings.Contains(answers["2"], `"n":1`) {
+		t.Errorf("first count: %s", answers["2"])
+	}
+	const want = "MCPScope: The answer of playwright has more than 16 MB. Ask for less"
+	if !strings.Contains(answers["3"], want) {
+		t.Errorf("oversized answer: %s, want %q", answers["3"], want)
+	}
+	if !strings.Contains(answers["4"], `"n":2`) {
+		t.Errorf("server restarted after oversized answer: %s", answers["4"])
+	}
+	cancel()
+	go io.Copy(io.Discard, out)
+	<-ended
+}

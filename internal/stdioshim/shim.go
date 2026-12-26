@@ -394,7 +394,12 @@ func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 						if ctx.Err() != nil && g.Err() == nil {
 							return // the agent cancelled it and waits for no answer
 						}
-						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: json.RawMessage(`{"code":-32002,"message":"stdio request failed"}`)}
+						msg := "stdio request failed"
+						if errors.Is(err, stdio.ErrTooLarge) {
+							msg = "MCPScope: " + failure.Server{Name: o.Server}.Explain(err.Error()).String()
+						}
+						why, _ := json.Marshal(map[string]any{"code": -32002, "message": msg})
+						res = stdio.Message{JSONRPC: "2.0", ID: req.ID, Error: why}
 					}
 					deliver(response{g, req, res})
 				}(active.ctx, active.child)

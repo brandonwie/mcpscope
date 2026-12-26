@@ -31,6 +31,7 @@ var reasons = []struct {
 	{regexp.MustCompile(`^` + refusal + `-?\d+: (.+)$`), Words{Cause: `{server} answered "{found}"`}},
 	{regexp.MustCompile(`^` + refusal), Words{Cause: "{server} refused the request"}},
 	{regexp.MustCompile(`^the sign-in changed during the request`), Words{Cause: "The sign-in of {server} changed during the request", Fix: "Try again"}},
+	{regexp.MustCompile(`^the answer is larger than (\d+ MB)$`), Words{Cause: "The answer of {server} has more than {found}", Fix: "Ask for less"}},
 	{regexp.MustCompile(`context canceled$`), Words{Cause: "The agent stopped the request"}},
 
 	// The account or the key.
