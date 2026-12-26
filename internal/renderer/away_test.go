@@ -184,65 +184,85 @@ func TestAWorktreeThatIsRemovedLeavesNothing(t *testing.T) {
 	}
 }
 
-// When the computer goes down while Git writes one of its small files, the file can be empty later, and Git does not work
-// in that worktree until somebody repairs it. MCPScope called the repository clean, and showed the files there to Git, with
-// the access token in them.
+// When the computer goes down while Git writes its small files, they can be empty later, and Git does not work in that
+// worktree until somebody repairs it. MCPScope called the repository clean, and showed the files there to Git, with the
+// access token in them.
 func TestAWorktreeThatGitCannotRead(t *testing.T) {
-	const meta = "web-app/.git/worktrees/web-app-login/"
+	empty := func(text string, names ...string) func(meta, dir string) (err error) {
+		return func(meta, _ string) (err error) {
+			for _, name := range names {
+				err = errors.Join(err, os.WriteFile(filepath.Join(meta, name), []byte(text), 0o644))
+			}
+			return err
+		}
+	}
+	closed := func(name string) func(meta, dir string) error {
+		return func(meta, _ string) error { return os.Chmod(filepath.Join(meta, name), 0) }
+	}
 	for name, c := range map[string]struct {
-		file, text string
-		mode       os.FileMode
-		stays      bool // the entries, because Git cannot say what it shares
-		repair     bool // MCPScope knows the command for it
+		folder string // of the worktree
+		damage func(meta, dir string) error
+		stays  bool // the entries, because Git cannot say what it shares
+		repair bool // MCPScope knows the command for it
 	}{
-		"no way to the shared folder":     {meta + "commondir", "", 0o644, true, true},
-		"zeros on the disk":               {meta + "commondir", "\x00\x00\x00\x00\x00\x00", 0o644, true, true},
-		"nobody may read it":              {meta + "commondir", "../..\n", 0, true, true},
-		"no branch":                       {meta + "HEAD", "", 0o644, true, false},
-		"no way to the worktree":          {meta + "gitdir", "", 0o644, false, false},
-		"no way to the repository at all": {"web-app-login/.git", "", 0o644, false, false},
+		"no way to the shared folder":     {"web-app-login", empty("", "commondir"), true, true},
+		"zeros on the disk":               {"web-app-login", empty("\x00\x00\x00\x00\x00\x00", "commondir"), true, true},
+		"nobody may read it":              {"web-app-login", closed("commondir"), true, true},
+		"no branch":                       {"web-app-login", empty("", "HEAD"), true, false},
+		"no way to the worktree":          {"web-app-login", empty("", "gitdir"), false, false},
+		"nothing in any of them":          {"web-app-login", empty("", "commondir", "HEAD", "gitdir"), true, false},
+		"nobody may look":                 {"web-app-login", closed("."), false, false},
+		"nobody may look, inside":         {"web-app/.worktrees/login", closed("."), true, false},
+		"no way to the repository at all": {"web-app-login", func(_, dir string) error { return os.WriteFile(filepath.Join(dir, ".git"), nil, 0o644) }, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if c.mode == 0 && os.Geteuid() == 0 {
+			if os.Geteuid() == 0 {
 				t.Skip("root may read everything")
 			}
 			r := newSharedRepo(t)
-			worktree, file := filepath.Join(r.home, "web-app-login"), filepath.Join(r.home, c.file)
-			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
-			exclude := r.read(".git/info/exclude")
+			dir, meta := filepath.Join(r.home, c.folder), filepath.Join(r.dir, ".git", "worktrees", filepath.Base(c.folder))
+			runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", dir)
+			exclude, was := r.read(".git/info/exclude"), map[string][]byte{}
+			for _, file := range []string{filepath.Join(meta, "commondir"), filepath.Join(meta, "HEAD"), filepath.Join(meta, "gitdir"), filepath.Join(dir, ".git")} {
+				text, err := os.ReadFile(file)
+				r.must(err)
+				was[file] = text
+			}
 			r.render(Options{})
-			was, err := os.ReadFile(file)
-			r.must(errors.Join(err, os.WriteFile(file, []byte(c.text), 0o644), os.Chmod(file, c.mode)))
-			rep, err := Render(r.m, Options{EnsureExclude: true})
+			r.must(c.damage(meta, dir))
+			check, err := Render(r.m, Options{CheckOnly: true})
 			r.must(err)
 			repair := ""
-			for _, a := range rep.Actions {
+			for _, a := range check.Actions {
 				repair = cmp.Or(repair, a.Repair)
 			}
-			rep, err = CleanRepo(r.m, "web-app")
+			rep, err := CleanRepo(r.m, "web-app")
 			r.must(err)
 			for _, rel := range r.configs {
-				_, err := os.Stat(filepath.Join(worktree, rel))
+				_, err := os.Stat(filepath.Join(dir, rel))
 				named := slices.ContainsFunc(rep.Actions, func(a Action) bool {
-					return strings.HasPrefix(filepath.Join(worktree, rel), a.Path) && strings.HasSuffix(a.Detail, ", so the entries of MCPScope stay in it")
+					return strings.HasPrefix(filepath.Join(dir, rel), a.Path) && strings.HasSuffix(a.Detail, ", so the entries of MCPScope stay in it")
 				})
 				if (err == nil) != c.stays || named != c.stays || rep.Refused != c.stays {
 					t.Errorf("%s: %v %+v", rel, err, rep)
 				}
 			}
 			if !c.repair {
-				r.must(os.WriteFile(file, was, 0o644))
+				r.must(os.Chmod(meta, 0o755))
+				for file, text := range was {
+					r.must(os.WriteFile(file, text, 0o644))
+				}
 			} else if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil || repair == "" {
 				t.Errorf("%s: %v %s", repair, err, out)
 			}
-			if files := r.shown(worktree); len(files) > 0 {
+			if files := r.shown(dir); len(files) > 0 {
 				t.Errorf("Git works again, and it sees the access token in %v", files)
 			}
 			r.clean()
 			if text := r.read(".git/info/exclude"); text != exclude || r.record() != "" {
 				t.Errorf("at the end: %q %s", text, r.record())
 			}
-			if out, err := exec.Command("git", "-C", worktree, "status", "--short").CombinedOutput(); err != nil || len(out) > 0 {
+			if out, err := exec.Command("git", "-C", dir, "status", "--short").CombinedOutput(); err != nil || len(out) > 0 {
 				t.Errorf("%v %s", err, out)
 			}
 		})

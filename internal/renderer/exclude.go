@@ -455,10 +455,15 @@ func (o Options) DropExcludeLines(m *manifest.Manifest, path, root string, lines
 	common, away := filepath.Dir(filepath.Dir(path)), awayLines(root, o.StateDir)
 	folders := []string{root, strings.TrimSuffix(common, "/.git")}
 	for _, wt := range gitrepo.Worktrees(common) { // Git itself lists none of them when it cannot read one
-		if wt.Folder != "" {
-			folders = append(folders, wt.Folder)
+		folders = append(folders, wt.Folder)
+	}
+	for key, rec := range everyReceipt(o.StateDir) { // and Git's own file about one can be empty
+		if SameFolder(rec.gitFolder(key), common) {
+			folders = append(folders, rec.folder(key))
 		}
 	}
+	slices.Sort(folders)
+	folders = slices.DeleteFunc(slices.Compact(folders), func(dir string) bool { return dir == "" })
 	for _, line := range lines {
 		if !needed[line] && (slices.Contains(away, line) || slices.ContainsFunc(folders, func(dir string) bool { return hides(dir, line, token) })) {
 			left = append(left, line)
