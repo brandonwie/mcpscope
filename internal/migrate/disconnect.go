@@ -58,6 +58,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	if !ok {
 		return fmt.Errorf("unknown repo %q in manifest", opts.Slug)
 	}
+	renderer.RemoveTemps(renderer.Options{StateDir: opts.StateDir}) // else an unfinished file looks like one of the owner
 	stops, err := stoppedChanges(opts.StateDir, opts.ManifestPath, repoFolder(repo))
 	if err != nil {
 		return err

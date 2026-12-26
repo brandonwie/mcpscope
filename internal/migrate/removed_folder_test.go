@@ -13,7 +13,9 @@ import (
 
 // A connect takes a link of the owner away for a moment, and when somebody kills it then, the next command puts the
 // link back. In the meantime Git can have removed the empty folder around it, or the whole worktree. Then the connect,
-// the disconnect and the restore all failed, and only the backup of the killed connect had the servers of the owner.
+// the disconnect and the restore all failed, and only the backup of the killed connect had the servers of the owner. Or
+// somebody kills it a moment later: the unfinished file in the new folder looked like one of the owner, so the link stayed
+// away, and MCPScope said that it is gone since then.
 func TestALinkThatIsGoneTogetherWithItsFolder(t *testing.T) {
 	both := func(agent string) func(o *AdoptOptions) {
 		return func(o *AdoptOptions) { o.Vendors = []string{"claude", agent} }
@@ -29,11 +31,12 @@ func TestALinkThatIsGoneTogetherWithItsFolder(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		agent, link string
-		remove      []string // for Git, in the main folder
+		remove      []string // for Git, in the main folder, or nothing for an unfinished file
 		said        string   // in the report
 	}{
 		"the worktree":          {"codex", "web-app-login/.codex", []string{"worktree", "remove", "--force", "../web-app-login"}, "~/web-app-login is gone, so its files did not come back."},
 		"the folders around it": {"agy", "web-app/.agents/plugins/mcpscope-repo", []string{"clean", "-fdq"}, ""},
+		"an unfinished file":    {"codex", "web-app/.codex", nil, ""},
 	} {
 		for what, next := range map[string]func(s *sandbox, web string) (notes []string){
 			"a connect": func(s *sandbox, web string) []string {
@@ -68,9 +71,16 @@ func TestALinkThatIsGoneTogetherWithItsFolder(t *testing.T) {
 					t.Fatalf("%v %s", err, out)
 				}
 
-				s.git(web, c.remove...)
-				if _, err := os.Stat(filepath.Dir(link)); !os.IsNotExist(err) {
-					t.Fatal("the folder is still there", err)
+				if c.remove == nil {
+					notes := filepath.Join(s.state, "backups", s.last().ID, notesFile)
+					lines := strings.Split(strings.TrimSpace(s.read(notes)), "\n") // the last one took the link away
+					s.write(notes, s.read(notes)+strings.Replace(lines[len(lines)-1], link, filepath.Join(link, "config.toml"), 1))
+					s.write(filepath.Join(link, ".mcpscope-17.tmp"), "Bearer 1")
+				} else {
+					s.git(web, c.remove...)
+					if _, err := os.Stat(filepath.Dir(link)); !os.IsNotExist(err) {
+						t.Fatal("the folder is still there", err)
+					}
 				}
 				if _, err := os.Stat(login); err != nil {
 					maps.DeleteFunc(before, func(path, _ string) bool { return strings.HasPrefix(path, login) })
