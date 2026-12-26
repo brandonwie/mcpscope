@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"os"
@@ -195,6 +196,7 @@ func TestAWorktreeThatGitCannotRead(t *testing.T) {
 		repair     bool // MCPScope knows the command for it
 	}{
 		"no way to the shared folder":     {meta + "commondir", "", 0o644, true, true},
+		"zeros on the disk":               {meta + "commondir", "\x00\x00\x00\x00\x00\x00", 0o644, true, true},
 		"nobody may read it":              {meta + "commondir", "../..\n", 0, true, true},
 		"no branch":                       {meta + "HEAD", "", 0o644, true, false},
 		"no way to the worktree":          {meta + "gitdir", "", 0o644, false, false},
@@ -213,7 +215,10 @@ func TestAWorktreeThatGitCannotRead(t *testing.T) {
 			r.must(errors.Join(err, os.WriteFile(file, []byte(c.text), 0o644), os.Chmod(file, c.mode)))
 			rep, err := Render(r.m, Options{EnsureExclude: true})
 			r.must(err)
-			repair := rep.Actions[slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Repair != "" || !c.repair })].Repair
+			repair := ""
+			for _, a := range rep.Actions {
+				repair = cmp.Or(repair, a.Repair)
+			}
 			rep, err = CleanRepo(r.m, "web-app")
 			r.must(err)
 			for _, rel := range r.configs {
@@ -227,7 +232,7 @@ func TestAWorktreeThatGitCannotRead(t *testing.T) {
 			}
 			if !c.repair {
 				r.must(os.WriteFile(file, was, 0o644))
-			} else if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil {
+			} else if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil || repair == "" {
 				t.Errorf("%s: %v %s", repair, err, out)
 			}
 			if files := r.shown(worktree); len(files) > 0 {

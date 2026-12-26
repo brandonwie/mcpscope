@@ -163,10 +163,10 @@ func OpenCommand(path string) string {
 func repairWorktree(wt string) string {
 	own := gitrepo.ReadPath(filepath.Join(wt, ".git"), "gitdir:")
 	way := filepath.Join(own, "commondir")
-	switch text, err := os.ReadFile(way); {
-	case own == "" || errors.Is(err, os.ErrNotExist) || len(text) > 0:
+	_, err := os.ReadFile(way)
+	if _, bad := os.Stat(gitrepo.ReadPath(way, "")); own == "" || errors.Is(err, os.ErrNotExist) || bad == nil {
 		return ""
-	case err != nil:
+	} else if err != nil {
 		return OpenCommand(way)
 	}
 	return "echo ../.. > " + ShellPath(way)

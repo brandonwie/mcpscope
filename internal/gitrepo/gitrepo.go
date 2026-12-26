@@ -76,7 +76,7 @@ func CommonDir(root string) (dir string, linked bool) {
 		return own, false
 	}
 	common := ReadPath(way, "")
-	if common == "" { // the computer went down while Git wrote it, or nobody may read it
+	if _, err := os.Stat(common); err != nil { // the computer went down while Git wrote it, or nobody may read it
 		common = filepath.Dir(filepath.Dir(own)) // of .git/worktrees/<name>
 	}
 	if real, err := filepath.EvalSymlinks(common); err == nil {
