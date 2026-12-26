@@ -34,6 +34,7 @@ import (
 type receipt struct {
 	Path     string            `json:"path"`
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
+	Git      string            `json:"git,omitempty"`    // the Git folder that its folder belongs to: see another
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
 	Marker   string            `json:"managed_marker"`
@@ -48,7 +49,7 @@ type receipt struct {
 	Again    int               `json:"made_again,omitempty"`    // how often MCPScope made the file again, because it was gone
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
 
-	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
+	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML. See direct too
 
 	// Somebody can kill the program at any moment. So a change notes here first what it is about to do, and
 	// then the next command knows it whether it came to that or not: see settled and linkAt.
@@ -101,6 +102,22 @@ func (rec receipt) object(dir string) []string {
 	return []string{"mcpServers"}
 }
 
+// direct stands in front of the name of a server that OpenCode has directly under mcp, and not under mcp.servers. That
+// is the form of its version 1. Version 2 still reads it, but of two servers with one name it takes the other one.
+const direct = "mcp\x00"
+
+// oldForm returns these servers. All of them belong to the owner.
+func oldForm(doc *JSONDoc) map[string]json.RawMessage {
+	_, entries, _ := doc.Entries("mcp")
+	servers := map[string]json.RawMessage{}
+	for name, text := range entries {
+		if scanner.OpenCodeServer(name) {
+			servers[direct+name] = text
+		}
+	}
+	return servers
+}
+
 type reconciler struct {
 	Options
 	noReceipts bool   // nothing tells what MCPScope wrote for the repository
@@ -117,7 +134,7 @@ type reconciler struct {
 	settings          *JSONDoc        // Claude Code's own, as they were at first
 	lock              string          // of a Git command that still changes the folder
 	unlinked          bool            // an old link is gone, and the files in its place have to come
-	seenNow           []string        // files of the owner that Git saw before hide added its first line
+	seenNow           []ownFile       // see ownFiles
 	exposed           map[string]bool // those that are hidden now
 	way, effect       string          // see wayOut
 	begins            bool            // see Begin
@@ -212,8 +229,8 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
-	if exposed := slices.DeleteFunc(r.seenNow, func(path string) bool { return !r.exposed[path] }); len(exposed) > 0 {
-		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
+	if note := r.exposedNote(); note != "" {
+		_ = r.action("all", r.root, "hidden", note)
 	}
 	if r.second {
 		r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: "all", Path: r.root, Status: "two_writers",
@@ -221,6 +238,7 @@ func (r *reconciler) run() (retErr error) {
 			Effect: "Disconnect the folder on one of the two.", Repair: "mcpscope remove-repo " + r.slug})
 	}
 	if !r.clean {
+		r.nameLines()
 		return nil
 	}
 	if err := r.cleanRest(folders); err != nil || r.CheckOnly || r.DryRun || r.root == "" {
@@ -235,7 +253,10 @@ func (r *reconciler) run() (retErr error) {
 	r.agents = slices.DeleteFunc(slices.Clone(r.agents), func(v string) bool { // one line hides the files of all folders
 		return slices.ContainsFunc(folders, func(dir string) bool { return r.leaves(dir, v) })
 	})
-	return r.unhide()
+	if err := r.unhide(); err != nil {
+		return err
+	}
+	return r.tellHidden(folders)
 }
 
 func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Leave(dir, v) }
@@ -388,10 +409,11 @@ func PutReceiptsBack(m *manifest.Manifest, slug, name string, saved map[string][
 				r.files[key] = rec
 				continue
 			}
-			if err := r.AddExcludeLines(key, rec.Lines...); err != nil {
+			lines := LinesFor(m, slug, r.root, rec.Lines)
+			if err := r.AddExcludeLines(key, lines...); err != nil {
 				return err
 			}
-			r.note(key, rec.Lines...)
+			r.note(key, lines...)
 		}
 	}
 	if name != slug { // what is about another repository keeps its name: see foreign
@@ -482,10 +504,14 @@ func (rec receipt) outdated(key string) bool {
 	return rec.Gone == "" && len(rec.fit(key)) == 0 && !rec.isOf(text)
 }
 
-// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
-func ServersIn(receipts []byte, path string) []string {
+// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says. In Claude Code's
+// own settings it wrote them for a folder.
+func ServersIn(receipts []byte, path, folder string) []string {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read names none
+	if folder != "" {
+		path = settingsKey(path, folder)
+	}
 	return sortedKeys(files[path].Servers)
 }
 
@@ -843,6 +869,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			note = sentence(note, unusualNote(p))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
+		rec.Git = commonDir(rec.folder(key))
 		if !r.knownTo03(v, key, next, rec) {
 			rec.SHA = beyond03 + rec.SHA
 		}
@@ -882,6 +909,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		_ = r.action(v, p, status, note)
 	}
 	_, dir, _ := rec.split(key)
+	if dir == "" && r.toldExposed(v, key) {
+		return nil
+	}
 	return r.tokenLeft(v, p, next, dir)
 }
 

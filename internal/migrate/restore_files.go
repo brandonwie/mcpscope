@@ -212,6 +212,9 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
 			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.", item.unlikeBefore(), why)
 		}
+		if why := r.hidesOther(dir, item.Vendor); why != "" && renderer.HasToken(saved) {
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it. %s.", item.unlikeBefore(), why)
+		}
 		if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil && renderer.HasToken(saved) {
 			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", item.unlikeBefore(), err)
 		}
@@ -227,6 +230,17 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		return path, why
 	}
 	return "", ""
+}
+
+// hidesOther says why Git would not see a file of the owner in another worktree any more with the config of an agent in a
+// folder, or "".
+func (r *restoration) hidesOther(dir, agent string) string {
+	for _, repo := range r.repos {
+		if slices.Contains(repo.folders, dir) {
+			return renderer.HidesOther(r.goal(repo))(dir, agent)
+		}
+	}
+	return ""
 }
 
 // filesStay is the end of the sentence about a folder in which no file goes back. It says what is with the entries of

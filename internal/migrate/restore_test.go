@@ -355,7 +355,7 @@ func TestRestoreLeavesAFolderThatIsThereAgain(t *testing.T) {
 		s.write(filepath.Join(codex, "config.toml"), "model = \"o4\"\n\n[mcp_servers.playwright]\ncommand = \"playwright-mcp\"\n")
 		rep := s.restore(undo)
 		s.says(rep, "playwright in ~/web-app/.codex/config.toml came later, so it stays.")
-		if text := s.read(filepath.Join(codex, "config.toml")); !strings.Contains(text, "playwright-mcp") || !strings.Contains(text, "/s/notion") || len(rep.Skipped) != 1 {
+		if text := s.read(filepath.Join(codex, "config.toml")); !strings.Contains(text, "playwright-mcp") || !strings.Contains(text, "/s/notion") || len(leftAlone(rep.Skipped)) != 1 {
 			t.Errorf("%s\n%q", text, rep.Skipped)
 		}
 	})

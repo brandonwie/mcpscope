@@ -45,8 +45,8 @@ func openChanges(stateDir, manifestPath string) (list []Unfinished) {
 		case s.redo != "" && s.did:
 			u.Note, u.Repair = "so a part of it can be missing.", "Finish it with: mcpscope restore "+s.redo
 			named = append(named, s.redo)
-		case len(s.gone)+len(s.away) > 0:
-			u.Note = "and since then this is gone: " + inWords(slices.Concat(s.gone, s.away)) + "."
+		case len(s.gone)+len(s.maybe) > 0:
+			u.Note = "and since then this is gone: " + inWords(slices.Concat(s.gone, s.maybe)) + "."
 		case s.half && s.did:
 			u.Note = "so only a part of it is done."
 		default:
@@ -88,36 +88,4 @@ func (rec *BackupRecord) words() string {
 		return what + " of " + rec.Server
 	}
 	return what + " of an import"
-}
-
-// OnlyCopies says by the ID of a backup what its owner has nowhere else: what a change took that was stopped, and the
-// servers that went away with their file.
-func OnlyCopies(stateDir string) (only map[string][]string, err error) {
-	all, err := ListBackups(stateDir)
-	only = map[string][]string{}
-	for i := range all {
-		if items := all[i].onlyCopies(stateDir); len(items) > 0 {
-			only[all[i].ID] = items
-		}
-	}
-	return only, err
-}
-
-func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
-	switch {
-	case rec.RestoredAt != "":
-	case rec.Kind == "lost":
-		for _, f := range rec.stillLost() {
-			for _, server := range f.Servers {
-				only = append(only, "the server "+server+" in "+renderer.Tilde(f.Path))
-			}
-		}
-	case !rec.Finished() && rec.canTell():
-		s, err := lookAt(stateDir, rec, nil)
-		only = slices.Concat(s.gone, s.away)
-		if err != nil {
-			only = append(only, "something that MCPScope cannot read")
-		}
-	}
-	return only
 }

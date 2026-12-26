@@ -463,8 +463,7 @@ func (item *BackedUpItem) without(bundle string, now []byte) (text []byte, notes
 	case now == nil:
 		return nil, nil, errOthers
 	case item.Kind == "exclude":
-		added := namesIn(item.Added)
-		rest := renderer.WithoutLines(string(now), func(line string) bool { return slices.Contains(added, line) })
+		rest := renderer.WithoutLines(string(now), namesIn(item.Added))
 		if rest = renderer.WithLines(rest, namesIn(item.Removed)...); rest == "" && saved == nil {
 			return nil, nil, nil
 		}
@@ -499,7 +498,7 @@ func sumOf(text []byte) string {
 func linesOnlyIn(text, other []byte) (refs []EntryRef) {
 	seen := lineSet(other)
 	for _, line := range strings.Split(string(text), "\n") {
-		if line = strings.TrimSpace(line); line != "" && !slices.Contains(seen, line) {
+		if line = renderer.ExcludeRule(line); line != "" && !slices.Contains(seen, line) {
 			seen, refs = append(seen, line), append(refs, EntryRef{Object: []string{}, Name: line})
 		}
 	}

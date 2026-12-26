@@ -51,7 +51,7 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 		sayLeft(rep.Left)
 	case rep.WorktreeOf != "":
 		say("Disconnected %s.\n", rep.Removed)
-	case clean && gone != nil:
+	case gone != nil:
 		say("Disconnected %s. Its folder is gone, so there was nothing to remove from it.\n", rep.Removed)
 	case clean:
 		say("Disconnected %s and removed what MCPScope wrote into it.\n", rep.Removed)

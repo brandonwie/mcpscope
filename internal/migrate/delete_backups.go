@@ -53,9 +53,16 @@ func DeleteBackups(stateDir string, ids []string, check ...func(id string, only 
 			if rec.ID != id || rec.lock() != locks[id] {
 				return errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
 			}
-			for _, ask := range check {
-				if err := ask(id, rec.onlyCopies(stateDir)); err != nil {
+			if len(check) > 0 && len(rec.onlyCopies(stateDir)) > 0 {
+				// A newer backup can hold the same entry. Keep the same one as the list does.
+				only, err := OnlyCopies(stateDir)
+				if err != nil {
 					return err
+				}
+				for _, ask := range check {
+					if err := ask(id, only[id]); err != nil {
+						return err
+					}
 				}
 			}
 			bundle := filepath.Join(backupsRoot(stateDir), id)
@@ -78,6 +85,58 @@ func DeleteBackups(stateDir string, ids []string, check ...func(id string, only 
 		deleted = append(deleted, id)
 	}
 	return deleted, nil
+}
+
+// OnlyCopies says by the ID of a backup what the owner has nowhere else: what MCPScope replaced, and what Git took. When
+// two backups have it, the newer one counts. Who deletes old backups does not know that, so it has to stay.
+func OnlyCopies(stateDir string) (only map[string][]string, err error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
+	list, err := ListBackups(stateDir)
+	only, seen := map[string][]string{}, map[string]bool{}
+	for i := range list {
+		rec := &list[i]
+		for _, name := range rec.onlyCopies(stateDir) {
+			if !seen[name] {
+				seen[name], only[rec.ID] = true, append(only[rec.ID], name)
+			}
+		}
+	}
+	return only, err
+}
+
+func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
+	switch {
+	case rec.RestoredAt != "" && rec.Finished() && !rec.Ahead:
+	case rec.Kind == "lost":
+		for _, f := range rec.stillLost() {
+			for _, server := range f.Servers {
+				only = append(only, "the server "+server+" in "+renderer.Tilde(f.Path))
+			}
+		}
+	case !rec.Finished() && rec.canTell():
+		s, err := lookAt(stateDir, rec, nil)
+		only = slices.Concat(s.gone, s.away)
+		if err != nil {
+			only = append(only, "something that MCPScope cannot read")
+		}
+	default:
+		r, err := newRestoration(stateDir, rec.ID)
+		if err != nil {
+			return nil // a backup of the folders of version 0.2
+		}
+		for i := range r.rec.Items {
+			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
+				took, others, _ := r.lost(item)
+				only = append(only, took...)
+				if !rec.Finished() {
+					only = append(only, others...)
+				}
+			}
+		}
+	}
+	return only
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that

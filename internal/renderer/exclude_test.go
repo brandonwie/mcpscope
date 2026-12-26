@@ -152,3 +152,31 @@ func TestTheRecordsGoWithTheLastAgent(t *testing.T) {
 	}
 	r.same("after the last agent", r.files(), before)
 }
+
+// MCPScope adds each line only when it is not there. So one that comes later, or that is there when its own ones are gone,
+// is the owner's. It went away with the others, and Git saw the file that its owner had hidden.
+func TestLinesOfTheOwnerStay(t *testing.T) {
+	const line = "/.mcp.json\n"
+	for name, c := range map[string]struct{ before, then, want string }{ // then takes the place of the whole file, + comes behind it
+		"before the connect":          {"*.log\n" + line, "+", "*.log\n" + line},
+		"a second one":                {"*.log\n", "+" + line, "*.log\n" + line},
+		"in the place of ours":        {"*.log\n", line + "*.log\n", line + "*.log\n"},
+		"beside a line that is alike": {" " + line, "+/.mcp.json\t\n", " " + line + "/.mcp.json\t\n"},
+	} {
+		r := newSharedRepo(t)
+		r.write(".git/info/exclude", c.before)
+		r.render(Options{})
+		if more, behind := strings.CutPrefix(c.then, "+"); behind {
+			c.then = r.read(".git/info/exclude") + more
+		}
+		r.write(".git/info/exclude", c.then)
+		r.render(Options{}) // the service does this all day
+		if seen, err := gitrepo.Untracked(r.dir, r.configs...); err != nil || len(seen) > 0 {
+			t.Errorf("%s: Git sees %v (%v)", name, seen, err)
+		}
+		r.clean()
+		if got := r.read(".git/info/exclude"); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

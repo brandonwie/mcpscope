@@ -72,7 +72,7 @@ func TestLostServers(t *testing.T) {
 	succeeds(t, "restore "+undo)
 	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
 	ageBackup(t, id, 31)
-	refuses(t, "backups delete --older-than 30d", "nothing was deleted", id)
+	succeeds(t, "backups delete --older-than 30d", id+" stays, because only this backup has the server figma", "mcpscope backups delete "+id+" --confirm lost")
 	succeeds(t, "backups delete "+id+" --confirm lost")
 	if text := readFile(t, file); strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
 		t.Error(text)

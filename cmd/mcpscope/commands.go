@@ -161,8 +161,8 @@ it is. Files that Git tracks are never changed. Look first with --dry-run.`,
 		{
 			name: "remove-repo", args: "<repo>", aka: "disconnect", setup: setupRemoveRepo,
 			summary: "Disconnect a repository",
-			about: `With --clean it also removes what MCPScope wrote into the repository. There is a backup first,
-and mcpscope restore brings the repository back.`,
+			about: `With --clean it also removes what MCPScope wrote into the repository, and your own servers that it
+had replaced come back. There is a backup first, and mcpscope restore brings the repository back.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{
@@ -243,8 +243,8 @@ func inspectCommands() []command {
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make a
 backup. A switch makes none: take it back with mcpscope on or off. delete takes backups away for
-good: those that you name, or all that are older than --older-than. When a backup has the only copy
-of a server of yours, it asks for --confirm lost.`,
+good. --older-than keeps the last copy of a server of yours. To delete that copy too, name its
+backup and add --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{

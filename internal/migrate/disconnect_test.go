@@ -54,7 +54,7 @@ func TestADisconnectCanBeTakenBack(t *testing.T) {
 					}
 				}
 			}
-			if restored := s.restore(rep.BackupID); len(restored.Skipped) != 0 {
+			if restored := s.restore(rep.BackupID); len(leftAlone(restored.Skipped)) != 0 {
 				t.Errorf("%q", restored.Skipped)
 			}
 			s.same("after the restore", s.tree(s.home), before)
@@ -306,8 +306,8 @@ func TestAWorktreeThatItsMainRepositoryCannotServe(t *testing.T) {
 		web := s.newRepo("web-app")
 		login = s.worktree(web, "web-app-login")
 		s.write(filepath.Join(login, ".mcp.json"), `{"mcpServers": {`+notionEntry+`}}`)
-		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}} // a note`) // its own trouble is no news
 		id = s.connect(login, alone, takeover, with("notion")).BackupID
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}} // a note`) // its own trouble is no news
 		s.connect(web, with("notion", "linear"), func(o *AdoptOptions) { o.Vendors = []string{"codex"} })
 		m := s.settings()
 		repo := m.Repos["web-app"]
@@ -678,5 +678,41 @@ func TestDisconnectOfAnUnknownRepository(t *testing.T) {
 	}
 	if list, _ := ListBackups(s.state); len(list) != 0 {
 		t.Errorf("backups: %+v", list)
+	}
+}
+
+// Disconnecting without --clean leaves the config files in place. When Git already sees or tracks one of them with
+// the access token, the report has to say so, because after the disconnect doctor and render no longer look there.
+func TestDisconnectWithoutCleanNamesExposedToken(t *testing.T) {
+	for name, expose := range map[string]struct {
+		setup func(s *sandbox, web string)
+		want  string
+	}{
+		"tracked with git add -f": {
+			func(s *sandbox, web string) { s.git(web, "add", "-f", ".mcp.json") },
+			"rm --cached -f .mcp.json",
+		},
+		"shown by .gitignore": {
+			func(s *sandbox, web string) { s.write(filepath.Join(web, ".gitignore"), "!.mcp.json\n") },
+			"Git sees this file with the access token",
+		},
+		"missing exclude line": {
+			func(s *sandbox, web string) { s.write(filepath.Join(web, ".git/info/exclude"), "# empty\n") },
+			"no line in ~/web-app/.git/info/exclude hides it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			expose.setup(s, web)
+			rep := s.disconnect("web-app", false)
+			if !slices.ContainsFunc(rep.Notes, func(n string) bool {
+				return strings.Contains(n, "~/web-app/.mcp.json") && strings.Contains(n, "access token") && strings.Contains(n, expose.want)
+			}) {
+				t.Errorf("notes do not warn about exposed token: %q", rep.Notes)
+			}
+		})
 	}
 }

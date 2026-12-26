@@ -17,8 +17,15 @@ import (
 // listedBackup adds what only the list needs.
 type listedBackup struct {
 	migrate.BackupRecord
-	SizeBytes int64  `json:"size_bytes"`
-	Later     string `json:"later,omitempty"` // of a change that did not finish: the backup to restore before this one
+	SizeBytes  int64    `json:"size_bytes"`
+	Later      string   `json:"later,omitempty"`        // of a change that did not finish: the backup to restore before this one
+	OnlyCopyOf []string `json:"only_copy_of,omitempty"` // what the owner has nowhere else
+}
+
+// keptBackup is one that is old enough to go, and that stays all the same.
+type keptBackup struct {
+	ID         string   `json:"id"`
+	OnlyCopyOf []string `json:"only_copy_of"`
 }
 
 func setupBackups(fs *flag.FlagSet) action {
@@ -43,17 +50,21 @@ func setupBackups(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
+		only, err := migrate.OnlyCopies(*stateDir)
+		if err != nil {
+			return err
+		}
 		if *asJSON {
 			sized := make([]listedBackup, len(list))
 			for i, b := range list {
-				sized[i] = listedBackup{BackupRecord: b, SizeBytes: migrate.BackupSize(*stateDir, b.ID)}
+				sized[i] = listedBackup{BackupRecord: b, SizeBytes: migrate.BackupSize(*stateDir, b.ID), OnlyCopyOf: only[b.ID]}
 				if later := b.Later(list); later != nil {
 					sized[i].Later = later.ID
 				}
 			}
 			return printJSON(sized)
 		}
-		printBackups(term.New(os.Stdout), list)
+		printBackups(term.New(os.Stdout), list, only)
 		return nil
 	}
 }
@@ -62,12 +73,12 @@ func setupBackups(fs *flag.FlagSet) action {
 // would take back more than the switch.
 const backupMakers = "Connecting, disconnecting, importing, moving, removing, starting over and mcpscope trust make one. Take a switch back with mcpscope on or off."
 
-func printBackups(p *term.Printer, list []migrate.BackupRecord) {
+func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string][]string) {
 	if len(list) == 0 {
 		p.Printf("There are no backups. %s\n", backupMakers)
 		return
 	}
-	rows := make([][]string, len(list))
+	rows, last := make([][]string, len(list)), []string{}
 	for i, b := range list {
 		note := ""
 		switch {
@@ -79,9 +90,15 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord) {
 			note = "restored " + localTime(b.RestoredAt)
 		}
 		rows[i] = []string{b.ID, localTime(b.CreatedAt), changeOf(b, list), p.Dim(note)}
+		if only[b.ID] != nil {
+			last = append(last, b.ID)
+		}
 	}
 	p.Table("", rows)
 	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
+	if len(last) > 0 {
+		p.Printf("That leaves %s, because servers of yours are only there.\n", join(last))
+	}
 }
 
 // deleteBackups deletes the named backups, or all that are older than age. lost says that it may delete what nothing
@@ -97,6 +114,11 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	if err != nil {
 		return err
 	}
+	only, err := migrate.OnlyCopies(stateDir)
+	if err != nil {
+		return err
+	}
+	kept := []keptBackup{}
 	if age != "" {
 		limit, err := parseAge(age)
 		if err != nil {
@@ -104,7 +126,12 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 		}
 		before := time.Now().Add(-limit)
 		for _, b := range list {
-			if made, err := time.Parse(time.RFC3339, b.CreatedAt); err == nil && made.Before(before) {
+			made, err := time.Parse(time.RFC3339, b.CreatedAt)
+			switch {
+			case err != nil || !made.Before(before):
+			case only[b.ID] != nil:
+				kept = append(kept, keptBackup{b.ID, only[b.ID]})
+			default:
 				ids = append(ids, b.ID)
 			}
 		}
@@ -113,10 +140,6 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) && !migrate.IsLeftover(stateDir, id) {
 			return unknownBackup(list, id)
 		}
-	}
-	only, err := migrate.OnlyCopies(stateDir)
-	if err != nil {
-		return err
 	}
 	var last []string
 	for _, id := range ids {
@@ -135,13 +158,18 @@ func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool)
 	})
 	switch {
 	case asJSON: // also next to an error, because some can be gone by then
-		if e := printJSON(map[string]any{"deleted": deleted}); err == nil {
+		if e := printJSON(map[string]any{"deleted": deleted, "kept": kept}); err == nil {
 			err = e
 		}
-	case len(ids) == 0:
+	case len(ids)+len(kept) == 0:
 		say("No backup is that old.\n")
 	case len(deleted) > 0:
 		say("Deleted %s for good.\n", count(len(deleted), "backup", "backups"))
+	}
+	if !asJSON {
+		for _, b := range kept {
+			say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s --confirm lost\n", b.ID, inWords(b.OnlyCopyOf), b.ID)
+		}
 	}
 	return err
 }
@@ -173,6 +201,8 @@ func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
 		words = b.Kind
 	}
 	switch {
+	case b.Ahead:
+		return "copied your servers in " + b.RepoSlug // nothing of them is lost yet
 	case b.RepoPath != "", b.Kind == "trust": // the other kinds are not about one repository
 		return words + " " + b.RepoSlug
 	case b.Server != "":

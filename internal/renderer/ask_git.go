@@ -17,6 +17,7 @@ type gitAnswers struct {
 	shared    []string          // see gitrepo.Shared
 	sharedErr error
 	seen      map[string]string // see seenByGit
+	unhidden  map[string]bool   // the same
 	seenErr   error
 	open      sync.WaitGroup // the questions without an answer
 }
@@ -48,7 +49,7 @@ func (r *reconciler) askGit(wt string) *gitAnswers {
 		g.open.Add(1)
 		go func() {
 			defer g.open.Done()
-			g.seen, g.seenErr = seenByGit(wt)
+			g.seen, g.unhidden, g.seenErr = seenByGit(wt)
 		}()
 	}
 	r.knowGit(wt, g)
@@ -80,6 +81,14 @@ func GitFiles(dir string) (files []string) {
 			return files
 		}
 	}
+}
+
+// AgentFiles returns the files that MCPScope keeps for some agents, below each folder of a repository.
+func AgentFiles(agents []string) (files []string) {
+	for _, v := range agents {
+		files = append(files, agentFiles[v]...)
+	}
+	return files
 }
 
 // shares reports whether Git shares the config of an agent, a file in its folder, or a link in the place of a

@@ -238,6 +238,11 @@ func (r *restoration) run() error {
 	}
 	r.planRepos()
 	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // else they look like files of the owner
+	var seen []func() string
+	for _, repo := range r.repos {
+		m, slug := r.goal(repo)
+		seen = append(seen, renderer.WatchOwn(m, slug, renderer.Options{StateDir: r.state}))
+	}
 	r.planFiles()
 	if r.toMain = (&handBack{}); r.rec.RepoPath != "" && r.next != nil {
 		r.toMain = newHandBack(r.next, r.repos[0].slug, realPath(r.rec.RepoPath), r.repos[0].folders, renderer.Options{StateDir: r.state})
@@ -266,6 +271,11 @@ func (r *restoration) run() error {
 	r.nameGone()
 	r.nameLater()
 	r.nameLost()
+	for n, repo := range r.repos {
+		if note := seen[n](); note != "" && r.rec.Finished() { // else his files are as he knows them
+			r.skip("%s: %s.", renderer.Tilde(repoFolder(repo.settings.Repos[repo.slug])), note)
+		}
+	}
 	return nil
 }
 
@@ -387,6 +397,15 @@ func (r *restoration) took(path string) []EntryRef {
 		return item.Removed
 	}
 	return nil
+}
+
+// goal returns the settings with which the files of a repository come back, and its name there. The entry of now can have
+// fewer agents.
+func (r *restoration) goal(repo restoredRepo) (m *manifest.Manifest, slug string) {
+	if repo.entry != "" {
+		return r.next, repo.entry
+	}
+	return repo.settings, repo.slug
 }
 
 // planRepos finds the repositories whose files go back. A connect, a disconnect and their undo
@@ -532,9 +551,9 @@ func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 		}
 	}
 	note, said := r.notes[about]
-	if !said {
+	if !said || a.Exposed { // that Git shares the access token counts more
 		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
-	} else if hasEntries && !strings.Contains(note, still) {
+	} else if hasEntries && !strings.Contains(note, still) && !strings.Contains(note, "the entries of MCPScope stay in it") {
 		note += still
 	}
 	r.notes[about] = withRepair(note, a.Repair)
@@ -751,7 +770,13 @@ func (r *restoration) isInPlace(path string) bool {
 // access token before its line is there.
 func (r *restoration) hideFiles() error {
 	opts := r.undo.options()
-	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, _ string) error {
+	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, dir string) error {
+		for _, repo := range r.repos {
+			if slices.Contains(repo.folders, dir) {
+				m, slug := r.goal(repo)
+				removed = renderer.LinesFor(m, slug, dir, removed)
+			}
+		}
 		return opts.AddExcludeLines(item.OriginalPath, removed...)
 	})
 	if err != nil {
@@ -796,8 +821,14 @@ func (r *restoration) showFiles() error {
 			return err
 		}
 		others := func(text []byte) string {
-			return strings.TrimSpace(renderer.WithoutLines(string(text), func(line string) bool { return slices.Contains(removed, line) }))
+			return strings.TrimSpace(renderer.WithoutLines(string(text), removed))
 		}
+		// Somebody can have taken those of the change out since then. One that is there now is the owner's. A change that
+		// stopped can have added lines before it noted them.
+		noted, _ := renderer.NotedLines(r.state, item.OriginalPath)
+		added = slices.DeleteFunc(added, func(line string) bool {
+			return r.rec.Finished() && line != renderer.TempLine && !slices.Contains(noted, line)
+		})
 		was := lineSet(saved)
 		for _, line := range namesIn(r.undo.at(item.OriginalPath).Added) {
 			if !slices.Contains(was, line) {
@@ -824,7 +855,7 @@ func (r *restoration) showFiles() error {
 func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []string, dir string) error) error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		if item.Kind != "exclude" {
+		if item.Kind != "exclude" || renderer.LeadsOut(item.OriginalPath) != "" {
 			continue
 		}
 		saved, err := item.content(r.bundle)
@@ -864,7 +895,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []s
 func lineSet(text []byte) []string {
 	var lines []string
 	for _, line := range strings.Split(string(text), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = renderer.ExcludeRule(line); line != "" {
 			lines = append(lines, line)
 		}
 	}

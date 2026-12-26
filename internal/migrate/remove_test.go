@@ -954,7 +954,7 @@ func TestRestoreWithLinkedSettings(t *testing.T) {
 			id := change(s)
 			after := s.settings()
 			first := s.takeBack(id)
-			if now := s.settings(); !sameManifest(now, before) || len(first.Skipped) > 0 {
+			if now := s.settings(); !sameManifest(now, before) || len(leftAlone(first.Skipped)) > 0 {
 				t.Errorf("servers %v, repositories %v, %q", sortedKeys(now.Servers), sortedKeys(now.Repos), first.Skipped)
 			}
 			s.same("after the restore", s.tree(s.at("web-app")), files)
