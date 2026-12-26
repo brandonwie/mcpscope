@@ -135,7 +135,7 @@ extension AppStore {
                     if let owner = result.worktreeOf, !owner.isEmpty { route = .repos(owner) }
                     else { route = .repos() }
                 }
-                let shared = result.worktreeOf?.isEmpty == false
+                let shared = sharing && !result.isIncomplete && result.worktreeOf == main
                 let summary = shared ? "\(slug) uses shared switches again." : "\(slug) is disconnected."
                 post(result.isIncomplete ? .warning : .success, summary, detail: noticeDetail(result.lines),
                      about: .repo(slug), backupID: result.backupID)
