@@ -60,8 +60,14 @@ func startError(path, socket string, err error) error {
 	if !taken && !strings.Contains(err.Error(), "already listening") {
 		return err
 	}
-	if _, noService := askService(path); noService == nil || !taken {
+	if _, noService := askService(path); noService == nil {
 		return errors.New("the MCPScope service already runs. See it with: mcpscope service status")
+	}
+	if !taken {
+		if installedHere() {
+			return errors.New("the service does not answer. Restart it with: mcpscope service restart")
+		}
+		return errors.New(hungByHand)
 	}
 	address := "the address of the service"
 	var at *net.OpError

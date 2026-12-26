@@ -24,6 +24,9 @@ func restartService() string {
 	if status.ServiceInstalled() {
 		return "Restart it with: mcpscope service restart"
 	}
+	if runtime.GOOS != "darwin" {
+		return "Press Ctrl-C in the terminal running mcpscope serve or stop its start-up script, then start it again."
+	}
 	return "Quit the MCPScope app or stop the service in the terminal that runs it, then start it again."
 }
 

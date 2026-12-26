@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -146,4 +147,21 @@ func TestLinuxTextsDoNotNameTheApp(t *testing.T) {
 	check("with an old service that nobody installed", lines...)
 	installServiceFile(t)
 	check("with an installed service", lines...)
+}
+
+func TestLinuxHangingServiceWithoutSystemd(t *testing.T) {
+	home, _ := withoutSystemd(t)
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	out := succeeds(t, "service status")
+	if !strings.Contains(out, "does not answer") || !strings.Contains(out, "Ctrl-C") || strings.Contains(out, "not running") {
+		t.Errorf("status: %s", out)
+	}
+	for _, err := range []error{
+		startError(manifest.DefaultManifestPath(), manifest.SocketPath(home), fmt.Errorf("daemon already listening")),
+		func() error { _, err := captureRun(t, "service", "restart"); return err }(),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "Ctrl-C") || !strings.Contains(err.Error(), "mcpscope serve") {
+			t.Errorf("missing recovery step: %v", err)
+		}
+	}
 }

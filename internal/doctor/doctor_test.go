@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -598,6 +599,9 @@ func TestAServiceThatIsNotInstalledGetsNoCommand(t *testing.T) {
 	startService(t, `[`)
 	fix := func() string {
 		return find(t, doctor.Run(context.Background(), newManifest()), "broker.servers").Remediation
+	}
+	if got := fix(); runtime.GOOS != "darwin" && (strings.Contains(got, "MCPScope app") || !strings.Contains(got, "mcpscope serve")) {
+		t.Errorf("wrong platform advice: %s", got)
 	}
 	if got := fix(); strings.Contains(got, "mcpscope service") || !strings.HasSuffix(got, "then start it again.") {
 		t.Errorf("not installed: %s", got)
