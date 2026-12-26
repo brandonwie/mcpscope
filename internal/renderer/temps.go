@@ -2,6 +2,8 @@ package renderer
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -103,6 +105,37 @@ func RemoveFolder(path string, ready func(folder string) error) error {
 		_ = os.RemoveAll(tmp)
 	}
 	return nil
+}
+
+// TreeDigest is the sum of a whole folder. The paths in it that are left out do not count.
+func TreeDigest(root string, without ...string) (string, error) {
+	h := sha256.New()
+	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || slices.Contains(without, rel) {
+			return err
+		}
+		var data []byte
+		switch {
+		case fi.Mode().IsRegular():
+			data, err = os.ReadFile(p)
+		case fi.Mode()&os.ModeSymlink != 0:
+			var t string
+			t, err = os.Readlink(p)
+			data = []byte(t)
+		case !fi.IsDir():
+			return fmt.Errorf("unsupported file %s", p)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%q %d %x\n", rel, fi.Mode().Type(), sha256.Sum256(data))
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // removeTemps does this for some folders, and tells it.

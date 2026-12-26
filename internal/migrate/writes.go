@@ -303,8 +303,8 @@ func (c *change) onlyOneIn(item *BackedUpItem) bool {
 			ours = append(ours, path[len(item.OriginalPath)+1:])
 		}
 	}
-	was, errWas := treeDigest(filepath.Join(c.bundle, item.SnapshotRel), ours...)
-	is, errIs := treeDigest(item.OriginalPath, ours...)
+	was, errWas := renderer.TreeDigest(filepath.Join(c.bundle, item.SnapshotRel), ours...)
+	is, errIs := renderer.TreeDigest(item.OriginalPath, ours...)
 	return errWas == nil && errIs == nil && was == is
 }
 
@@ -364,7 +364,7 @@ func (c *change) folderAfter(folder, path string, after *BackedUpItem) string {
 	return folderSum(files)
 }
 
-// folderSum is the treeDigest of a folder that has only some files. They have their digests.
+// folderSum is the renderer.TreeDigest of a folder that has only some files. They have their digests.
 func folderSum(files map[string]string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%q %d %x\n", ".", os.ModeDir, sha256.Sum256(nil))

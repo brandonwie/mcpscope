@@ -376,7 +376,20 @@ func (r *reconciler) attachAGY(wt string) error {
 	if err := r.apply("agy", meta, meta, plugin, next, rec, false, ""); err != nil || !replaced || r.DryRun || r.CheckOnly {
 		return err
 	}
-	return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error { return RemoveFolder(b3Plugin, func(string) error { return nil }) })
+	return Again(func() error {
+		sum, err := TreeDigest(b3Plugin)
+		if err != nil {
+			return err
+		}
+		return r.writing(Write{Agent: "agy", Path: b3Plugin}, func() error {
+			return RemoveFolder(b3Plugin, func(folder string) error {
+				if now, err := TreeDigest(folder); err != nil || now != sum { // the backup does not have that
+					return errors.Join(ErrFileChanged, err)
+				}
+				return nil
+			})
+		})
+	})
 }
 
 // replacedPlugin says what goes away with the plugin of B3.

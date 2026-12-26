@@ -195,6 +195,25 @@ func TestAFolderGoesInOneStep(t *testing.T) {
 	}
 }
 
+// Another program can write into the plugin of B3 right before it goes, when the backup has it already.
+func TestAPluginThatChangesBeforeItGoes(t *testing.T) {
+	r := newSharedRepo(t)
+	file, texts := b3PluginDir+"/skills/deploy.md", []string{}
+	r.write(b3PluginDir+"/plugin.json", `{"name": "b3-repo-mcp"}`)
+	r.write(file, "old\n")
+	r.render(Options{Takeover: true, Writing: func(w Write, do func() error) error {
+		if w.Path == filepath.Join(r.dir, b3PluginDir) {
+			if texts = append(texts, r.read(file)); len(texts) == 1 {
+				r.write(file, "new\n")
+			}
+		}
+		return do()
+	}})
+	if _, err := os.Lstat(filepath.Join(r.dir, b3PluginDir)); !os.IsNotExist(err) || !slices.Equal(texts, []string{"old\n", "new\n"}) {
+		t.Errorf("%v: a backup could see %q", err, texts)
+	}
+}
+
 // Somebody can also make a new folder there before the old one is back. Then nobody may lose what is in the old one.
 func TestAFolderThatCannotComeBackIsKept(t *testing.T) {
 	dir := t.TempDir()
