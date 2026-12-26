@@ -91,6 +91,24 @@ func (s *wireServer) heard(method string) (all []message) {
 	return all
 }
 
+// asks sends a ping on the stream for news, and waits for its answer.
+func (s *wireServer) asks(id string) message {
+	s.news <- fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"ping"}`, id)
+	return s.answerTo(fmt.Sprintf("%q", id))
+}
+
+// answerTo returns the answer of the service to a question, or nothing when none comes.
+func (s *wireServer) answerTo(id string) message {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for _, msg := range s.heard("") {
+			if string(msg.ID) == id {
+				return msg
+			}
+		}
+	}
+	return message{}
+}
+
 func (s *wireServer) next(t *testing.T, method string) message {
 	t.Helper()
 	waitFor(t, "a message "+method, func() bool { return len(s.heard(method)) > 0 })
@@ -539,5 +557,155 @@ func TestTheDataOfAnErrorReachesTheAgent(t *testing.T) {
 	noErr(t, err)
 	if ev := lastActivity(t, client); ev.Error != "upstream RPC error -32602: Invalid arguments" {
 		t.Errorf("the activity has %q", ev.Error)
+	}
+}
+
+// progressing calls a tool as an agent that wants to hear of the progress. It returns all messages that came.
+func (c *chat) progressing(t *testing.T, id, params string) []string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, c.url, strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":%s}`, id, params)))
+	noErr(t, err)
+	req.Header.Set("Authorization", "Bearer "+c.d.ownToken())
+	req.Header.Set("Mcp-Session-Id", c.session)
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	noErr(t, err)
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "text/event-stream" {
+		raw, _ := io.ReadAll(resp.Body)
+		return []string{strings.TrimSpace(string(raw))}
+	}
+	var all []string
+	_ = scanEvents(resp.Body, func(data []byte) bool {
+		all = append(all, strings.TrimSpace(string(data)))
+		return false
+	})
+	return all
+}
+
+// Two agents call a tool with the same number and the same progress token, as they do when each counts from one. Each hears of
+// its own call only, on whichever stream the server sends the news, and with the answer as the last message.
+func TestProgressIsForTheAgentThatAsked(t *testing.T) {
+	for exposure, params := range map[string]string{
+		"native":  `{"name":"write","arguments":{"who":%q},"_meta":{"progressToken":"p","claudecode/toolUseId":"x"}}`,
+		"gateway": `{"name":"mcpscope_call_tool","arguments":{"server":"notion","tool":"write","arguments":{"who":%q}},"_meta":{"progressToken":"p"}}`,
+	} {
+		t.Run(exposure, func(t *testing.T) {
+			const key = "0123456789abcdef"
+			server := &wireServer{}
+			both := make(chan struct{}, 2)
+			server.special = func(w http.ResponseWriter, msg message) bool {
+				if msg.Method != "tools/call" {
+					return false
+				}
+				var call struct {
+					Arguments struct{ Who string }
+					Meta      struct{ ProgressToken json.RawMessage } `json:"_meta"`
+				}
+				_ = json.Unmarshal(msg.Params, &call)
+				news := func(progress int) string {
+					return fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":%d,"message":"for %s with %s"}}`,
+						call.Meta.ProgressToken, progress, call.Arguments.Who, key)
+				}
+				both <- struct{}{}
+				for len(both) < 2 { // both calls run at the same time
+					time.Sleep(time.Millisecond)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: %s\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"first %s\",\"method\":\"ping\"}\n\n", news(1), call.Arguments.Who)
+				_ = http.NewResponseController(w).Flush()
+				server.answerTo(fmt.Sprintf(`"first %s"`, call.Arguments.Who)) // so the service has read all before it
+				server.news <- news(2)
+				server.asks(call.Arguments.Who)
+				fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[],\"who\":%q}}\n\n", msg.ID, call.Arguments.Who)
+				return true
+			}
+			d, agent := startWire(t, server, func(m *manifest.Manifest) {
+				m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: exposure}
+			})
+			useKey(t, d, key)
+			agents := []*chat{agent, openChat(t, d, "web-app", "notion")}
+			if exposure == "gateway" {
+				agents = []*chat{gatewayChat(t, d), gatewayChat(t, d)}
+			}
+			got := make([][]string, 2)
+			var all sync.WaitGroup
+			for i, agent := range agents {
+				all.Add(1)
+				go func() {
+					defer all.Done()
+					got[i] = agent.progressing(t, "7", fmt.Sprintf(params, fmt.Sprint("agent ", i)))
+				}()
+			}
+			all.Wait()
+			for i, messages := range got {
+				news := func(n int) string {
+					return fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"message":"for agent %d with [REDACTED]","progress":%d,"progressToken":"p"}}`, i, n)
+				}
+				answer := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"result":{"content":[],"who":"agent %d"}}`, i)
+				if len(messages) < 3 || messages[0] != news(1) || messages[1] != news(2) || messages[len(messages)-1] != answer {
+					t.Errorf("agent %d gets %s", i, strings.Join(messages, "\n"))
+				}
+			}
+			left := 0
+			d.proxy.askers.Range(func(any, any) bool { left++; return true })
+			if left != 0 {
+				t.Errorf("the service still knows %d calls that are over", left)
+			}
+		})
+	}
+}
+
+// An agent without a stream, or one that does not ask for it, gets the answer as before.
+func TestNoProgressForAnAgentThatDoesNotAsk(t *testing.T) {
+	server := &wireServer{special: func(w http.ResponseWriter, msg message) bool {
+		if msg.Method != "tools/call" {
+			return false
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}\n\n")
+		fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", msg.ID)
+		return true
+	}}
+	_, agent := startWire(t, server)
+	const answer = `{"jsonrpc":"2.0","id":5,"result":{}}`
+	if got := agent.progressing(t, "5", `{"name":"write"}`); len(got) != 1 || got[0] != answer {
+		t.Errorf("an agent that does not ask gets %q", got)
+	}
+	if got := answerOf(t, agent.calling(t, "5", "tools/call", `{"name":"write","_meta":{"progressToken":1}}`)); strings.TrimSpace(got) != answer {
+		t.Errorf("an agent without a stream gets %q", got)
+	}
+}
+
+// Some servers ask on their streams whether the service is still there, and end the session without an answer. A question for a
+// person has no way to one, so the server hears that at once and need not wait.
+func TestAServerGetsAnAnswerToItsQuestions(t *testing.T) {
+	ping := make(chan string, 1)
+	server := &wireServer{}
+	server.special = func(w http.ResponseWriter, msg message) bool {
+		if msg.Method != "tools/call" {
+			return false
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":\"alive\",\"method\":\"ping\"}\n\n")
+		_ = http.NewResponseController(w).Flush()
+		pong := server.answerTo(`"alive"`) // before the end of the call
+		ping <- pong.session + pong.version + string(pong.Result) + string(pong.Error)
+		fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"elicitation/create\",\"params\":{}}\n\n")
+		fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n\n", msg.ID)
+		return true
+	}
+	_, agent := startWire(t, server)
+	if got := answerOf(t, agent.calling(t, "5", "tools/call", `{"name":"write"}`)); !strings.Contains(got, `"content"`) {
+		t.Errorf("the agent gets %s", got)
+	}
+	if got := <-ping; got != "session-12025-11-25{}" {
+		t.Errorf("the ping gets %s", got)
+	}
+	if got := server.answerTo("8"); !strings.Contains(string(got.Error), "-32601") { // also when the call is over
+		t.Errorf("the question gets %s%s", got.Result, got.Error)
+	}
+	if got := server.asks("9"); string(got.Result) != "{}" || got.session != "session-1" || got.version != "2025-11-25" {
+		t.Errorf("a ping on the stream for news gets %+v", got)
 	}
 }

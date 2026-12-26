@@ -53,6 +53,8 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	case "tools/call":
 		ctx, done := d.hub.begin(r, req.ID)
 		defer done()
+		ctx, w, end := withAsker(ctx, w, r, req.Params)
+		defer end()
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		bypass := bypassed(r)
@@ -274,7 +276,11 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 			return
 		}
 		defer release()
-		req.Params, _ = json.Marshal(map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)})
+		inner := map[string]any{"name": args.Tool, "arguments": json.RawMessage(innerArgs)}
+		if _, meta := metaOf(req.Params); meta["progressToken"] != nil {
+			inner["_meta"] = map[string]any{"progressToken": meta["progressToken"]}
+		}
+		req.Params, _ = json.Marshal(inner)
 		ctx, cancel := u.g.bind(ctx)
 		defer cancel()
 		d.callUpstreamTool(ctx, w, u, req, args.Tool, bypass, started)

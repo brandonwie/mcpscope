@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -47,6 +48,7 @@ type proxyMemory struct {
 	// questions has what the service knows about asking for the tools. Guarded by Daemon.mu.
 	whole     map[*serverState]map[string]wholeLists
 	questions map[*serverState]map[string]*toolQuestions
+	askers    sync.Map // by progressOf, see server_messages.go
 	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
 	listLimit, searchLimit, patience time.Duration
 }
@@ -174,6 +176,8 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, done := d.hub.begin(r, req.ID)
 	defer done()
+	ctx, w, end := withAsker(ctx, w, r, req.Params)
+	defer end()
 	timeout := requestLimit
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
@@ -694,13 +698,15 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	if err := d.ensureUpstreamSession(ctx, u); err != nil {
 		return nil, err
 	}
+	params, done := d.followProgress(ctx, serverID, req.Params)
+	defer done()
 	var sessID string
 	post := func() (json.RawMessage, string, error) {
 		st.mu.Lock()
 		session, proto := st.upstreamSession, st.upstreamProto
 		st.mu.Unlock()
 		sessID = session
-		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, req.Params, false)
+		return d.postUpstreamOnce(ctx, serverID, srv, session, proto, req.Method, params, false)
 	}
 	raw, newSess, err := post()
 	if err != nil {
@@ -1005,7 +1011,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	newSess := resp.Header.Get("Mcp-Session-Id")
 	sessID = cmp.Or(newSess, sessID)
-	rpcResp, err := d.readRPC(resp, serverID, rpcID)
+	rpcResp, err := d.readRPC(ctx, resp, newServerStream(req, serverID, srv, sessID, proto), rpcID)
 	if err != nil {
 		return nil, newSess, d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
 	}
@@ -1146,10 +1152,11 @@ func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.Ser
 				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
 					d.toolsChanged(id)
 				}
+				from := newServerStream(req, id, srv, sid, proto)
 				_ = scanEvents(resp.Body, func(data []byte) bool {
-					var msg struct{ Method string }
-					if json.Unmarshal(data, &msg) == nil && msg.Method == "notifications/tools/list_changed" && ctx.Err() == nil {
-						d.upstreamChanged(id)
+					var msg rpcRequest
+					if json.Unmarshal(data, &msg) == nil && ctx.Err() == nil {
+						d.hear(ctx, from, msg)
 					}
 					return false
 				})
@@ -1203,7 +1210,7 @@ func (d *Daemon) toolsChanged(id string) {
 	}
 }
 
-func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcResponse, error) {
+func (d *Daemon) readRPC(ctx context.Context, resp *http.Response, from serverStream, id int64) (rpcResponse, error) {
 	var result rpcResponse
 	want := strconv.FormatInt(id, 10)
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
@@ -1211,14 +1218,16 @@ func (d *Daemon) readRPC(resp *http.Response, serverID string, id int64) (rpcRes
 			var msg struct {
 				rpcResponse
 				Method string
+				Params json.RawMessage
 			}
 			if json.Unmarshal(data, &msg) != nil {
 				return false
 			}
-			if msg.Method == "notifications/tools/list_changed" {
-				d.upstreamChanged(serverID)
+			if msg.Method != "" {
+				d.hear(ctx, from, rpcRequest{ID: msg.ID, Method: msg.Method, Params: msg.Params})
+				return false
 			}
-			if msg.Method != "" || string(msg.ID) != want {
+			if string(msg.ID) != want {
 				return false
 			}
 			result = msg.rpcResponse
