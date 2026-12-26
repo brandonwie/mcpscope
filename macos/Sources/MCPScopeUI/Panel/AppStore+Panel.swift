@@ -25,6 +25,8 @@ extension AppStore {
             words.detail = line.problem?.severity == .critical ? "The service needs it to start." : "The service can’t save sign-ins or keys."
         case ("old_data", _):
             words.detail = "Then the service can start."
+        case ("service_offline", nil) where line.problem?.detail.contains("the path of the control socket is too long") == true:
+            words.detail = "The path of the control socket is too long."
         case ("service_offline", _):
             // The error of a service that cannot start helps more than a click on Start.
             guard let state = line.problem?.serviceState, ![.unknown, .cannotStart].contains(state) else { break }
@@ -39,11 +41,15 @@ extension AppStore {
             guard let slug = line.problem?.repo else { break }
             (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
         case ("git_sees_token", _):
+            if let slug = line.problem?.repo { words.title = "Git sees the access token in \(slug)" }
             words.detail = "Whoever gets a commit with it gets the token too."
-        case ("codex_does_not_start", _), ("own_key_in_codex", _):
-            guard let item = line.problem, let server = item.server, let repos = item.repos, !repos.isEmpty else { break }
-            let what = item.code == "codex_does_not_start" ? "does not start" : "cannot use \(server)"
-            words.detail = "Codex \(what) in \(repos.inWords)."
+        case ("codex_does_not_start", _):
+            words.detail = "Codex does not start in \(names(ofReposIn: line.problem))."
+        case ("own_key_in_codex", _):
+            guard let server = line.problem?.server else { break }
+            words.detail = "Codex cannot use \(server) in \(names(ofReposIn: line.problem))."
+        case ("off_in_codex", _):
+            words.detail = "Codex leaves it out in \(names(ofReposIn: line.problem))."
         case ("gateway_off", _):
             words.detail = "The gateway is off."
         default:
@@ -51,7 +57,7 @@ extension AppStore {
             words.title = title(for: problem, of: server) ?? words.title
             // Without a click that repairs it, the reason is worth more than who misses the server.
             guard let action = problem.action else { break }
-            words.detail = "\(names(ofReposUsing: server)) can’t use it" + (action == .restartService ? " until the service restarts." : ".")
+            words.detail = "\(names(ofReposIn: problem, fallback: "Agents")) can’t use it" + (action == .restartService ? " until the service restarts." : ".")
             if isOnlyProblem { words.addition = "Everything else works." }
         }
         return words
@@ -100,9 +106,10 @@ extension AppStore {
         return problem.action == .removeRepo ? ("The folder of \(slug) is back", nil) : nil
     }
 
-    private func names(ofReposUsing server: String) -> String {
-        let slugs = use(of: server).active
-        return slugs.isEmpty ? "Agents" : slugs.count > 2 ? "\(slugs.count) repositories" : slugs.inWords
+    /// The repositories that the status names, or those that use the server.
+    private func names(ofReposIn problem: AttentionItem?, fallback: String = "your repositories") -> String {
+        let slugs = problem?.repos ?? problem?.server.map { use(of: $0).active } ?? []
+        return slugs.isEmpty ? fallback : slugs.count > 2 ? "\(slugs.count) repositories" : slugs.inWords
     }
 
     /// The servers that somebody uses or that are paused already. Only these are worth a pause everywhere.

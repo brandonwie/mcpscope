@@ -63,6 +63,8 @@ public struct FoundRepo: Equatable, Identifiable, Sendable {
     /// The .mcp.json that MCPScope may not write, because Git shares it or would see the access token in it. Claude Code
     /// can get its servers from the user's own settings then. Only a dry run without that choice finds it.
     public internal(set) var refusedClaudeFile: FileNote?
+    /// The worktree to connect in the place of a bare repository.
+    public internal(set) var folderToUse: String?
     /// The repo in the list of connected ones, as it was at the last check.
     var row: RepoRow?
     /// Counts the checks after the scan. Only the newest one may change this repo.
@@ -175,5 +177,13 @@ public struct ConnectOptions: Equatable, Sendable {
     /// The usual order of the agents. One that only a newer version knows stays, at the end.
     private static func inOrder(_ agents: [String]) -> [String] {
         Agent.connectable.filter(agents.contains) + agents.filter { !Agent.connectable.contains($0) }
+    }
+}
+
+extension RepoAudit {
+    /// What is wrong with a folder outside Git where `git init` would not help: it is a bare repository, or a worktree whose
+    /// repository was moved.
+    var gitProblem: String? {
+        gitRoot?.isEmpty == true && !explanation.isEmpty && !explanation.contains("`git init`") ? explanation : nil
     }
 }

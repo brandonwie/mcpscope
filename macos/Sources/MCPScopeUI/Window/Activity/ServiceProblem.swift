@@ -55,8 +55,8 @@ extension AppStore {
 
 extension AttentionItem {
     /// MCPScope still knows the servers and the repositories of the user, because it reads them from its settings and not
-    /// from the service.
-    var leavesSettings: Bool { action == .startService || action == .restartService || code == "key_store_damaged" }
+    /// from the service. That is also true when no button can start the service.
+    var leavesSettings: Bool { action == .startService || action == .restartService || ["service_offline", "key_store_damaged"].contains(code) }
 
     /// Without its key store a service that runs still works, so that is not critical then.
     var keepsServiceFromStarting: Bool {

@@ -55,7 +55,8 @@ extension AppStore {
         let report = try await backend.scan(rootPath: folder.path, depth: 4)
         var found = Self.repos(with: report.configs), chosenPart: FoundRepo.Part?
         do {
-            if let place = try await chosen, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
+            let place = try await chosen
+            if let place, let gitRoot = place.gitRoot, !gitRoot.isEmpty {
                 var main = Self.mainFolder(place.mainWorktree, gitRoot) ?? gitRoot
                 if place.inManifest, place.repoPath == gitRoot, main != gitRoot {
                     // A worktree that is connected by itself is a repo of its own for MCPScope. Its files are the
@@ -66,6 +67,9 @@ extension AppStore {
                 let known = found.firstIndex { $0.root == main }.map { found.remove(at: $0) }
                 found.insert(known ?? FoundRepo(root: main), at: 0)
                 if main != place.repoPath { chosenPart = .init(path: place.repoPath, isWorktree: place.repoPath == gitRoot) }
+            } else if let place, place.gitProblem != nil, !found.contains(where: { $0.root == place.repoPath }) {
+                // The user has chosen a repository, but one that nobody can connect like this. The review says what helps.
+                found.insert(FoundRepo(root: place.repoPath), at: 0)
             }
         } catch where !found.isEmpty {
             // Every repo gets its own check below, and shows when that fails. Without a repo this error is the result.
@@ -145,6 +149,7 @@ extension AppStore {
     private func check(_ old: FoundRepo) async -> FoundRepo {
         var repo = old
         (repo.audit, repo.checkError, repo.plan, repo.refusal, repo.blockedFiles, repo.refusedClaudeFile) = (nil, nil, nil, nil, [], nil)
+        repo.folderToUse = nil
         do {
             guard let audit = try await backend.audit(repoPath: repo.root).repos.first else { throw NoAudit() }
             repo.audit = audit
@@ -163,9 +168,24 @@ extension AppStore {
             repo.options = ConnectOptions(readOnly: row.isReadOnly, usesOwnClaudeSettings: old.options.usesOwnClaudeSettings,
                                           agents: row.isReadOnly ? old.options.agents : row.vendors)
         }
+        if repo.audit?.gitProblem?.contains("`mcpscope adopt ") == true {
+            repo.folderToUse = await folderToUse(insteadOf: repo)
+        }
         // Outside Git there may be something to look at, but nothing to change.
         guard repo.isInGit || !repo.files.isEmpty else { return repo }
         return await plan(repo, after: old, isFirstLook: isFirstLook)
+    }
+
+    /// The worktree that the tool names when somebody tries to connect a bare repository.
+    private func folderToUse(insteadOf bare: FoundRepo) async -> String? {
+        var repo = bare
+        repo.options.readOnly = false
+        do {
+            _ = try await adopt(repo, dryRun: true)
+            return nil
+        } catch {
+            return (error as? WrongFolder)?.folderToUse
+        }
     }
 
     /// Finds out what connecting a repo with its options would do.

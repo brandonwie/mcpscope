@@ -42,6 +42,15 @@ extension MCPScopeSmoke {
             && findings.map(\.command) == ["codex mcp remove linear", "mcpscope render"], "Health says each of them once: \(findings)")
         try expect(store.overviewAnswer.lines.map(\.title) == titles, "and so does the Overview: \(store.overviewAnswer)")
 
+        // The status knows about linear, but only the check names the second server.
+        cli.checks.append(("codex.servers", "fail", "own_key_in_codex: sentry", "Codex cannot use sentry in web-app.",
+                           "Repair it with: codex mcp remove sentry"))
+        await store.loadHealth().value
+        let commands = store.healthSummary.findings.compactMap(\.command)
+        try expect(commands == ["codex mcp remove linear", "mcpscope render", "codex mcp remove sentry"],
+                   "one check must not hide another server: \(commands)")
+        cli.checks.removeLast()
+
         // Only the page of the server has the command, so only there the app says what the command does.
         let detail = store.attention[0].detail, page = store.answer(for: .server("linear")).headline
         try expect(page.detail == "\(detail) \(effect)" && page.problem?.command == "codex mcp remove linear", "the page of the server: \(page)")
@@ -93,7 +102,7 @@ extension MCPScopeSmoke {
         await store.loadHealth().value
         await store.loadAudit().value
         let files = ["1 config file is out of date", "A config file of web-app was changed by hand"]
-        try expect(store.healthSummary.findings.map(\.title) == files + ["MCPScope does not write a config file of web-app"],
+        try expect(store.healthSummary.findings.map(\.title) == [title] + files,
                    "without the service only the files say it: \(store.healthSummary.findings.map(\.title))")
 
         // Only the first two commands are something that the app can do.

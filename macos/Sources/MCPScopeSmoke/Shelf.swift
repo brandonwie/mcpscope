@@ -94,9 +94,10 @@ final class Shelf: PartialBackend {
         return try decode(["ok": failures.isEmpty, "verdict": "", "repo_slug": repo, "server": server, "expected_endpoint": "", "warnings": [], "failures": failures])
     }
 
-    func render(repo: String) async throws {
+    func render(repo: String) async throws -> ConfigFilesReport {
         calls.append("render \(repo)")
         failures[repo]?.removeAll { $0.contains("config check failed") }
+        return try decode(["actions": [String]()])
     }
 
     func restartService() async throws -> ServiceStatus {

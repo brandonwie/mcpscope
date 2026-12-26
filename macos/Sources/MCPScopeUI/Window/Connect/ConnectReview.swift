@@ -42,7 +42,10 @@ public struct ConnectReview: Equatable, Sendable {
     public var title: String {
         if repo.checkError != nil { return "Could not be checked" }
         if row?.isReadOnly == true { return "Connected read only" }
-        if !repo.isInGit { return "Not a Git repository" }
+        if !repo.isInGit {
+            guard repo.audit?.gitProblem != nil else { return "Not a Git repository" }
+            return row == nil ? "Cannot be connected yet" : "Connected, with a problem"
+        }
         if row != nil { return obstacle != nil || isTroubled ? "Connected, with a problem" : "Connected" }
         if obstacle != nil { return "Cannot be connected yet" }
         switch state {
@@ -62,10 +65,17 @@ public struct ConnectReview: Equatable, Sendable {
             return "MCPScope shows its servers and changes no file there." + (obstacle.map { " To connect it fully: \($0)" } ?? "")
         }
         if !repo.isInGit {
-            return "MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run \u{201C}git init\u{201D} in "
-                + "this folder first."
+            return gitProblem ?? "MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run \u{201C}git init\u{201D} "
+                + "in this folder first."
         }
         return obstacle ?? row.map(text(of:)) ?? textOfNewRepo
+    }
+
+    /// Why this folder outside Git needs something else than `git init`. The button Choose does what a command of MCPScope would do.
+    private var gitProblem: String? {
+        guard let reason = repo.audit?.gitProblem else { return nil }
+        guard repo.folderToUse != nil else { return reason.withoutBackticks }
+        return reason.replacing(#/ with: `mcpscope adopt [^`]+`/#, with: "").withoutBackticks
     }
 
     /// Files without a server are nothing to talk about. MCPScope leaves one behind when it takes its own servers away.

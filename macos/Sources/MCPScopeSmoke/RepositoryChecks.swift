@@ -61,6 +61,7 @@ extension MCPScopeSmoke {
              "notion needs a key.", .enterKey),
             // The answer of a server can hold any other text.
             ("loopback MCP probe failed: server says it requires sign-in", "notion did not answer: server says it requires sign-in", .tryAgain),
+            ("loopback MCP probe failed: the server has more than 100 pages of tools", "notion has more than 100 pages of tools.", .tryAgain),
             (#"loopback MCP probe failed: Post "http://127.0.0.1:8787/mcp/r/web-app/s/notion": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"#,
              "notion did not answer in time. Try again later, or check your network.", .tryAgain),
             ("read local token: lstat /tmp/run/local: no such file or directory", "MCPScope cannot read its local key.", .restartService),
@@ -117,6 +118,10 @@ extension MCPScopeSmoke {
             let problems = try found([(code, "codex")]).problems
             try expect(problems.map(\.text) == [text] && problems.map(\.repair) == [repair], "\(code): \(problems)")
         }
+        let conflict = ["severity": "critical", "code": "codex_does_not_start", "vendor": "codex", "server": "notion",
+                        "message": "Codex does not start in web-app.", "remediation": "Take away what MCPScope left: mcpscope adopt ~/dev/web-app"]
+        let stopped = try report([conflict["message"]!], more: ["conflicts": [conflict]])
+        try expect(stopped.problems.map(\.repair) == [.review], "a review can take the old entry away: \(stopped.problems)")
         let direct = "direct_url_bypassing_broker", both = [(direct, "claude"), (direct, "codex")]
         try expect(try found(both, ["claude config check failed: x", "codex config check failed: x"]).problems.map(\.text)
             == ["\(two) reach notion directly here, not through MCPScope."], "one line for one cause")
@@ -154,7 +159,7 @@ extension MCPScopeSmoke {
         try expect(one.agentChoices.filter { !$0.canChange }.map(\.id) == ["codex"], "the last agent stays")
         try expect(one.agentChoices[1].explanation(in: "web-app").contains("disconnect"), "why the last agent stays")
         let new = try repo(["claude", "robot"])
-        try expect(new.agentChoices.last?.name == "robot" && new.agents(turning: "claude", on: false) == ["robot"], "an agent of a newer version")
+        try expect(new.agentChoices.last?.name == "Robot" && new.agents(turning: "claude", on: false) == ["robot"], "an agent of a newer version")
         for file in [".mcp.json", ".codex/config.toml", ".agents/plugins/mcpscope-repo", ".opencode/opencode.json"] {
             try expect(new.agentFiles.contains(file), file)
         }
@@ -792,9 +797,10 @@ private final class RepositoryBackend: PartialBackend {
 
     func ensureInitialized() async throws {}
 
-    func render(repo: String) async throws {
+    func render(repo: String) async throws -> ConfigFilesReport {
         calls.append("render \(repo)")
         if let renderError { throw CLIRunnerError.executionFailed(code: 1, stderr: renderError) }
+        return try report()
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {

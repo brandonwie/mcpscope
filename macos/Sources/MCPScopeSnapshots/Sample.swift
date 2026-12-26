@@ -596,6 +596,7 @@ final class Sample: PartialBackend {
             let agent = file["agent"] as? String ?? ""
             return !shadowOnly && (agents.isEmpty || agents.contains(agent)) && !(agent == "claude" && claudeLocalFallback)
         }
+        if let instead = folder.instead { throw WrongFolder(folderToUse: NSHomeDirectory() + "/dev/" + instead, message: folder.explanation) }
         guard blocked.isEmpty else {
             throw BlockedFiles(try answer(blocked), message: "MCPScope may not change these config files, so nothing changed.")
         }

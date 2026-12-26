@@ -22,6 +22,7 @@ extension Scene {
         all += pictures(each + [servers("linear"), repository], of: "without-key-store", runningWithoutKeyStore)
         all += pictures(each, of: "unsaved-keys", unsavedKeys)
         all += pictures(each, of: "broken-service", brokenService)
+        all += pictures(each, of: "long-socket-path", longSocketPath)
         all += pictures(each, of: "stuck-service", stuckService)
         all.append(Scene(name: "form-key-without-key-store", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine,
                          sample: { _ in runningWithoutKeyStore() }))
@@ -168,6 +169,16 @@ extension Scene {
             ["code": "service_offline", "severity": "critical", "title": "The MCPScope service cannot start", "action": "start_service",
              "detail": "It ended with this error: node (process 4242) has the address of the service, 127.0.0.1:8787. Quit that program, "
                  + "or change base_url in ~/.mcpscope/manifest.json.", "command": "mcpscope service install"],
+        ] } }
+    }
+
+    /// Trying again cannot shorten the path.
+    private static func longSocketPath() -> ChangedSample {
+        ChangedSample(.stopped) { $0.editStatus = { $0["attention"] = [
+            ["code": "service_offline", "severity": "critical", "title": "The MCPScope service cannot start", "action": "",
+             "detail": "Agents cannot use the servers that go through MCPScope, because the path of the control socket is too long "
+                 + "(112 characters, and the system allows 103). Choose a folder with a shorter path in MCPSCOPE_STATE_DIR: ~/.mcpscope/run/mcpscope.sock.",
+             "command": ""],
         ] } }
     }
 

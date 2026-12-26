@@ -56,6 +56,7 @@ extension MCPScopeSmoke {
         other.worktreeOf = "web-app"
         other.blocked = [file("claude", "/tmp/web-app-login/.mcp.json", tracked), file("", "/tmp/web-app-login", "permission denied")]
         other.notes = ["The last change of this folder was stopped in the middle. After an undo of this change, `mcpscope restore 1` brings it back."]
+        other.notes.append("The entries of MCPScope went out of .mcp.json, because web-app has no servers for Claude Code.")
         next.askToDisconnect("docs-site", removingFiles: true)
         notice = try await accept(next, "docs-site is disconnected.")
         try expect(notice.kind == .warning && notice.detail == """
@@ -63,6 +64,7 @@ extension MCPScopeSmoke {
             /tmp/web-app-login/.mcp.json is out of date, so Claude Code does not get them there: \(tracked).
             /tmp/web-app-login is out of date, so its agents do not get them there: permission denied.
             The last change of this folder was stopped in the middle. After an undo of this change, \u{201C}mcpscope restore 1\u{201D} brings it back.
+            The entries of MCPScope went out of .mcp.json, because web-app has no servers for Claude Code.
             """, "who gets no servers, and what else happened: \(notice.detail ?? "")")
     }
 

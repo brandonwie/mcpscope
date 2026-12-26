@@ -725,6 +725,12 @@ extension MCPScopeSmoke {
         try expect(try await self.review("web-app", store).notes.isEmpty, "nothing about it for read only, because every server is like that")
         cli.connect("web-app", agents: ["claude", "agy", "opencode"])
         let folder = FolderBackend.path("web-app"), remedy = ["remediation": "A backup has a copy: `mcpscope restore 1` puts it back, or says where it is."]
+        let hide = "Hide them from npm with: printf '%s\\n' /.mcp.json >> \(folder)/.gitignore"
+        let package = FolderBackend.conflict("npm_package", "", message: "npm publish in \(folder) would publish .mcp.json.")
+        cli.facts["web-app"]?["conflicts"] = [package.merging(["remediation": hide]) { $1 }]
+        review = try await self.review("web-app", store)
+        try expect(review.notes.contains { $0.hasSuffix(hide) }, "keep the destination in a command: \(review.notes)")
+
         let gone = "\(folder): this server of yours is gone, because Git or somebody else replaced or deleted the file: wiki in \(folder)/.mcp.json."
         cli.facts["web-app"]?["conflicts"] = [FolderBackend.conflict("lost_servers", "", message: gone).merging(remedy) { $1 }]
         review = try await self.review("web-app", store)
@@ -767,6 +773,9 @@ extension MCPScopeSmoke {
 
     static func checkImportList() async throws {
         let cli = FolderBackend(), store = makeStore(cli)
+        let future = FolderBackend.candidate("linear", ["claude"], ["importable": false, "skip_reason": "unknown_reason"])
+        let candidate = try JSONDecoder().decode(OnboardCandidate.self, from: JSONSerialization.data(withJSONObject: future))
+        try expect(candidate.skipExplanation == "MCPScope cannot add this server.", "a reason from a newer tool")
         cli.connect("web-app", agents: ["claude"])
         cli.candidates = [
             FolderBackend.candidate("sentry", ["codex"]),

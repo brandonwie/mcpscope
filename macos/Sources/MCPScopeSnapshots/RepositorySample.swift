@@ -61,9 +61,10 @@ final class RepositorySample: PartialBackend {
         return try decode(usual.merging(report) { $1 })
     }
 
-    func render(repo: String) async throws {
+    func render(repo: String) async throws -> ConfigFilesReport {
         oldFiles = []
         if !refusedFiles.isEmpty { throw refusal("could not write all files") }
+        return try await checkConfigFiles()
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {

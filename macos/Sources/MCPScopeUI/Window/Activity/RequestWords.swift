@@ -17,7 +17,7 @@ enum RequestWords {
         switch event.method {
         case "initialize": return "Start of a session"
         case "tools/list": return "List of tools"
-        case "tools/call": return "Tool call"
+        case "tools/call", "gateway/": return "Tool call"
         case "resources/list": return "List of resources"
         case "resources/templates/list": return "List of resource templates"
         case "resources/read": return "Resource"
@@ -27,7 +27,10 @@ enum RequestWords {
         case "gateway/mcpscope_search_tools": return "Search for tools"
         case "gateway/mcpscope_call_tool": return "Tool call"
         case "worktree/sync": return "Update of worktree files"
-        default: return event.method
+        // The service has renewed a sign-in by itself, and its key store did not take it at once.
+        case "sign-in/save": return "Save of a new sign-in"
+        // The words of the agent. The gateway stands in the row already.
+        default: return event.method.replacing(#/^gateway\//#, with: "")
         }
     }
 
