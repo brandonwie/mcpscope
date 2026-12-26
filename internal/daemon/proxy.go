@@ -49,8 +49,8 @@ type proxyMemory struct {
 	whole     map[*serverState]map[place]wholeLists
 	questions map[*serverState]map[place]*toolQuestions
 	askers    sync.Map // by progressOf, see server_messages.go
-	// For tests. Zero stands for requestLimit, searchLimit and agentPatience.
-	listLimit, searchLimit, patience time.Duration
+	// For tests. Zero stands for requestLimit, searchLimit, agentPatience and 2s stream pause.
+	listLimit, searchLimit, patience, streamPause time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -1124,76 +1124,91 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 }
 
 func (d *Daemon) listenUpstream(ctx context.Context, id string, srv manifest.ServerConfig, sid, proto string) {
-	backoff := 2 * time.Second
+	base := cmp.Or(d.proxy.streamPause, 2*time.Second)
+	backoff, maxPause := base, max(base, 30*time.Second)
 	refused, again := "", false
 	defer func() {
 		if again && ctx.Err() == nil { // the server refuses what it took before, so it does not know the session any more
 			d.toolsChanged(id)
 		}
 	}()
+	rest := func(extra time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(max(backoff, extra)):
+			again = true
+			backoff = min(backoff*2, maxPause)
+			return true
+		}
+	}
 	for ctx.Err() == nil {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 		if err != nil {
 			return
 		}
 		req.Header.Set("Accept", "text/event-stream")
-		if d.applyUpstreamAuth(req, id, srv, refused) != nil {
-			return
+		if err := d.applyUpstreamAuth(req, id, srv, refused); err != nil {
+			if failure.SignInRefused(err.Error()) || !rest(0) {
+				return
+			}
+			continue
 		}
 		inSession(req, sid, proto)
 		resp, err := d.httpClient.Do(req)
-		if err == nil {
-			switch {
-			case resp.StatusCode == http.StatusUnauthorized:
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				resp.Body.Close()
-				// An open server can refuse this stream and answer every request. So this is not enough
-				// to call it signed out.
-				if refused != "" || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
-					return
-				}
-				refused = bearer(req)
-				if refused == "" {
-					return
-				}
-				continue
-			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-				resp.Body.Close()
-				return
-			case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
-				refused = ""
-				backoff = 2 * time.Second
-				if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
-					d.toolsChanged(id)
-				}
-				from := newServerStream(req, id, srv, sid, proto)
-				_ = scanEvents(resp.Body, func(data []byte) bool {
-					var msg rpcRequest
-					if json.Unmarshal(data, &msg) == nil && ctx.Err() == nil {
-						d.hear(ctx, from, msg)
-					}
-					return false
-				})
-				resp.Body.Close()
-			case resp.StatusCode >= 500:
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				resp.Body.Close()
-			default:
-				resp.Body.Close()
+		if err != nil {
+			refused = ""
+			if !rest(0) {
 				return
 			}
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-			again = true
-			if backoff < 30*time.Second {
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized:
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			// An open server can refuse this stream and answer every request. So this is not enough
+			// to call it signed out.
+			if refused != "" || srv.EffectiveAuthTier() != "broker" || signInMissing(srv, resp) {
+				return
 			}
+			refused = bearer(req)
+			if refused == "" {
+				return
+			}
+			continue
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+			resp.Body.Close()
+			return
+		case resp.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream"):
+			refused = ""
+			backoff = base
+			if got := resp.Header.Get("Mcp-Session-Id"); got != "" && got != sid {
+				d.toolsChanged(id)
+			}
+			from := newServerStream(req, id, srv, sid, proto)
+			_ = scanEvents(resp.Body, func(data []byte) bool {
+				var msg rpcRequest
+				if json.Unmarshal(data, &msg) == nil && ctx.Err() == nil {
+					d.hear(ctx, from, msg)
+				}
+				return false
+			})
+			resp.Body.Close()
+			if !rest(0) {
+				return
+			}
+		case (&statusError{status: resp.StatusCode}).passes():
+			refused = ""
+			wait := restOf(resp.Header)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if !rest(wait) {
+				return
+			}
+		default:
+			resp.Body.Close()
+			return
 		}
 	}
 }
