@@ -172,6 +172,7 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 	only, seen := map[string][]string{}, map[copyKey]bool{}
 	byID := map[string]*BackupRecord{}
 	missingKey := map[string]bool{}
+	current := renderer.CurrentWrites(stateDir)
 	for i := range list {
 		rec := &list[i]
 		byID[rec.ID] = rec
@@ -180,7 +181,7 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 			only[rec.ID] = []string{"saved files that MCPScope cannot check"}
 			continue
 		}
-		losses := rec.onlyCopies(stateDir)
+		losses := rec.savedLosses(bundle, current)
 		canReplace := len(losses) > 0 && rec.Finished() && rec.AheadRestoreProblem() == ""
 		if canReplace && rec.item("manifest") != nil {
 			// The planned settings are separate from the original snapshots.
@@ -195,6 +196,20 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 				if canReplace {
 					seen[what.key] = true
 				}
+			}
+		}
+		// As in doctor, keep the record that tells the next command what
+		// still needs finishing, even if no server entry is missing.
+		if rec.canTell() && rec.isOpen(list, rec.ManifestPath) {
+			s, err := lookAt(stateDir, rec, list)
+			reason := "the record of the unfinished " + rec.words()
+			switch {
+			case err != nil:
+				only[rec.ID] = append(only[rec.ID], reason+" (MCPScope cannot check what is left)")
+			case s.vaultPending:
+				only[rec.ID] = append(only[rec.ID], reason+" (a key or sign-in is still stored)")
+			case len(only[rec.ID]) == 0 && (s.half && s.did || len(s.gone)+len(s.maybe) > 0):
+				only[rec.ID] = append(only[rec.ID], reason)
 			}
 		}
 		if rec.needsKey(stateDir) {
@@ -251,8 +266,11 @@ func (rec *BackupRecord) needsKey(stateDir string) bool {
 
 // onlyCopies checks the saved entries themselves. A receipt can omit what
 // was removed, and a restore can skip a file.
-func (rec *BackupRecord) onlyCopies(stateDir string) (only []loss) {
-	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+func (rec *BackupRecord) onlyCopies(stateDir string) []loss {
+	return rec.savedLosses(filepath.Join(backupsRoot(stateDir), rec.ID), renderer.CurrentWrites(stateDir))
+}
+
+func (rec *BackupRecord) savedLosses(bundle string, current renderer.SavedWrites) (only []loss) {
 	var writes []renderer.SavedWrites
 	for _, note := range rec.Items {
 		if note.Kind != "receipt" || note.file().EntryType != "file" {
@@ -276,7 +294,7 @@ func (rec *BackupRecord) onlyCopies(stateDir string) (only []loss) {
 		switch saved := item.target(); saved.EntryType {
 		case "absent":
 		case "file":
-			missing, err := item.missingEntries(bundle, writes)
+			missing, err := item.missingEntries(bundle, writes, current)
 			if err != nil {
 				only = append(only, unchecked(path))
 			} else {
@@ -302,14 +320,14 @@ func (rec *BackupRecord) onlyCopies(stateDir string) (only []loss) {
 
 // A person who edits a server in place has replaced the previous version.
 // Keep a missing entry, or one replaced by MCPScope, unless we wrote it ourselves.
-func (item *BackedUpItem) missingEntries(bundle string, writes []renderer.SavedWrites) ([]loss, error) {
+func (item *BackedUpItem) missingEntries(bundle string, writes []renderer.SavedWrites, receipts renderer.SavedWrites) ([]loss, error) {
 	saved, err := item.content(bundle)
 	if err != nil {
 		return nil, err
 	}
 	path := item.OriginalPath
 	text, err := readFile(path)
-	if err != nil || slices.Equal(saved, text) {
+	if err != nil {
 		return nil, err
 	}
 	f := item.config()
@@ -323,29 +341,21 @@ func (item *BackedUpItem) missingEntries(bundle string, writes []renderer.SavedW
 	}
 	now := current.byKey()
 	var missing []loss
-	settings := before.doc == nil && before.around() != "" && before.around() != current.around()
+	settings := before.doc == nil && before.atRoot && before.around() != "" && before.around() != current.around()
 	for _, e := range before.entries() {
 		live, present := now[e.key()]
-		if present && live.is(e.EntryRef) {
-			continue
-		}
 		if len(e.Object) == 0 {
-			if before.doc != nil && !renderer.GeneratedField(item.Vendor, path, e.Name, e.text, saved) {
+			if before.doc != nil && !live.is(e.EntryRef) && !renderer.GeneratedField(item.Vendor, path, e.Name, e.text, saved) {
 				settings = true
 			}
 			continue
 		}
-		if present && !live.server().AlreadyBrokered && !slices.ContainsFunc(item.Added, live.is) {
-			// Git can replace an ignored personal file with a shared file
-			// containing another server of the same name.
-			dir := item.folder()
-			if item.Kind == "global_config" || !renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
-				continue
-			}
+		if present && !item.replacedEntry(receipts, e.EntryRef, live, text) {
+			continue
 		}
 		ours := e.server().AlreadyBrokered
 		for _, files := range writes {
-			if found, same := files.SavedServer(path, e.folder(), e.Name, e.text, saved); found {
+			if found, same := files.SavedServer(path, e.folder(), e.Name, e.text, saved, false); found {
 				ours = same
 				break
 			}
@@ -358,6 +368,31 @@ func (item *BackedUpItem) missingEntries(bundle string, writes []renderer.SavedW
 		missing = append(missing, loss{name: "the settings or comments in " + renderer.Tilde(path)})
 	}
 	return missing, nil
+}
+
+// A direct command can change on every render. Its current receipt tells
+// who wrote it, even when the command differs from the one in the backup.
+func (item *BackedUpItem) replacedEntry(receipts renderer.SavedWrites, saved EntryRef, live globalEntry, text []byte) bool {
+	path := item.OriginalPath
+	known, ours := receipts.SavedServer(path, live.folder(), live.Name, live.text, text, true)
+	switch {
+	case ours:
+		return true
+	case live.is(saved):
+		return false // the original came back
+	case live.server().AlreadyBrokered || slices.ContainsFunc(item.Added, live.is):
+		return true
+	case !known && item.Kind != lostServers:
+		// Without a receipt, keep an entry we replaced. Older versions
+		// recorded only the whole file or nothing about the replacement.
+		if !item.ByEntry && item.touched() || slices.ContainsFunc(item.Added, func(e EntryRef) bool { return e.key() == live.key() }) {
+			return true
+		}
+	}
+	// A hand edit replaces the old version, but Git can also replace an
+	// ignored personal file with a shared file containing the same name.
+	dir := item.folder()
+	return item.Kind != "global_config" && renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/"))
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that

@@ -466,3 +466,100 @@ func TestMissingKeyStaysProtectedWithoutTheUndo(t *testing.T) {
 		t.Fatal("the only key could be discarded")
 	}
 }
+
+// After a render the current command need not match the one that originally
+// replaced the owner's server. A direct command looks like any other command.
+func TestOnlyCopyAfterRenderingADirectServer(t *testing.T) {
+	const local = `{"mcpServers":{"postgres-local":{"command":"mine"}}}`
+	for _, tc := range []struct{ agent, path, original string }{
+		{"claude", ".mcp.json", local},
+		{"codex", ".codex/config.toml", "[mcp_servers.postgres-local]\ncommand = \"mine\"\n"},
+		{"opencode", ".opencode/opencode.json", `{"mcp":{"servers":{"postgres-local":{"type":"local","command":["mine"]}}}}`},
+		{"agy", ".agents/plugins/mcpscope-repo/mcp_config.json", local},
+		{"claude", ".claude.json", local},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(withDirect())
+			web := s.newRepo("web-app")
+			fallback := tc.path == ".claude.json"
+			file, original := filepath.Join(web, tc.path), tc.original
+			if fallback {
+				s.write(filepath.Join(web, ".mcp.json"), "{}")
+				s.git(web, "add", ".mcp.json")
+				file = s.at(tc.path)
+				original = `{"projects":{"` + web + `":` + local + `}}`
+			}
+			s.write(file, original)
+			id := s.connect(web, with("postgres-local"), takeover, func(o *AdoptOptions) {
+				o.Vendors, o.ClaudeLocalFallback = []string{tc.agent}, fallback
+			}).BackupID
+			m := s.settings()
+			srv := m.Servers["postgres-local"]
+			srv.Args = []string{"updated"}
+			m.Servers["postgres-local"] = srv
+			s.save(m)
+			s.update()
+			if !strings.Contains(s.read(file), "updated") {
+				t.Fatal("the renderer did not change the direct entry")
+			}
+			only, err := OnlyCopies(s.state)
+			s.must(err)
+			if len(only[id]) != 1 || !strings.Contains(only[id][0], "postgres-local") {
+				t.Errorf("the original command lost its protection: %v", only[id])
+			}
+			if tc.agent == "codex" {
+				s.write(file, s.read(file)+"\n[mcp_servers.postgres-local.tools.query]\napproval_mode = \"approve\"\n")
+				only, err = OnlyCopies(s.state)
+				s.must(err)
+				if len(only[id]) == 0 {
+					t.Error("changing an approval did not replace the direct command")
+				}
+			}
+			s.write(file, strings.Replace(original, "mine", "manual", 1))
+			only, err = OnlyCopies(s.state)
+			s.must(err)
+			if len(only[id]) != 0 {
+				t.Errorf("the owner replaced the entry by hand: %v", only[id])
+			}
+		})
+	}
+}
+
+func TestOnlyCopyWithoutACurrentReceipt(t *testing.T) {
+	for _, version := range []string{"0.3", "preview", "current"} {
+		t.Run(version, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(withDirect())
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers":{"postgres-local":{"command":"mine"}}}`)
+			id := s.connect(web, with("postgres-local"), onlyClaude, takeover).BackupID
+			m := s.settings()
+			srv := m.Servers["postgres-local"]
+			srv.Command = "updated"
+			m.Servers["postgres-local"] = srv
+			s.save(m)
+			s.update()
+			switch version {
+			case "0.3":
+				s.asVersion03(id)
+			case "preview":
+				s.editBackup(id, func(_ map[string]any, items []map[string]any) {
+					for _, item := range items {
+						delete(item, "by_entry")
+						delete(item, "added_entries")
+						delete(item, "removed_entries")
+					}
+				})
+			}
+			for _, name := range s.records() {
+				s.write(filepath.Join(manifest.ReceiptsDir(s.state), name), "{")
+			}
+			only, err := OnlyCopies(s.state)
+			s.must(err)
+			if len(only[id]) == 0 {
+				t.Fatal("an unreadable receipt cost the original command its protection")
+			}
+		})
+	}
+}

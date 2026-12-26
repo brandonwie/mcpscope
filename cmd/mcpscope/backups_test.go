@@ -468,3 +468,94 @@ func TestZeroAgeIncludesChangesInTheSameSecond(t *testing.T) {
 	}
 	succeeds(t, "backups delete --older-than 0h --confirm delete", "Deleted 2 backups")
 }
+
+func TestDeleteCommandMatchesThePreview(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	writeFile(t, "api-server/.mcp.json", theirNotion)
+	keep := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
+	ordinary := restoreID(t, succeeds(t, "adopt mobile-app"))
+	line := "backups delete " + ordinary + " " + keep
+	type preview struct {
+		WouldDelete []string `json:"would_delete"`
+		Kept        []keptBackup
+		Command     string
+	}
+	view := decode[preview](t, succeeds(t, line+" --json"))
+	want := "mcpscope backups delete " + ordinary + " --confirm delete"
+	text := succeeds(t, line, "mcpscope backups delete "+keep+" --confirm lost")
+	if !slices.Equal(view.WouldDelete, []string{ordinary}) || view.Command != want || !strings.Contains(text, "To delete for good: "+want+"\n") {
+		t.Errorf("the confirmation must cover just the preview: %+v\n%s", view, text)
+	}
+	inShell(t, home, view.Command)
+	if !slices.Equal(backupIDs(t), []string{keep}) {
+		t.Fatal("the suggested command deleted the protected backup")
+	}
+	ageBackup(t, keep, 35)
+	for _, selection := range []string{keep, "--older-than 30d"} {
+		line = "backups delete " + selection
+		view = decode[preview](t, succeeds(t, line+" --json"))
+		text = succeeds(t, line, "mcpscope backups delete "+keep+" --confirm lost")
+		if len(view.WouldDelete) != 0 || len(view.Kept) != 1 || view.Command != "" || strings.Contains(text, "To delete for good:") {
+			t.Errorf("nothing to delete: %+v\n%s", view, text)
+		}
+	}
+}
+
+func TestOnlyServerEntriesMatterInGlobalCodexSettings(t *testing.T) {
+	for _, edit := range []string{"model", "trust"} {
+		t.Run(edit, func(t *testing.T) {
+			home := testHome(t)
+			t.Chdir(home)
+			succeeds(t, "init --empty")
+			const path = ".codex/config.toml"
+			writeFile(t, path, "model = \"first\"\n\n[mcp_servers.notion]\nurl = \"https://notion.example.org/mcp\"\n")
+			id := restoreID(t, succeeds(t, "onboard --apply --prune-global"))
+			switch edit {
+			case "model":
+				writeFile(t, path, "model = \"second\"\n")
+				succeeds(t, "restore --last")
+				refuses(t, "restore --last", "already")
+			case "trust":
+				git(t, home, "init", "-q", "web-app")
+				succeeds(t, "adopt web-app --vendors codex --servers notion")
+				succeeds(t, "trust web-app --yes")
+				succeeds(t, "restore "+id)
+			}
+			list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
+			i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id })
+			if i < 0 || list[i].RestoredAt == "" || len(list[i].OnlyCopyOf) > 0 {
+				t.Errorf("a global setting kept a restored backup open")
+			}
+			text := readFile(t, path)
+			if !strings.Contains(text, "notion.example.org") || edit == "model" && !strings.Contains(text, "second") || edit == "trust" && !strings.Contains(text, "trusted") {
+				t.Errorf("a server or later setting was lost: %s", text)
+			}
+		})
+	}
+}
+
+func TestDeletionKeepsAnUnfinishedRemoval(t *testing.T) {
+	home := testHome(t)
+	t.Chdir(home)
+	succeeds(t, "init --empty")
+	add := func() {
+		succeeds(t, "add sentry https://sentry.example.org/mcp")
+		input(t, "test-value\n")
+		succeeds(t, "vault set-header sentry X-Api-Key --value-stdin")
+	}
+	add()
+	id := restoreID(t, succeeds(t, "remove sentry"))
+	// Recreate a stop between saving the settings and erasing the stored key.
+	path := manifest.DefaultManifestPath()
+	after := readFile(t, path)
+	add()
+	writeFile(t, path, after)
+	stopChange(t, id)
+	ageBackup(t, id, 35)
+	const reason = "unfinished removal of sentry"
+	succeeds(t, "backups delete --older-than 30d --confirm delete", id+" stays", reason, "--confirm lost")
+	refuses(t, "backups delete "+id+" --confirm delete", reason, "--confirm lost")
+	succeeds(t, "backups delete "+id+" --confirm lost", "Deleted 1 backup")
+}

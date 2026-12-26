@@ -145,13 +145,11 @@ func deleteBackups(stateDir string, ids []string, age, confirm string, approved 
 		}
 	}
 	store := stateOption(stateDir)
-	selection := strings.Join(targets, " ")
 	if age != "" {
 		limit, err := parseAge(age)
 		if err != nil {
 			return err
 		}
-		selection = "--older-than " + age
 		before := time.Now().Add(-limit)
 		for _, b := range list {
 			if made, err := time.Parse(time.RFC3339, b.CreatedAt); err == nil && (limit == 0 || made.Before(before)) {
@@ -176,11 +174,13 @@ func deleteBackups(stateDir string, ids []string, age, confirm string, approved 
 				would = append(would, id)
 			}
 		}
-		effect := "delete"
-		if age == "" && len(kept) > 0 {
-			effect = "lost"
+		if len(would) > 0 {
+			selection := strings.Join(would, " ")
+			if age != "" {
+				selection = "--older-than " + age
+			}
+			command = "mcpscope backups delete " + selection + " --confirm delete" + store
 		}
-		command = "mcpscope backups delete " + selection + " --confirm " + effect + store
 	} else if len(targets) > 0 {
 		deleted, err = migrate.DeleteBackups(stateDir, targets, func(id string, only []string) error {
 			if approved != nil && !slices.Equal(approved[id], only) {
@@ -226,7 +226,7 @@ func deleteBackups(stateDir string, ids []string, age, confirm string, approved 
 	for _, b := range kept {
 		say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s --confirm lost%s\n", b.ID, inWords(b.OnlyCopyOf), b.ID, store)
 	}
-	if preview && (len(would) > 0 || age != "") {
+	if command != "" {
 		say("To delete for good: %s\n", command)
 	}
 	return err
