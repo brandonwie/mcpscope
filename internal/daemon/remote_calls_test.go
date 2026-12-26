@@ -757,25 +757,34 @@ func TestAChangeOfPromptsOrResourcesReachesTheAgent(t *testing.T) {
 	}
 }
 
-// The same for a local server, whose news comes from its process.
-func TestALocalServerChangesItsPrompts(t *testing.T) {
+// startLocal starts a service with a local server that answers each request with its number. cases are the lines of a shell for
+// what it does in another way.
+func startLocal(t *testing.T, cases string) *Daemon {
+	t.Helper()
 	m := webApp(map[string]manifest.ServerConfig{"postgres-local": {Transport: "stdio", Command: "sh", StdioMode: "daemon_managed", AllowDaemonStdio: true, Args: []string{"-c", `
 i=0
 while [ "$i" -lt 40 ] && read -r line; do
   i=$((i+1))
   id=${line#*\"id\":}
   id=${id%%,*}
+  reply='"result":{"message":'"$i"'}'
   case "$line" in
     *notifications/initialized*) continue;;
-    *tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}';;
+` + cases + `
   esac
-  printf '{"jsonrpc":"2.0","id":%s,"result":{"message":%s}}\n' "$id" "$i"
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$reply"
 done
 `}}})
 	repo := m.Repos["web-app"]
 	repo.Path = t.TempDir()
 	m.Repos["web-app"] = repo
 	d, _ := startQuiet(t, time.Minute, m)
+	return d
+}
+
+// The same for a local server, whose news comes from its process.
+func TestALocalServerChangesItsPrompts(t *testing.T) {
+	d := startLocal(t, `*tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}';;`)
 	list := func() string {
 		_, answer, _ := strings.Cut(askAt(d, "s/postgres-local", "prompts/list", "{}"), " ")
 		return answer
@@ -790,5 +799,14 @@ done
 	askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
 	if next := list(); next == first || !strings.Contains(next, `"message"`) {
 		t.Errorf("after the news the agent gets %s", next)
+	}
+}
+
+// The data of an error comes from a local server too.
+func TestTheDataOfAnErrorOfALocalServer(t *testing.T) {
+	const refusal = `"error":{"code":-32602,"message":"Invalid arguments","data":{"allowed":["en","ko"]}}`
+	d := startLocal(t, `*prompts/get*) reply='`+refusal+`';;`)
+	if got := askAt(d, "s/postgres-local", "prompts/get", `{"name":"translate"}`); !strings.Contains(got, refusal) {
+		t.Errorf("the agent gets %s", got)
 	}
 }
