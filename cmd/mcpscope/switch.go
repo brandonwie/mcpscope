@@ -335,7 +335,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		}
 		return nil, err
 	}
-	res.stopped = codexStopped(m, s.repo)
+	res.stopped = codexStopped(audit.LoadCodexTrust(), m, s.repo)
 	if res.stopped == "" && s.enabled {
 		res.stopped = codexRefused(m, s.repo, s.server)
 	}

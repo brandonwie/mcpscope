@@ -55,11 +55,8 @@ func setupRender(fs *flag.FlagSet) action {
 					say("%s: %s. %s\n", tilde(a.Path), a.Detail, a.Advice())
 				}
 			}
-			for _, slug := range slices.Sorted(maps.Keys(m.Repos)) {
-				if *repo == "" || *repo == slug {
-					sayStopped(m, slug) // although the files are as they should be
-				}
-			}
+			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
+			sayStopped(m, slugs...) // although the files are as they should be
 		}
 		if err := rep.RefusedError(); err != nil {
 			return err

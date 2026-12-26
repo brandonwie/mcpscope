@@ -32,9 +32,12 @@ func (t *CodexTrust) Stopped(m *manifest.Manifest, slug string, folders ...strin
 		if len(clashes) == 0 || t.In(dir) != Trusted {
 			continue
 		}
-		if own, _ := connectedAt(m, dir); i == 0 || own == "" {
-			return dir, clashes
+		if i > 0 { // This looks at every repository, so only a worktree is worth it.
+			if own, _ := connectedAt(m, dir); own != "" {
+				continue
+			}
 		}
+		return dir, clashes
 	}
 	return "", nil
 }

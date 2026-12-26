@@ -11,8 +11,8 @@ import (
 
 // codexStops says why Codex does not start with the settings in a folder of a repository, and how to change
 // that. It is empty when Codex starts.
-func codexStops(m *manifest.Manifest, slug, dir string) string {
-	clashes := audit.LoadCodexTrust().Servers().Clashes(m, slug, dir)
+func codexStops(trust *audit.CodexTrust, m *manifest.Manifest, slug, dir string) string {
+	clashes := trust.Servers().Clashes(m, slug, dir)
 	if len(clashes) == 0 {
 		return ""
 	}
@@ -29,18 +29,25 @@ func outOfCodex(clashes ...renderer.CodexClash) string {
 
 // codexStopped is codexStops for a repository. Where Codex does not trust the folder, it ignores these
 // settings and starts.
-func codexStopped(m *manifest.Manifest, slug string) string {
+func codexStopped(trust *audit.CodexTrust, m *manifest.Manifest, slug string) string {
 	dir, err := manifest.ExpandHome(m.Repos[slug].Path)
-	if err != nil || audit.LoadCodexTrust().In(dir) != audit.Trusted {
+	if err != nil {
 		return ""
 	}
-	return codexStops(m, slug, dir)
+	why := codexStops(trust, m, slug, dir)
+	if why == "" || trust.In(dir) != audit.Trusted { // The level takes longer.
+		return ""
+	}
+	return why
 }
 
-// sayStopped prints that line below what a command changed in a repository.
-func sayStopped(m *manifest.Manifest, slug string) {
-	if why := codexStopped(m, slug); why != "" {
-		say("%s\n", why)
+// sayStopped prints that line below what a command changed in some repositories.
+func sayStopped(m *manifest.Manifest, slugs ...string) {
+	trust := audit.LoadCodexTrust()
+	for _, slug := range slugs {
+		if why := codexStopped(trust, m, slug); why != "" {
+			say("%s\n", why)
+		}
 	}
 }
 
