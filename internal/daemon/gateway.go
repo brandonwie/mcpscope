@@ -51,7 +51,9 @@ func (d *Daemon) handleGatewayMCP(w http.ResponseWriter, r *http.Request, slug s
 	case "tools/list":
 		writeRPCResult(w, req.ID, []byte(gatewayTools))
 	case "tools/call":
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		ctx, done := d.hub.begin(r, req.ID)
+		defer done()
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		bypass := bypassed(r)
 		d.gatewayCall(ctx, w, slug, r.Header.Get(worktreeHeader), req, bypass, started)

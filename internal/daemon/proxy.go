@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
@@ -124,8 +125,11 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 
 	// Notifications (no ID) get fast 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
-		if key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed" {
+		switch {
+		case key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed":
 			d.toolsChanged(key.server)
+		case sess != nil && req.Method == "notifications/cancelled":
+			sess.calls.Cancel(req.Params)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -166,11 +170,13 @@ func (d *Daemon) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx, done := d.hub.begin(r, req.ID)
+	defer done()
 	timeout := requestLimit
 	if req.Method == "tools/call" {
 		timeout = 5 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctx, release := g.bind(ctx)
 	defer release()
@@ -546,6 +552,9 @@ func (d *Daemon) finishRPC(w http.ResponseWriter, u upstream, req rpcRequest, ev
 	if err != nil {
 		words, _ = d.inWords(u.key.server, err)
 		ev.Error, ev.Reason = err.Error(), words.Cause
+		if u.writes && errors.As(err, new(lostAnswer)) {
+			words = mayHaveWorked(words)
+		}
 	}
 	if err != nil && raw == nil {
 		writeUpstreamError(w, req.ID, err, words)
@@ -635,7 +644,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		proto = "2025-11-25"
 	}
 	if err == nil { // a server can still refuse the account or drop the connection here
-		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, "notifications/initialized")
+		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() { st.connected = false })
@@ -825,6 +834,29 @@ func (d *Daemon) send(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+// lostAnswer is the error of a request that the server may have got. So nobody knows what came of it.
+type lostAnswer struct{ error }
+
+func (e lostAnswer) Unwrap() error { return e.error }
+
+// cutOff ends a request whose answer did not come. When its agent cancelled it, the server hears that too, by the ID that it
+// knows. That is never a question for several agents, because such a one goes on without the one that cancelled.
+func (d *Daemon) cutOff(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto string, id int64, err error) error {
+	if proto == "" { // The request is initialize. It changes nothing, and nobody may cancel it.
+		return err
+	}
+	if why := maps.Clone(stdio.Cancelled(ctx)); why != nil {
+		why["requestId"] = json.RawMessage(strconv.FormatInt(id, 10))
+		params, _ := json.Marshal(why)
+		go func() { // the agent has not to wait for that
+			ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), d.checkTime())
+			defer stop()
+			_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/cancelled", Params: params})
+		}()
+	}
+	return lostAnswer{err}
+}
+
 // inSession names the session of a request, and the revision of the standard on which the server and the service agreed. A
 // server that speaks several ones takes the one of March 2025 when it does not hear that, and refuses the request when it
 // does not speak that one. Before the answer to initialize there is neither.
@@ -861,7 +893,12 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	}
 	inSession(req, sessID, proto)
 
-	resp, err := d.send(req)
+	var sent atomic.Bool
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }}
+	resp, err := d.send(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if err != nil && sent.Load() {
+		err = d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -885,9 +922,10 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, "", &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
 	}
 	newSess := resp.Header.Get("Mcp-Session-Id")
+	sessID = cmp.Or(newSess, sessID)
 	rpcResp, err := d.readRPC(resp, serverID, rpcID)
 	if err != nil {
-		return nil, newSess, err
+		return nil, newSess, d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
 	}
 	if rpcResp.Error != nil {
 		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: failure.Hide(rpcResp.Error.Message, sentKeys(req, srv)...)}
@@ -921,9 +959,10 @@ func sentKeys(req *http.Request, srv manifest.ServerConfig) []string {
 	return keys
 }
 
-func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto, method string) error {
+// postUpstreamNotification sends a message that gets no answer.
+func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, srv manifest.ServerConfig, sessID, proto string, message any) error {
 	for refreshed := false; ; refreshed = true {
-		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+		payload, _ := json.Marshal(message)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, bytes.NewReader(payload))
 		if err != nil {
 			return err
@@ -942,9 +981,6 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
 			return &strangerRefused{resp.StatusCode}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 && resp.StatusCode != http.StatusUnauthorized {
-			return &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
 		}
 		if resp.StatusCode != http.StatusUnauthorized {
 			return nil
