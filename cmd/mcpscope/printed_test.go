@@ -132,6 +132,9 @@ func TestAWorktreeWithoutItsRepositoryNeedsNoGitInit(t *testing.T) {
 	}
 	git(t, "moved", "worktree", "repair", filepath.Join(home, "fix"))
 	succeeds(t, "adopt fix --confirm worktree")
+
+	writeFile(t, "ui/.git", "gitdir: ../moved/.git/modules/ui\n") // Git repairs only worktrees
+	refuses(t, "adopt ui", "Git looks for it at ~/moved/.git/modules/ui. Put it back there, or write its new place into ~/ui/.git.")
 }
 
 // `git init` made a second repository in a bare one. Its worktree is the folder to connect.
