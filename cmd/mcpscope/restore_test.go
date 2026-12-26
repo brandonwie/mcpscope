@@ -89,7 +89,7 @@ func TestARestoreLooksAgainAfterItWaited(t *testing.T) {
 		other      func(rec *migrate.BackupRecord)
 	}{
 		{"another restore of it", "the last change is taken back already", func(rec *migrate.BackupRecord) { rec.RestoredAt = rec.CreatedAt }},
-		{"another change", "another command made a change just now (connected mobile-app)", func(rec *migrate.BackupRecord) {
+		{"another change", "another command was at work until now, and the last change is another one: connected mobile-app.", func(rec *migrate.BackupRecord) {
 			rec.ID, rec.RepoSlug, rec.CreatedAt = rec.ID+"-later", "mobile-app", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 		}},
 	} {

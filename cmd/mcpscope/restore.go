@@ -46,7 +46,7 @@ func setupRestore(fs *flag.FlagSet) action {
 		rep, err := migrate.Undo(*stateDir, rec.ID, func(now []migrate.BackupRecord) error {
 			again, err := choose(now) // another command can have been at work until this moment
 			if err == nil && again.ID != rec.ID {
-				err = fmt.Errorf("nothing was restored, because another command made a change just now (%s). To take that one back, run this command again", changeOf(again, now))
+				err = fmt.Errorf("nothing was restored, because another command was at work until now, and the last change is another one: %s. To take that one back, run this command again", changeOf(again, now))
 			}
 			rec, backups = again, now
 			return err
