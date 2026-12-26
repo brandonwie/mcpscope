@@ -108,7 +108,6 @@ func TestADisconnectAfterAStop(t *testing.T) {
 // After a stop, the service starts again and writes the files that the change did not come to. Nobody else worked there, so
 // the change still goes back first. It did not, and a disconnect left the folder without the servers of the owner.
 func TestTheServiceWritesAfterAStop(t *testing.T) {
-	defer syscall.Umask(syscall.Umask(0o022)) // stopAfter writes files with the usual rights
 	for name, disconnects := range map[string]bool{"and then somebody disconnects": true, "and then somebody connects": false} {
 		t.Run(name, func(t *testing.T) {
 			for writes, all := 0, 1; writes <= all; writes++ {
@@ -162,8 +161,15 @@ func (s *sandbox) stopAfter(writes int, bundle string, before map[string]string)
 		}
 		delete(knows, w.Path)
 		s.must(os.RemoveAll(w.Path))
-		if _, text, there := strings.Cut(before[w.Path], " "); there {
+		if rights, text, there := strings.Cut(before[w.Path], " "); there {
+			var mode os.FileMode
+			for i, sign := range rights[1:] { // such as -rw-r--r--
+				if sign != '-' {
+					mode |= 0o400 >> i
+				}
+			}
 			s.write(w.Path, text)
+			s.must(os.Chmod(w.Path, mode))
 		}
 		for dir := filepath.Dir(w.Path); syscall.Rmdir(dir) == nil; dir = filepath.Dir(dir) {
 		}
