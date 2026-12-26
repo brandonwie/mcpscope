@@ -169,6 +169,9 @@ func (r *restoration) inTheWay(item *BackedUpItem) string {
 		return why
 	}
 	for at := path; at != dir; at = filepath.Dir(at) {
+		if at == filepath.Dir(at) {
+			return "the saved path is outside its folder"
+		}
 		if fi, err := os.Lstat(at); err == nil && (at == path && !fi.Mode().IsRegular() || at != path && !fi.IsDir()) {
 			return "there is something else in its place"
 		}
@@ -316,7 +319,11 @@ func (rec *BackupRecord) AheadRestoreProblem() string {
 	if !rec.Ahead {
 		return ""
 	}
-	r := restoration{rec: rec}
+	now, err := manifest.Load(rec.lock())
+	if err != nil {
+		now = emptyManifest(manifest.DefaultBroker())
+	}
+	r := restoration{rec: rec, now: now}
 	why := "MCPScope made this copy in advance. Your servers are still in their files."
 	for _, item := range rec.Items {
 		text, err := readFile(item.OriginalPath)

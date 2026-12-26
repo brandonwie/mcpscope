@@ -356,7 +356,7 @@ func readBackups(stateDir string) (out []BackupRecord, damaged []string, err err
 			continue
 		}
 		var rec BackupRecord
-		if err != nil || json.Unmarshal(raw, &rec) != nil || rec.ID == "" {
+		if err != nil || json.Unmarshal(raw, &rec) != nil || rec.ID != e.Name() {
 			damaged = append(damaged, filepath.Join(root, e.Name()))
 			continue
 		}

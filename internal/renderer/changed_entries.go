@@ -70,6 +70,20 @@ func (r *reconciler) codexLoses(file sharedJSON, rec receipt, text []byte) map[s
 	return doc.owned
 }
 
+// GeneratedField reports whether a repository file's top-level value is one
+// MCPScope puts there itself. Other comments and plugin metadata belong to the owner.
+func GeneratedField(v, path, key, text string, file []byte) bool {
+	if filepath.Base(path) == "plugin.json" {
+		return marked(v, path, file) && changedAround(v, path, file) == ""
+	}
+	var value string
+	if json.Unmarshal([]byte(text), &value) != nil {
+		return false
+	}
+	return key == "_comment" && slices.Contains(ownNotes, value) ||
+		key == "$schema" && value == "https://opencode.ai/config.json"
+}
+
 // changedAround names what somebody changed in a JSON file that MCPScope made, and what goes away with the entries: the
 // comment, or the whole file that names the plugin of Antigravity. A render keeps both as they are.
 func changedAround(v, path string, text []byte) string {
