@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -72,9 +71,8 @@ func knownRoots(m *manifest.Manifest) (roots []root) {
 		}
 	}
 	for _, slug := range slugs(m) {
-		// In a folder that is not a Git root, git would list the outer repo's worktrees. And a
-		// worktree with an entry of its own does not answer for the other worktrees.
-		if common, linked := gitrepo.CommonDir(folders[slug]); folders[slug] == "" || common == "" || linked {
+		// In a folder that is not a Git root, git would list the outer repo's worktrees.
+		if _, err := os.Stat(filepath.Join(folders[slug], ".git")); folders[slug] == "" || err != nil {
 			continue
 		}
 		for _, wt := range renderer.LinkedWorktrees(folders[slug]) {
