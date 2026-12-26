@@ -13,6 +13,7 @@ extension MCPScopeSmoke {
         try checkRestoreQuestions()
         try await checkRestore()
         try await checkDeletion()
+        try await checkOnlyCopies()
     }
 
     /// Without a kind it is a backup of version 0.2 or 0.3.
@@ -296,6 +297,47 @@ extension MCPScopeSmoke {
             try expect(store.notices.last?.kind == kind && store.notices.last?.backupID == nil && (store.notices.last?.detail == nil) == left.isEmpty,
                        "nothing to undo: \(store.notices)")
         }
+    }
+
+    private static func checkOnlyCopies() async throws {
+        let cli = PageBackend(), store = await makePageStore(cli)
+        store.surfaceAppeared(.window)
+        let notion = "the server notion in ~/web-app/.mcp.json", linear = "the server linear in ~/web-app/.mcp.json"
+        var first = record("backup-1", kind: "agents")
+        first["completed_at"] = nil
+        first["later"] = "backup-2"
+        first["can_restore"] = false
+        first["only_copy_of"] = [notion, linear]
+        cli.records = [record("backup-2"), first]
+        await store.loadBackups().value
+        let records = try value(of: store.backups.value), backup = records[1]
+        try expect(backup.onlyCopyWarning == "This backup holds the only copy of \(notion) and \(linear)."
+            && records[0].onlyCopyWarning == nil && records[0].later == nil, "only the backup with the last copy warns")
+        try expect(!store.canRestore(backup) && backup.explanation(canRestore: false).contains("backup-2"), "the backup to restore first")
+
+        store.askToDelete(records)
+        let question = try value(of: store.confirmation)
+        try expect(question.isDestructive && question.button == "Delete Permanently" && question.message.contains("\(notion) and \(linear) for good"),
+                   "both servers before a deletion: \(question)")
+        store.cancelConfirmation()
+        try expect(!cli.calls.contains { $0.hasPrefix("delete") }, "Cancel leaves both backups alone")
+
+        // An old answer cannot give up a different entry. Ask about what is there now.
+        store.askToDelete([backup])
+        cli.records[1]["only_copy_of"] = [linear]
+        store.accept(try value(of: store.confirmation))
+        try await eventually("the changed list of servers") { store.confirmation?.hasNews == true && !store.isPending(.backup(backup.id)) }
+        let changed = try value(of: store.confirmation)
+        try expect(changed.message.contains(linear) && !changed.message.contains(notion) && !cli.calls.contains { $0.hasPrefix("delete") },
+                   "no permission for a changed list")
+        store.cancelConfirmation()
+
+        await store.loadBackups().value
+        store.askToDelete(try value(of: store.backups.value))
+        store.accept(try value(of: store.confirmation))
+        try await eventually("both backups deleted") { cli.records.isEmpty }
+        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-2", "delete backup-1 --confirm lost"],
+                   "permission only for the named loss: \(cli.calls)")
     }
 
     private static func checkDeletion() async throws {

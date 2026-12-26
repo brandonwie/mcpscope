@@ -80,6 +80,8 @@ extension MCPScopeSmoke {
         let removal = try value(of: store.backups.value?.first), notice = try value(of: store.notices.last)
         try expect(removal.changeTitle == "Removed notion" && notice.backupID == removal.id, "a removal in the list: \(removal)")
 
+        let file = try value(of: store.configFiles.value?.files.first { $0.path.hasSuffix("/demo-repo/.mcp.json") }).path
+        let own = try String(contentsOfFile: file, encoding: .utf8)
         await store.askToUndo(notice).value
         try expect(store.confirmation?.title == "Undo removing notion?", "the change in the question: \(String(describing: store.confirmation))")
         store.accept(try value(of: store.confirmation))
@@ -88,8 +90,25 @@ extension MCPScopeSmoke {
         let restore = try value(of: store.backups.value?.first)
         try expect(restore.changeTitle == "Restored notion", "a restore of a server: \(restore)")
 
-        store.askToDelete([restore])
-        store.accept(try value(of: store.confirmation))
+        // Removing notion brought the original entry back. Undo replaced it with the one of MCPScope.
+        let managed = try String(contentsOfFile: file, encoding: .utf8)
+        try expect(own.contains("https://mcp.notion.com/mcp") && !managed.contains("https://mcp.notion.com/mcp")
+            && restore.onlyCopyOf.count == 1 && restore.onlyCopyOf[0].contains("the server notion in "), "the original entry of notion: \(restore.onlyCopyOf)")
+
+        // The list is from a moment when the original was still in the file. The tool must refuse that first Delete.
+        try own.write(toFile: file, atomically: true, encoding: .utf8)
+        let old = try value(of: try await cli.backups().first { $0.id == restore.id })
+        try managed.write(toFile: file, atomically: true, encoding: .utf8)
+        try expect(old.onlyCopyOf.isEmpty, "no loss while the file still has the entry")
+        store.askToDelete([old])
+        let ordinary = try value(of: store.confirmation)
+        try expect(ordinary.button == "Delete" && !ordinary.message.contains("notion"), "an ordinary deletion")
+        store.accept(ordinary)
+        try await eventually("a second question about notion") { store.confirmation != nil && !store.isPending(.backup(restore.id)) }
+        let question = try value(of: store.confirmation)
+        try expect(question.hasNews && question.isDestructive && question.message.contains(restore.onlyCopyOf[0])
+            && store.backups.value?.first?.id == restore.id, "the refusal leaves the backup in place and names the loss: \(question)")
+        store.accept(question)
         try await eventually("a deleted backup") { store.backups.value?.first?.id == removal.id }
         await store.loadBackups().value
         try expect(store.backups.value?.first?.id == removal.id, "a backup that does not come back: \(String(describing: store.backups))")

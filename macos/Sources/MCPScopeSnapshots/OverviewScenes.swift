@@ -81,6 +81,10 @@ extension Scene {
         page("backups-unknown-change", .backups("unknown"), changes),
         page("backups-failed-connect", .backups("failed"), changes),
         page("backups-lost-servers", .backups("lost"), changes),
+        page("backups-delete-last-copy", .backups("lost"), changes) { store in
+            await store.loadBackups().value
+            if let backup = store.backups.value?.first(where: { $0.id == "lost" }) { store.askToDelete([backup]) }
+        },
         page("backups-lost-servers-question", .backups("lost"), changes) { store in
             await store.loadBackups().value
             if let backup = store.backups.value?.first(where: { $0.id == "lost" }) { store.askToRestore(backup) }
@@ -186,7 +190,7 @@ extension Scene {
             return row.merging(more) { $1 }
         }
         let key = item("vault", ".mcpscope/vault/tokens.enc"), record = item("receipt", ".mcpscope/state/receipts/mobile-app.json")
-        let names: ChangedSample.Row = ["removed_entries": [["name": "figma-local"], ["name": "wiki"]]]
+        let names: ChangedSample.Row = ["removed_entries": [["name": "figma"], ["name": "notion"]]]
         let lost = item("lost_servers", "dev/web-app/.mcp.json", vendor: "claude").merging(names) { $1 }
         return ChangedSample {
             $0.moreBackups = [
@@ -196,9 +200,11 @@ extension Scene {
                 backup("start-over", "start_over", 300, repo: "start-over", items: [settings]),
                 backup("restored-server", "restore", 500, items: [settings, key] + files(of: "web-app"), ["server": "figma"]),
                 backup("agents", "agents", 700, repo: "api-server", items: [settings] + files(of: "api-server")),
-                backup("lost", "lost", 800, repo: "web-app", items: [lost]),
+                backup("lost", "lost", 800, repo: "web-app", items: [lost],
+                       ["only_copy_of": ["the server figma in ~/dev/web-app/.mcp.json", "the server notion in ~/dev/web-app/.mcp.json"]]),
                 backup("unknown", "rename", 900, repo: "web-app", items: [settings] + files(of: "web-app")),
-                backup("failed-before", "connect", 3_000, repo: "web-app", items: [settings, record] + files(of: "web-app"), finished: false),
+                backup("failed-before", "connect", 3_000, repo: "web-app", items: [settings, record] + files(of: "web-app"), finished: false,
+                       ["can_restore": false, "later": "unknown"]),
             ]
         }
     }

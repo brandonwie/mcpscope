@@ -68,7 +68,7 @@ public protocol Backend: Sendable {
     func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws
     /// Deletes the keys of a server. A sign-in that a key has replaced comes back.
     func removeKeys(of server: String) async throws
-    func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult
+    func deleteBackups(ids: [String], confirmLost: Bool) async throws -> DeleteBackupsResult
 
     // MARK: Import and setup
 
@@ -146,7 +146,7 @@ extension PartialBackend {
     public func disallow(server: String) async throws -> DisallowResult { throw unavailable }
     public func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws { throw unavailable }
     public func removeKeys(of server: String) async throws { throw unavailable }
-    public func deleteBackups(ids: [String]) async throws -> DeleteBackupsResult { throw unavailable }
+    public func deleteBackups(ids: [String], confirmLost: Bool) async throws -> DeleteBackupsResult { throw unavailable }
 
     public func onboardPlan() async throws -> OnboardPlan { throw unavailable }
     public func onboardApply(planSHA: String, servers: [String], vaultHeaders: Bool,

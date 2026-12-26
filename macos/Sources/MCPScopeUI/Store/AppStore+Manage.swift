@@ -180,18 +180,23 @@ extension AppStore {
     /// Asks if these backups should be deleted.
     public func askToDelete(_ records: [BackupRecord]) {
         // A selection can hold some that are on their way out already.
-        let records = records.filter { !isPending(.backup($0.id)) }
+        askToDelete(records.filter { !isPending(.backup($0.id)) }, after: nil)
+    }
+
+    private func askToDelete(_ records: [BackupRecord], after news: String?) {
         guard let first = records.first else { return }
-        let isOne = records.count == 1
-        ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?",
-            "You cannot go back to \(isOne ? "this state" : "these states") any more.",
-            button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
+        let isOne = records.count == 1, lost = records.flatMap(\.onlyCopyOf)
+        var message = "You cannot go back to \(isOne ? "this state" : "these states") any more."
+        if !lost.isEmpty { message += "\n\nYou will lose \(lost.inWords) for good." }
+        ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?", message, after: news,
+            button: lost.isEmpty ? "Delete" : "Delete Permanently", isDestructive: true, about: .backup(first.id)) { [self] in
             let others = records.dropFirst().map { PendingItem.backup($0.id) }
             others.forEach(begin)
             let deletion = change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
                 // Some of them can be gone also when the command ends with an error.
                 defer { loadBackups() }
-                let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted), all = backups.value ?? []
+                guard let deleted = try await deleteBackups(records) else { return }
+                let all = backups.value ?? []
                 backups.value?.removeAll { deleted.contains($0.id) }
                 notices.removeAll { $0.backupID.map(deleted.contains) == true }
                 // The page goes on with the next backup. A selection of several ones is not in the route.
@@ -204,6 +209,37 @@ extension AppStore {
                 others.forEach(end)
             }
         }
+    }
+
+    /// The tool's confirmation covers every ID in the command. Keep ordinary backups out of that permission.
+    private func deleteBackups(_ records: [BackupRecord]) async throws -> Set<String>? {
+        let ordinary = records.filter { $0.onlyCopyOf.isEmpty }, protected = records.filter { !$0.onlyCopyOf.isEmpty }
+        let news = "The list of backups has changed. Check what you will lose before you delete."
+        var deleted = Set<String>()
+        if !ordinary.isEmpty {
+            do {
+                deleted = Set(try await backend.deleteBackups(ids: ordinary.map(\.id), confirmLost: false).deleted)
+            } catch {
+                // The tool checks again under the lock. Never turn its refusal into permission.
+                guard case let CLIRunnerError.executionFailed(_, stderr) = error, stderr.contains("--confirm lost") else { throw error }
+                let ids = Set(records.map(\.id))
+                let current = try await backend.backups().filter { ids.contains($0.id) }
+                guard current.contains(where: { !$0.onlyCopyOf.isEmpty }) else { throw error }
+                askToDelete(current, after: news)
+                return nil
+            }
+        }
+        if !protected.isEmpty {
+            // The names may have changed while the question was open.
+            let ids = protected.map(\.id)
+            let current = try await backend.backups().filter { ids.contains($0.id) }
+            guard current.map(\.id) == ids, current.map(\.onlyCopyOf) == protected.map(\.onlyCopyOf) else {
+                askToDelete(current, after: news)
+                return nil
+            }
+            deleted.formUnion(try await backend.deleteBackups(ids: ids, confirmLost: true).deleted)
+        }
+        return deleted
     }
 
     /// The backup that takes the place of deleted ones in a list: the next one, or else the one before them.

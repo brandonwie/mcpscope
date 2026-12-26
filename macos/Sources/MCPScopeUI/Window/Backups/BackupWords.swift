@@ -83,8 +83,15 @@ extension BackupRecord {
     /// The repo that the change was about. An import, a server and the settings have no folder.
     private var subject: String { repoPath.isEmpty ? "\(repoSlug) \(server ?? "")" : repoPath }
 
+    public var onlyCopyWarning: String? {
+        onlyCopyOf.isEmpty ? nil : "This backup holds the only copy of \(onlyCopyOf.inWords)."
+    }
+
     /// What a restore does, for the page. The question before it says more.
     public func explanation(canRestore: Bool) -> String {
+        if !canRestore, outcome == .unfinished, let later {
+            return "This change did not finish. Restore the later backup \(later) first."
+        }
         if !canRestore, let whyNot { return whyNot }
         switch (outcome, reason) {
         case (.finished, .lostServers):

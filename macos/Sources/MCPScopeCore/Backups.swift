@@ -49,6 +49,10 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public let sizeBytes: Int64?
     /// Whether a restore can help, and why not in words for people. The tool refuses the others. Nil from a CLI that does not say.
     public let isRestorable: Bool?, whyNot: String?
+    /// The backup to restore first when a later change superseded an unfinished one.
+    public let later: String?
+    /// What the user has nowhere else, with the server names and files in the words of the tool.
+    public let onlyCopyOf: [String]
 
     public var date: Date? { Date(goTimestamp: createdAt) }
     public var restoredDate: Date? { restoredAt.flatMap(Date.init(goTimestamp:)) }
@@ -90,7 +94,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, items, server
+        case id, kind, items, server, later
+        case onlyCopyOf = "only_copy_of"
         case createdAt = "created_at"
         case repoSlug = "repo_slug"
         case repoPath = "repo_path"
