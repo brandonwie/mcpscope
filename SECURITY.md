@@ -108,7 +108,9 @@ Connecting, disconnecting, importing, removing and starting over make a backup f
 for the newest one, takes back only that change and keeps your later work, also what
 came while MCPScope was at work. A deleted sign-in does not come back. When somebody
 stops a change in the middle, the next one in that repository takes it back first, or it
-names what is gone and the backup that has it.
+names what is gone and the backup that has it. Until then, `mcpscope status`, `render`,
+`audit` and `doctor` name that change and the command that helps. A backup with the only
+copy of something of yours goes away only with `mcpscope backups delete <backup-id> --confirm lost`.
 
 Git replaces and deletes a file that it ignores without a question. A pull, a checkout or
 the end of a worktree is enough. So when you have servers of your own in one of these
