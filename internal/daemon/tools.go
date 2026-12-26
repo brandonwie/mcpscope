@@ -290,8 +290,8 @@ func (d *Daemon) learn(u upstream, fn func(*toolList) (whole map[string]json.Raw
 		}
 	})
 	if list != nil {
-		_, repo := u.home()
-		d.hub.renew(scope{repo, u.key.server}, list)
+		_, home := u.home()
+		d.hub.renew(u.key.server, home, list)
 	}
 }
 

@@ -135,7 +135,7 @@ func TestNoPartOfASignInFollowsARedirect(t *testing.T) {
 			if err := m.Store.Put(old); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := m.GetValidToken(context.Background(), "linear", linear+"/mcp", false); err == nil {
+			if _, err := m.GetValidToken(context.Background(), "linear", linear+"/mcp", ""); err == nil {
 				t.Errorf("HTTP %d: %s renewed the sign-in", status, to)
 			} else {
 				check("the refresh token", w, err.Error())

@@ -50,13 +50,20 @@ func (d *Daemon) noteKey(r *http.Request, right bool) {
 	if right {
 		delete(d.oldKeys, slug)
 	} else {
-		d.oldKeys[slug] = time.Now()
+		d.oldKeys[slug] = time.Now().Round(0)
 	}
 }
 
 // hasOldKeyLocked reports whether the last request of a repository came with an old key. It needs d.mu
 // for reading.
-func (d *Daemon) hasOldKeyLocked(slug string) bool { return time.Since(d.oldKeys[slug]) < oldKeyTime }
+func (d *Daemon) hasOldKeyLocked(slug string) bool {
+	t := d.oldKeys[slug]
+	if t.IsZero() {
+		return false
+	}
+	age := time.Now().Round(0).Sub(t.Round(0))
+	return age >= 0 && age < oldKeyTime
+}
 
 // ageOldKeys tells the clients when an old key does not count any more.
 func (d *Daemon) ageOldKeys() {

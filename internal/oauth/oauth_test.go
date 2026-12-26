@@ -161,7 +161,7 @@ func TestSingleflightRefreshAndPKCEFlow(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			tok, err := mgr.GetValidToken(context.Background(), "demo", srvURL+"/mcp", false)
+			tok, err := mgr.GetValidToken(context.Background(), "demo", srvURL+"/mcp", "")
 			if err != nil {
 				t.Errorf("goroutine %d error: %v", idx, err)
 				return
@@ -270,7 +270,7 @@ func TestStaticPublicClientPKCEWithoutDCR(t *testing.T) {
 		t.Fatal("timed out waiting for static OnAuthReady")
 	}
 
-	tok, err := mgr.GetValidToken(context.Background(), "slack", srvURL+"/mcp", false)
+	tok, err := mgr.GetValidToken(context.Background(), "slack", srvURL+"/mcp", "")
 	if err != nil || tok != "xoxp-static-pkce-token" {
 		t.Fatalf("expected stored static PKCE token, got tok=%q err=%v", tok, err)
 	}
@@ -428,7 +428,7 @@ func TestTokenAnswerThatBreaksOff(t *testing.T) {
 			_, _ = w.Write([]byte(answer))
 		}))
 		st := signedIn(t, tokens.URL)
-		token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, false)
+		token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, "")
 		tokens.Close()
 		if works && (err != nil || token != "access-1") {
 			t.Errorf("all of the answer came, but %v", err)

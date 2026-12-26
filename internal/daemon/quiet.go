@@ -24,7 +24,9 @@ import (
 // seconds.
 const agentPatience = 6 * time.Second
 
-func (d *Daemon) agentLimit() time.Duration { return cmp.Or(d.proxy.patience, agentPatience) }
+func (d *Daemon) agentLimit() time.Duration { return d.proxy.agentLimit() }
+
+func (p *proxyMemory) agentLimit() time.Duration { return cmp.Or(p.patience, agentPatience) }
 
 // atStart reports whether req asks for the first page of a list that an agent needs at the start.
 func atStart(req rpcRequest) bool {
@@ -75,7 +77,7 @@ func (d *Daemon) connect(ctx context.Context, u upstream) error {
 		return nil
 	}
 	limit := d.agentLimit()
-	return d.share(ctx, u, false, limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
+	return d.share(ctx, u, "", limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
 		return reply{err: d.ensureUpstreamSession(ctx, u)}
 	}).err
 }
@@ -103,7 +105,7 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 	case cached:
 		got = u.g.inTime(ctx, wait, requestLimit, ask)
 	case tools:
-		got = d.share(ctx, u, true, wait, requestLimit, ask)
+		got = d.share(ctx, u, string(canonicalJSON(req.Params)), wait, requestLimit, ask)
 	default:
 		got = d.prompts(ctx, u, session, wait, ask)
 	}
@@ -116,7 +118,7 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 			d.readOn(u)
 		}
 	case tools:
-		d.hub.owe(session, nil)
+		d.hub.owe(session, place{}, nil)
 	case got.err != nil && !isAnswer(got.err):
 		got.raw = d.lastPrompts(u)
 	}
@@ -159,48 +161,65 @@ func (l *wholeList) sameAs(other *wholeList) bool {
 
 func (l *wholeList) after(t time.Time) bool { return l != nil && l.at.After(t) }
 
+// place is where a local server runs. A remote server has only the empty one.
+type place struct{ repo, worktree string }
+
 // home is where the last list of a server is. A remote server does not learn which repository asks. A
-// local one runs in the folder of the repository, so it can have another list in each.
-func (u upstream) home() (st *serverState, repo string) {
+// local one runs in the folder of the repository or of one of its worktrees, so it can have another list in each.
+func (u upstream) home() (st *serverState, home place) {
 	if u.srv.Transport == "stdio" {
-		return cmp.Or(u.local, u.st), u.key.repo
+		return cmp.Or(u.local, u.st), place{u.key.repo, u.worktree}
 	}
-	return u.st, ""
+	return u.st, place{}
 }
 
-// put stores value at the home of server u.
-func put[V any](memory map[*serverState]map[string]V, u upstream, value V) map[*serverState]map[string]V {
-	st, repo := u.home()
+// put changes the value at the home of server u, and also the newest one of the repository. That one is all that the
+// service knows for a worktree where the server did not answer yet, and T3 Code makes one for each chat.
+func put[V any](memory map[*serverState]map[place]V, u upstream, change func(V) V) map[*serverState]map[place]V {
+	st, home := u.home()
 	values := memory[st]
 	if values == nil {
-		values = map[string]V{}
+		values = map[place]V{}
 	}
-	values[repo] = value
+	for _, at := range []place{home, {repo: home.repo}} {
+		values[at] = change(values[at])
+	}
 	return remember(memory, st, values)
 }
 
 // keepWhole remembers a whole list that just came from the server. It needs Daemon.mu.
 func (p *proxyMemory) keepWhole(u upstream, tools map[string]json.RawMessage) *wholeList {
-	lists := p.last(u)
-	lists.tools = newWholeList(tools)
-	p.whole = put(p.whole, u, lists)
-	return lists.tools
+	list := newWholeList(tools)
+	p.whole = put(p.whole, u, func(last wholeLists) wholeLists {
+		last.tools = list
+		return last
+	})
+	return list
 }
 
-// last returns the last lists of a server. It needs Daemon.mu.
+// last returns the last lists of a server. In a worktree where it did not give one yet, that is the newest one of the
+// repository. It needs Daemon.mu.
 func (p *proxyMemory) last(u upstream) wholeLists {
-	st, repo := u.home()
-	return p.whole[st][repo]
+	st, home := u.home()
+	last, newest := p.whole[st][home], p.whole[st][place{repo: home.repo}]
+	if last.tools == nil && newest.tools != nil { // its time says nothing about the process here
+		last.tools = &wholeList{page: newest.tools.page, text: newest.tools.text}
+	}
+	if last.prompts == nil {
+		last.prompts = newest.prompts
+		last.latePrompts, last.lostPrompts = last.latePrompts || newest.latePrompts, last.lostPrompts || newest.lostPrompts
+	}
+	return last
 }
 
-// forgetRepos forgets what the local servers in some repositories answered. A name can be for another folder after
-// that, and an agent there must not see these tools. It needs Daemon.mu.
-func (p *proxyMemory) forgetRepos(gone func(slug string) bool) {
+// forget forgets what the local servers in some places answered. A name can be for another folder after that, and an
+// agent there must not see these tools. It needs Daemon.mu.
+func (p *proxyMemory) forget(gone func(place) bool) {
 	for _, lists := range p.whole {
-		maps.DeleteFunc(lists, func(slug string, _ wholeLists) bool { return gone(slug) })
+		maps.DeleteFunc(lists, func(at place, _ wholeLists) bool { return gone(at) })
 	}
 	for _, asked := range p.questions {
-		maps.DeleteFunc(asked, func(slug string, _ *toolQuestions) bool { return gone(slug) })
+		maps.DeleteFunc(asked, func(at place, _ *toolQuestions) bool { return gone(at) })
 	}
 }
 
@@ -211,12 +230,13 @@ func (d *Daemon) keepPrompts(u upstream, raw json.RawMessage, late bool) {
 	whole := json.Unmarshal(raw, &page) == nil && cursorOf(page.NextCursor) == ""
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	lists := d.proxy.last(u)
-	lists.latePrompts, lists.lostPrompts = late, late && raw == nil
-	if whole {
-		lists.prompts = raw
-	}
-	d.proxy.whole = put(d.proxy.whole, u, lists)
+	d.proxy.whole = put(d.proxy.whole, u, func(last wholeLists) wholeLists {
+		last.latePrompts, last.lostPrompts = late, late && raw == nil
+		if whole {
+			last.prompts = raw
+		}
+		return last
+	})
 }
 
 // lastPrompts returns the last prompts of a server, or an empty list.
@@ -234,7 +254,8 @@ func (d *Daemon) lastTools(u upstream, session string) json.RawMessage {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	list := cmp.Or(d.proxy.last(u).tools, noTools)
-	d.hub.owe(session, list) // under the lock, so that no list comes unseen in between
+	_, home := u.home()
+	d.hub.owe(session, home, list) // under the lock, so that no list comes unseen in between
 	return list.page
 }
 
@@ -242,6 +263,7 @@ func (d *Daemon) lastTools(u upstream, session string) json.RawMessage {
 type agentLists struct {
 	waited time.Duration // for the answer to the first request
 	owed   *wholeList    // what the agent got because its server did not answer, or nil
+	home   place         // where that server runs
 	told   bool          // the agent knows that there are others
 }
 
@@ -267,11 +289,11 @@ func (h *sessionHub) patience(id string, limit time.Duration) time.Duration {
 
 // owe remembers that the agent of session id got list in place of a fresh one, or with nil that it got
 // a fresh one.
-func (h *sessionHub) owe(id string, list *wholeList) {
+func (h *sessionHub) owe(id string, home place, list *wholeList) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if s := h.sessions[id]; s != nil {
-		s.lists.owed, s.lists.told = list, s.lists.told && list != nil
+		s.lists.owed, s.lists.home, s.lists.told = list, home, s.lists.told && list != nil
 	}
 }
 
@@ -283,16 +305,15 @@ func (h *sessionHub) owes(id string) bool {
 	return s != nil && s.lists.owed != nil
 }
 
-// renew tells each agent that got something else than list, which just came from its server. key has no
-// repository when the list is for all of them. An agent that asks again can be too early for the server
-// once more, and the next list can be another one again. So it hears of it once until it got a fresh
-// list, or else the notices would never end.
-func (h *sessionHub) renew(key scope, list *wholeList) {
+// renew tells each agent that got something else than list, which just came from its server at that home. An
+// agent that asks again can be too early for the server once more, and the next list can be another one
+// again. So it hears of it once until it got a fresh list, or else the notices would never end.
+func (h *sessionHub) renew(server string, home place, list *wholeList) {
 	h.mu.Lock()
 	behind := map[scope]bool{}
 	for _, s := range h.sessions {
 		switch lists := &s.lists; {
-		case lists.owed == nil, s.server != key.server, key.repo != "" && s.repo != key.repo:
+		case lists.owed == nil, s.server != server, lists.home != home:
 		case lists.owed.sameAs(list):
 			lists.owed, lists.told = nil, false
 		case !lists.told:

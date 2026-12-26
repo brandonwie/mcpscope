@@ -64,7 +64,7 @@ type ServerRuntimeView struct {
 // Daemon.changeServer when status shows the field.
 type serverState struct {
 	mu              sync.Mutex
-	initMu          sync.Mutex
+	initDone        chan struct{} // non-nil while a handshake holds the turn; guarded by mu
 	ctx             context.Context
 	cancel          context.CancelFunc
 	stopStream      context.CancelFunc
@@ -86,6 +86,34 @@ type serverState struct {
 	toolCount       int
 	readOnlyTools   map[string]bool
 	lastConnectedAt time.Time
+}
+
+// lockInit takes the handshake turn of st, or returns ctx.Err() if ctx ends first.
+func (st *serverState) lockInit(ctx context.Context) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		st.mu.Lock()
+		if st.initDone == nil {
+			ch := make(chan struct{})
+			st.initDone = ch
+			st.mu.Unlock()
+			return func() {
+				st.mu.Lock()
+				st.initDone = nil
+				st.mu.Unlock()
+				close(ch)
+			}, nil
+		}
+		wait := st.initDone
+		st.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // Options configures the standalone MCPScope daemon.
@@ -558,7 +586,7 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
-		d.proxy.forgetRepos(func(slug string) bool { return d.manifest.Repos[slug].Path != m.Repos[slug].Path })
+		d.proxy.forget(func(at place) bool { return d.manifest.Repos[at.repo].Path != m.Repos[at.repo].Path })
 		d.manifest, d.manifestErr = m, problem
 		maps.DeleteFunc(d.oldKeys, func(slug string, _ time.Time) bool { _, known := m.Repos[slug]; return !known })
 		d.syncStatesLocked(m)

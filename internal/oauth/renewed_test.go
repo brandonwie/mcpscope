@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,7 +52,12 @@ func tokenServer(t *testing.T, expiresIn any, meanwhile func()) string {
 
 func renew(t *testing.T, st *Store, force bool, want string) {
 	t.Helper()
-	if token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, force); err != nil || token != want {
+	refused := ""
+	if force {
+		rec, _ := st.Get("notion", notionURL)
+		refused = rec.AccessToken
+	}
+	if token, err := NewManager(st).GetValidToken(context.Background(), "notion", notionURL, refused); err != nil || token != want {
 		t.Fatalf("got %q %v, want %q", token, err, want)
 	}
 	expect(t, st, want)
@@ -213,6 +219,33 @@ func TestRenewedSignInSurvivesABrokenStore(t *testing.T) {
 	expect(t, another(t, st), "access-1")
 }
 
+// A caller whose older access token was refused must reuse the newer one in the store instead
+// of starting another renewal.
+func TestRefusedOldTokenDoesNotRenewAgain(t *testing.T) {
+	var calls atomic.Int32
+	st := signedIn(t, tokenServer(t, 3600, func() { calls.Add(1) }))
+	mgr := NewManager(st)
+	tok, err := mgr.GetValidToken(context.Background(), "notion", notionURL, "")
+	if err != nil || tok != "access-1" || calls.Load() != 1 {
+		t.Fatalf("initial refresh: tok=%q err=%v calls=%d", tok, err, calls.Load())
+	}
+	// Stale 401 for access-0 must return access-1 without hitting the token endpoint again.
+	tok, err = mgr.GetValidToken(context.Background(), "notion", notionURL, "access-0")
+	if err != nil || tok != "access-1" || calls.Load() != 1 {
+		t.Fatalf("stale refused token: tok=%q err=%v calls=%d", tok, err, calls.Load())
+	}
+	// A 401 for the current access-1 triggers one refresh to access-2.
+	tok, err = mgr.GetValidToken(context.Background(), "notion", notionURL, "access-1")
+	if err != nil || tok != "access-2" || calls.Load() != 2 {
+		t.Fatalf("current refused token: tok=%q err=%v calls=%d", tok, err, calls.Load())
+	}
+	// Another stale 401 for access-1 reuses access-2 without refreshing again.
+	tok, err = mgr.GetValidToken(context.Background(), "notion", notionURL, "access-1")
+	if err != nil || tok != "access-2" || calls.Load() != 2 {
+		t.Fatalf("second stale refused token: tok=%q err=%v calls=%d", tok, err, calls.Load())
+	}
+}
+
 // The old access token is over. When its time counted for the new one too, each request of an agent
 // would ask for tokens again.
 func TestRenewedSignInHasItsOwnEnd(t *testing.T) {
@@ -225,5 +258,13 @@ func TestRenewedSignInHasItsOwnEnd(t *testing.T) {
 				renew(t, st, false, "access-1")
 			}
 		})
+	}
+}
+
+// Token expiry must use wall-clock time so sleep expires tokens on macOS where monotonic time pauses.
+func TestTokenExpiryUsesWallClock(t *testing.T) {
+	exp := (&tokenResponse{ExpiresIn: 3600}).expiry()
+	if strings.Contains(exp.String(), "m=") {
+		t.Errorf("expiry() retains monotonic clock (%s), so macOS sleep will not expire it", exp.String())
 	}
 }

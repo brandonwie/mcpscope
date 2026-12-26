@@ -156,7 +156,7 @@ func (c *Cache) GetOrLoad(
 	bypass bool,
 	loader func(ctx context.Context) (payload []byte, cacheable bool, customTTL time.Duration, err error),
 ) ([]byte, string, error) {
-	now := time.Now()
+	now := time.Now().Round(0)
 
 	if bypass {
 		payload, _, _, err := loader(ctx)
@@ -179,8 +179,10 @@ func (c *Cache) GetOrLoad(
 		}
 	} else if tier == Tier2ReadOnly {
 		// Shadow Mode telemetry: record hypothetical hit rate before user enables Tier 2 serving.
-		if exp, ok := c.shadow[key]; ok && now.Before(exp) {
-			c.stats.ShadowHits++
+		if exp, ok := c.shadow[key]; ok {
+			if left := exp.Sub(now); left > 0 && left <= c.cfg.Tier2TTL {
+				c.stats.ShadowHits++
+			}
 		}
 		c.shadow[key] = now.Add(c.cfg.Tier2TTL)
 		if len(c.shadow) > c.cfg.MaxEntries*2 {
@@ -238,7 +240,7 @@ func (c *Cache) GetOrLoad(
 					Tier:      tier,
 					Payload:   append([]byte(nil), payload...),
 					TTL:       customTTL,
-					CreatedAt: time.Now(),
+					CreatedAt: time.Now().Round(0),
 				})
 			}
 			c.mu.Unlock()
@@ -343,7 +345,8 @@ func (c *Cache) Has(key string) bool {
 }
 
 func (c *Cache) freshLocked(ent *Entry) bool {
-	return time.Now().Before(ent.CreatedAt.Add(c.ttlLocked(ent)))
+	age := time.Now().Round(0).Sub(ent.CreatedAt.Round(0))
+	return age >= 0 && age < c.ttlLocked(ent)
 }
 
 // ttlLocked asks for the limit of now, so a shorter one also counts for entries from before it.
@@ -389,7 +392,7 @@ func (c *Cache) evictOverflowLocked() {
 
 func (c *Cache) pruneShadowLocked(now time.Time) {
 	for k, exp := range c.shadow {
-		if !now.Before(exp) {
+		if left := exp.Sub(now); left <= 0 || left > c.cfg.Tier2TTL {
 			delete(c.shadow, k)
 		}
 	}

@@ -145,12 +145,24 @@ func (d *Daemon) tryDue() (nap time.Duration) {
 	r := &d.proxy.retries
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now().Round(0)
 	for id, p := range r.plans {
 		if p.running {
 			continue // it wakes the loop at its end
 		}
+		if p.last.After(now) { // the system clock moved backward, so replan from now
+			if rest := p.notBefore.Sub(p.last); rest > 0 {
+				p.notBefore = now.Add(min(rest, time.Hour))
+			} else {
+				p.notBefore = time.Time{}
+			}
+			p.wait(p.pause)
+		} else if !p.notBefore.IsZero() && p.notBefore.After(now.Add(time.Hour)) {
+			p.notBefore = now.Add(time.Hour)
+			p.schedule(p.due)
+		}
 		useful, wanted := d.mayTry(id, p.silent)
-		left := time.Until(p.due)
+		left := p.due.Sub(now)
 		switch {
 		case !useful:
 			delete(r.plans, id)
