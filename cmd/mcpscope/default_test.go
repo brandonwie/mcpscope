@@ -91,6 +91,43 @@ func TestDefaultAppliesWhenAddingARepository(t *testing.T) {
 	}
 }
 
+func TestDisabledImportOverridesOnlyInheritedDefaults(t *testing.T) {
+	path := defaultFixture(t)
+	writeFile(t, "off.toml", `[mcp_servers.notion]
+url = "https://notion.example.com/mcp"
+enabled = false
+[mcp_servers.figma]
+url = "https://figma.example.com/mcp"
+enabled = false
+`)
+	succeeds(t, "default notion on --json")
+	succeeds(t, "on notion --repo web-app")
+	succeeds(t, "add-repo api-server --vendors claude --from-config off.toml", "notion is turned off in ~/off.toml, so it stays off for this repository.")
+	succeeds(t, "add-repo docs-site --from-config off.toml")
+	succeeds(t, "add-repo web-app --from-config off.toml")
+	succeeds(t, "add-repo mobile-app --vendors claude --from-config off.toml --servers notion")
+
+	m := readManifest(t, path)
+	if _, exists := m.Servers["figma"]; exists {
+		t.Error("import added a disabled server to the catalog")
+	}
+	for _, slug := range []string{"api-server", "docs-site", "web-app", "mobile-app"} {
+		want := manifest.ServerToggle{Enabled: slug == "web-app" || slug == "mobile-app"}
+		if got, ok := m.Repos[slug].Servers["notion"]; !ok || got != want {
+			t.Errorf("%s: listed %v, got %+v, want %+v", slug, ok, got, want)
+		}
+	}
+	// A service-backed entry stays in the file even while the switch is off.
+	// Check the actual switch again after the default changes.
+	succeeds(t, "default notion off --json")
+	succeeds(t, "default notion on --json")
+	for _, slug := range []string{"api-server", "docs-site"} {
+		if got, ok := readManifest(t, path).Repos[slug].Servers["notion"]; !ok || got.Enabled || got.Inherited {
+			t.Errorf("%s lost its imported off switch: %+v", slug, got)
+		}
+	}
+}
+
 func TestDefaultChecksAllRepositoriesBeforeSaving(t *testing.T) {
 	defaultFixture(t)
 	succeeds(t, "render")

@@ -142,13 +142,16 @@ func shownConfig(m *manifest.Manifest) manifest.Manifest {
 		srv.Headers, srv.Env = withoutValues(srv.Headers), withoutValues(srv.Env)
 		srv.OAuth, srv.CacheMode, srv.StartupTimeout, srv.AccessContract, srv.Notes = nil, "", 0, "", ""
 		srv.BeforeKey = nil
+		if !srv.SupportsDefault() {
+			srv.DefaultEnabled = false // Status omits the default for servers managed by the agent.
+		}
 		shown.Servers[name] = srv
 	}
 	for slug, repo := range m.Repos {
 		gateway := repo.GatewayEnabled()
 		repo.Gateway, repo.ClaudeLocalFallback = &gateway, false
-		if repo.Worktrees == "" {
-			repo.Worktrees = "auto" // "none" changes which checkout owns each switch.
+		if !getsFiles(repo) || repo.Worktrees == "" {
+			repo.Worktrees = "auto" // Read-only repositories never own linked checkouts.
 		}
 		toggles := make(map[string]manifest.ServerToggle, len(repo.Servers))
 		for name, t := range repo.Servers {

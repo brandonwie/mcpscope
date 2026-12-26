@@ -133,6 +133,8 @@ func manifestEdits() []manifestEdit {
 		{"CacheConfig.Tier2ReadOnly", func(m *manifest.Manifest) { m.Cache.Tier2ReadOnly = true }},
 		{"CacheConfig.Tier2TTLSec", func(m *manifest.Manifest) { m.Cache.Tier2TTLSec = 100 }},
 		{"CacheConfig.MaxEntries", func(m *manifest.Manifest) { m.Cache.MaxEntries = 100 }},
+		{"ServerConfig.DefaultEnabled", server("notion", func(s *manifest.ServerConfig) { s.DefaultEnabled = true })},
+		{"ServerConfig.DefaultEnabled", server("github", func(s *manifest.ServerConfig) { s.DefaultEnabled = true })}, // agent-managed
 		{"ServerConfig.BeforeKey", server("sentry", func(s *manifest.ServerConfig) { s.BeforeKey = &manifest.AuthSettings{AuthTier: "broker"} })},
 		{"ServerConfig.StdioMode", server("playwright", func(s *manifest.ServerConfig) { s.StdioMode = "direct" })},
 		{"ServerConfig.StdioMode", server("playwright", func(s *manifest.ServerConfig) { s.StdioMode = "shim" })}, // the default
@@ -171,6 +173,7 @@ func manifestEdits() []manifestEdit {
 		{"ServerToggle.Exposure", toggle(func(t *manifest.ServerToggle) { t.Exposure = "gateway" })},
 		{"ServerToggle.Exposure", toggle(func(t *manifest.ServerToggle) { t.Exposure = "native" })}, // the default
 		{"ServerToggle.Enabled", toggle(func(t *manifest.ServerToggle) { t.Enabled = false })},
+		{"ServerToggle.Inherited", toggle(func(t *manifest.ServerToggle) { t.Inherited = true })},
 	}
 }
 

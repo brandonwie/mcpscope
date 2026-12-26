@@ -553,6 +553,16 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 	for _, s := range cfg.Servers {
 		known, exists := m.Servers[s.Name]
 		switch {
+		case s.Disabled && known.DefaultFor(repo):
+			// A disabled import overrides inheritance, but not a repository choice.
+			if toggle, listed := repo.Servers[s.Name]; !listed || toggle.Inherited {
+				repo.Servers[s.Name] = manifest.ServerToggle{}
+			}
+			effect := "so it stays off for this repository"
+			if repo.Servers[s.Name].Enabled || slices.Contains(r.servers, s.Name) {
+				effect = "but the repository switch is on"
+			}
+			r.notes = append(r.notes, fmt.Sprintf("%s is turned off in %s, %s.", s.Name, tilde(file), effect))
 		case s.AlreadyBrokered:
 		case s.Disabled:
 			r.notes = append(r.notes, fmt.Sprintf("%s is turned off in %s, so it was left out.", s.Name, tilde(file)))

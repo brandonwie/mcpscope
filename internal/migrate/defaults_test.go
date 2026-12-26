@@ -118,6 +118,51 @@ func TestWorktreeCopiesDefaultsAndExplicitOffSeparately(t *testing.T) {
 	}
 }
 
+func TestAdoptKeepsDisabledServerOverComputerDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		agents    []string
+		claudeOn  bool
+		requested bool
+		wantOn    bool
+	}{
+		{"disabled in the only agent", []string{"codex"}, false, false, false},
+		{"another agent is not selected", []string{"codex"}, true, false, false},
+		{"another selected agent uses it", []string{"codex", "claude"}, true, false, true},
+		{"explicitly requested", []string{"codex"}, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandbox(t)
+			m := catalog()
+			m.Servers["docs"] = manifest.ServerConfig{Transport: "http", URL: "https://example.org/docs", DefaultEnabled: true}
+			s.save(m)
+			root := s.newRepo("web")
+			s.write(s.at("web/.codex/config.toml"), "[mcp_servers.docs]\nurl = \"https://example.org/docs\"\nenabled = false\n")
+			if tc.claudeOn {
+				s.write(s.at("web/.mcp.json"), `{"mcpServers":{"docs":{"type":"http","url":"https://example.org/docs"}}}`)
+			}
+			choose := func(o *AdoptOptions) {
+				o.Vendors = tc.agents
+				if tc.requested {
+					o.Servers = []string{"docs"}
+				}
+			}
+			for _, rep := range []*AdoptReport{s.connect(root, choose, takeover, dryRun), s.connect(root, choose, takeover)} {
+				if slices.Contains(rep.ServersOn, "docs") != tc.wantOn {
+					t.Errorf("%s: unexpected enabled servers %v", rep.Mode, rep.ServersOn)
+				}
+				if strings.Contains(strings.Join(rep.Notes, "\n"), "docs stays off") == tc.wantOn {
+					t.Errorf("%s: notes do not explain the switch correctly: %v", rep.Mode, rep.Notes)
+				}
+			}
+			got, ok := s.settings().Repos["web"].Servers["docs"]
+			if !ok || got.Inherited || got.Enabled != tc.wantOn {
+				t.Errorf("expected explicit switch %t, got %+v (present %t)", tc.wantOn, got, ok)
+			}
+		})
+	}
+}
+
 func TestRestoringARepositoryRespectsDefaultsTurnedOffSinceDisconnect(t *testing.T) {
 	s := newSandbox(t)
 	m := catalog()

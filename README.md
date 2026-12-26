@@ -60,6 +60,10 @@ In the window:
 3. Open the repository and turn on a server. Use **Share with** to choose the agents that get it.
 4. Press **Sign In** if prompted. Start a new agent session in the repository.
 
+When you connect a new repository, a server turned off in its local settings stays off even if the
+computer default is on. If another selected agent already uses the server, the shared switch starts
+on. Review the preview before connecting. You can also request a server explicitly with `--servers`.
+
 In the terminal, first check what your agents already have. The second command imports those servers.
 
 ```sh

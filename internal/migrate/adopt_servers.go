@@ -120,14 +120,33 @@ func (c *connection) pickServers() error {
 	}
 	// An agent left out of the connect must not choose the server for an agent
 	// that has its own entry with the same name.
-	chosen := map[string]bool{}
+	chosen, disabled := map[string]bool{}, map[string]bool{}
 	for _, src := range sources {
-		if slices.Contains(c.repo.Vendors, src.Vendor) {
-			for _, s := range src.Servers {
-				if !s.Disabled && !s.Overridden {
-					chosen[s.Name] = true
+		if !slices.Contains(c.repo.Vendors, src.Vendor) {
+			continue
+		}
+		for _, s := range src.Servers {
+			switch {
+			case s.Overridden:
+				continue
+			case !s.Disabled:
+				chosen[s.Name] = true
+			case !s.RoutesThroughSelf && c.writes(src):
+				srv := c.m.Servers[s.Name]
+				if srv.DefaultEnabled && srv.SupportsDefault() && srv.AllowsVendor(src.Vendor) {
+					disabled[s.Name] = true
 				}
 			}
+		}
+	}
+	// A local off takes precedence over a computer default and entries in
+	// unselected agents. Keep an existing switch, --servers or another selected
+	// agent's active entry ahead of this fallback.
+	for _, name := range sortedKeys(disabled) {
+		if _, listed := c.repo.Servers[name]; !listed && !chosen[name] {
+			c.repo.Servers[name] = manifest.ServerToggle{Enabled: false}
+			chosen[name] = true
+			c.rep.Notes = append(c.rep.Notes, fmt.Sprintf("%s stays off in this repository because its agent settings turn it off.", name))
 		}
 	}
 	var kept []keptServer

@@ -7,6 +7,8 @@
   `mcpscope toggle web-app linear inherit` to clear an override.
 - Turn servers on or off directly on a repository page, including the first server in a new repository.
   A temporary pause preserves both defaults and overrides.
+- Connecting a repository preserves a disabled server over an enabled computer default when no
+  selected agent uses it. The preview explains which servers will stay off.
 - Search the menu bar by branch or worktree folder. When results match equally, Return now uses the open repository.
 - See which worktrees share switches and review separate switches for one checkout. The status JSON now
   includes an optional `owner` on each worktree.
