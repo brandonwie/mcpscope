@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -177,4 +178,51 @@ func TestDisallowWithAFolderThatCannotChange(t *testing.T) {
 	if !slices.Equal(res.ChangedRepos, []string{"web-app"}) || readManifest(t, path).Servers["playwright"].AllowDaemonStdio {
 		t.Errorf("the permission is still there: %+v", res)
 	}
+}
+
+// Retrying `disallow <server>` after a stop between saving the manifest and rendering must
+// finish updating drifted config files and remove leftover temporary files instead of reporting
+// that nothing changed.
+func TestDisallowRetryFinishesDriftedConfigAndTemp(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	m := readManifest(t, path)
+	srv := m.Servers["playwright"]
+	srv.AllowDaemonStdio = true
+	srv.StdioMode = "daemon_managed"
+	m.Servers["playwright"] = srv
+	m.Repos["web-app"].Servers["playwright"] = manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	succeeds(t, "render --repo web-app")
+
+	// Simulate a stop right after manifest.Save cleared AllowDaemonStdio/StdioMode, while
+	// .mcp.json and .codex/config.toml still point to the HTTP daemon URL and a temp file remains.
+	m = readManifest(t, path)
+	srv = m.Servers["playwright"]
+	srv.AllowDaemonStdio = false
+	srv.StdioMode = ""
+	m.Servers["playwright"] = srv
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(home, "web-app", ".codex", ".mcpscope-12345.tmp")
+	writeFile(t, tmp, "partial")
+
+	out := succeeds(t, "disallow playwright", "The service may not run the command of playwright any more.")
+	if strings.Contains(out, "nothing changed") {
+		t.Fatalf("retry reported nothing changed: %s", out)
+	}
+	for _, rel := range []string{".mcp.json", ".codex/config.toml"} {
+		text := readFile(t, filepath.Join(home, "web-app", rel))
+		if strings.Contains(text, "/mcp/r/web-app/s/playwright") || !strings.Contains(text, "stdio-shim") {
+			t.Errorf("stale daemon config remained in %s:\n%s", rel, text)
+		}
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Errorf("leftover temp file still exists: %v", err)
+	}
+	// A subsequent retry with clean files reports nothing changed.
+	succeeds(t, "disallow playwright", "The service had no permission to run the command of playwright, so nothing changed.")
 }

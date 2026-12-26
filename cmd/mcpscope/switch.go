@@ -273,6 +273,17 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		previous, had := repo.Servers[s.server]
 		if res.unlisted = s.remove && !had; res.unlisted {
 			res.Exposure = previous.EffectiveExposure()
+			if !s.noRender && len(repo.Vendors) > 0 {
+				if looked, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, CheckOnly: true}); err == nil && looked.Drifted {
+					res.unlisted = false
+					res.Removed = true
+					if res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true}); err != nil {
+						late = outdated(err)
+					} else if refusedSince(looked, res.Render) {
+						late = fmt.Errorf("the settings changed, but %w", res.Render.RefusedError())
+					}
+				}
+			}
 			return nil
 		}
 		wasNative = had && previous.EffectiveExposure() == "native"
