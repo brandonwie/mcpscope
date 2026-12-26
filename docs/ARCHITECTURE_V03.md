@@ -22,7 +22,7 @@ MCPScope v0.3 pivots from dual repo/central storage modes and next-session-only 
 
 ## 2. Single Canonical Home (`~/.mcpscope/`)
 
-Removing `.local/mcpscope/` eliminates dual-mode branching across `internal/manifest/manifest.go`, `internal/renderer/renderer.go`, `internal/scanner/scanner.go`, `cmd/mcpscope/main.go`, and `macos/Sources/MCPScopeApp/MenuView.swift`.
+Removing `.local/mcpscope/` eliminates dual-mode branching across `internal/manifest/manifest.go`, `internal/renderer/renderer.go`, `internal/scanner/scanner.go`, `cmd/mcpscope/main.go`, and the 0.3 menu bar view.
 
 ### Directory Layout
 
@@ -65,7 +65,9 @@ Once endpoints are permanent (toggles mutate daemon state rather than rewriting 
 
 ### Git Hygiene & Ownership Receipts
 
-- Always write **root-anchored** patterns (`/.mcp.json`, `/.codex/config.toml`, `/.agents/plugins/mcpscope-repo`) to `<git-common-dir>/info/exclude` (fixing un-anchored patterns at `internal/renderer/renderer.go:546-552,788-827`).
+The following notes include changes made for 0.4. See [how 0.4 writes and restores files](ARCHITECTURE.md#5-the-config-files-of-agents) for the current rules.
+
+- Always write **root-anchored** patterns (`/.mcp.json`, `/.codex/config.toml`, `/.agents/plugins/mcpscope-repo`) to `<git-common-dir>/info/exclude`.
 - Fail closed on `git ls-files` errors (do not treat git failures as "untracked").
 - Ask Git about every file that can get the access token, wherever it is. `~/.claude.json` can be a link into a repository with dotfiles: when Git shares it there, or would show it as a new file, MCPScope does not write into it.
 - Never let a private folder of `~/.mcpscope` into a repository: make it with `manifest.PrivateDir`, which puts a `.gitignore` into it. The home folder itself has none, because `manifest.json` can be shared.
@@ -76,9 +78,9 @@ Once endpoints are permanent (toggles mutate daemon state rather than rewriting 
 - Name a stopped change in every command that looks at its folder, with the one command that helps (`UnfinishedChanges` in `internal/migrate/unfinished.go`), until a later change of the same thing replaces it. The next change finishes a stopped restore instead of taking it back, because its owner asked for what was there before.
 - Remember the owner's own servers in these files (`passthrough`). Git replaces and deletes an ignored file without a question, and then the next render puts them into a backup of the kind `lost`. No render comes after a disconnect that leaves the files, so that one makes the backup ahead (`ahead`), and doctor and audit name the servers only when they are gone.
 - Give a server that a connect replaced back as soon as MCPScope does not answer for it there any more: at a disconnect with removal, for an agent that leaves, and when the server leaves MCPScope (`internal/migrate/replaced.go`). The backup of the connect has it. What cannot come back by itself is named with the command that brings it back.
-- An entry that somebody changed stays, also when its server is off. When the agent still starts that server, each render, doctor and the disconnect name it (`starts`).
+- A normal rewrite leaves an edited entry alone. During cleanup, an edited entry that still points to MCPScope can be removed. The report names it and the backup keeps it. An entry pointing elsewhere stays.
 - Remember the servers that left a Codex file (`had`). Codex can write an answer about one of their tools later ("always allow"), and a table without a command or an address stops Codex in that folder, so the next render takes it out. A table with more than such an answer stays, and `mcpscope doctor` names it.
-- Never guess from a look at the disk what MCPScope wrote. An entry is its own only when a receipt has the hash of just this entry, or when it is to the last value what MCPScope writes for the server, the repository and the folder that it names. Leave a file alone when somebody changed something in such an entry, also in one of another repository or worktree, and name it in the report. `--takeover-foreign` writes the entry again.
+- A matching receipt or an exact match with what MCPScope would write identifies its entry. To replace a conflicting entry after a backup, use `adopt --takeover-foreign`.
 - Compare two folders by where they lead (`SameFolder`), not by their text. Git, the settings and the receipts each write a path in their own way, and a worktree on another disk can be away.
 - One connected folder keeps all worktrees of a common Git folder up to date, also when that one is bare: the first that was connected. A name stays taken while receipts under it belong to another folder. They follow the folder: when it is connected again under another name, that name takes them over.
 

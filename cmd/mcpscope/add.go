@@ -119,7 +119,7 @@ func remoteServer(name, address, header string) (manifest.ServerConfig, error) {
 	u, err := url.Parse(address)
 	switch {
 	case holdsKey(address), err == nil && u.User != nil:
-		return srv, usagef("the address has something that looks like a key, and the settings never hold one. Leave it out and name the header for it: mcpscope add %s <address> --key-header <header>. MCPScope then asks for the key and encrypts it", name)
+		return srv, usagef("the address contains what looks like a key. Leave it out and name the header for it: mcpscope add %s <address> --key-header <header>. MCPScope then asks for the key and encrypts it", name)
 	case err != nil, u.Fragment != "", manifest.ValidateURL(address, false) != nil:
 		return srv, usagef("MCPScope cannot use this address. It has to start with https://, and only a server on this computer can have http://, such as http://127.0.0.1:3000/mcp")
 	case header == "":
@@ -138,7 +138,7 @@ func localServer(command []string, env repeated) (manifest.ServerConfig, error) 
 	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
 		return srv, usagef("the command of the server is missing behind the two dashes")
 	}
-	const instead = "looks like a key, and the settings never hold one. Write ${NAME} in its place, in a shell with single quotes around it, and set that variable where your agents start"
+	const instead = "looks like a key. Write ${NAME} in its place, in a shell with single quotes around it, and set that variable where your agents start"
 	if _, _, found := manifest.RedactCommand(command[0], command[1:]); found || slices.ContainsFunc(command, holdsKey) {
 		return srv, usagef("something in the command %s", instead)
 	}
