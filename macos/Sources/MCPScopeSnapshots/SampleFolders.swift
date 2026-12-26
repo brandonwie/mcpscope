@@ -34,6 +34,12 @@ struct SampleFolder {
     /// What connecting it does besides its config files.
     var notes: [String] = []
 
+    /// A server of the user went away with a config file, and a backup has it.
+    static func lostServer(_ server: String, of repo: String) -> [String: Any] {
+        ["severity": "warning", "code": "lost_servers", "vendor": "",
+         "message": "~/dev/\(repo): this server of yours is gone, because Git or somebody else replaced or deleted the file: \(server) in ~/dev/\(repo)/.mcp.json.",
+         "remediation": "A backup has a copy: `mcpscope restore lost` puts it back, or says where it is."]
+    }
     static func global(_ server: String, _ vendor: String, _ file: String) -> [String: Any] {
         ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": vendor, "server": server, "matched_server": server,
          "global_config_path": NSHomeDirectory() + "/" + file, "message": "\(server) is also in the global settings."]
@@ -42,8 +48,8 @@ struct SampleFolder {
     static func blocked(_ agent: String, _ file: String, _ reason: String, repair: String) -> [String: Any] {
         ["agent": agent, "path": NSHomeDirectory() + "/" + file, "reason": reason, "repair": repair]
     }
-    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil, remedy: String = "") -> [String: Any] {
-        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code, "remediation": remedy]
+    static func conflict(_ code: String, _ vendor: String, server: String = "", file: String, message: String? = nil) -> [String: Any] {
+        ["severity": "warning", "code": code, "vendor": vendor, "server": server, "repo_config_path": file, "message": message ?? code]
     }
 
     static let all: [String: SampleFolder] = [
@@ -92,9 +98,7 @@ struct SampleFolder {
         "meeting-notes": SampleFolder(files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "unmanaged_direct", isInGit: false),
         "mobile-app": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])], state: "proxied",
-            conflicts: [conflict("lost_servers", "", file: ".mcp.json",
-                                 message: "~/dev/mobile-app: this server of yours is gone, because Git or somebody else replaced or deleted the file: "
-                                     + "playwright-local in ~/dev/mobile-app/.mcp.json.", remedy: "A backup has a copy: `mcpscope restore lost` puts it back.")]),
+            conflicts: [lostServer("playwright-local", of: "mobile-app")]),
         "old-prototype": SampleFolder(
             files: [File(path: ".mcp.json", vendor: "claude", servers: ["notion"])],
             error: "~/dev/old-prototype/.mcp.json cannot be read: invalid character '}' looking for beginning of object key string (line 14, column 3). "

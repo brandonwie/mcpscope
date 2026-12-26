@@ -174,6 +174,8 @@ extension Scene {
             return row.merging(more) { $1 }
         }
         let key = item("vault", ".mcpscope/vault/tokens.enc"), record = item("receipt", ".mcpscope/state/receipts/mobile-app.json")
+        let names: ChangedSample.Row = ["removed_entries": [["name": "figma-local"], ["name": "wiki"]]]
+        let lost = item("lost_servers", "dev/web-app/.mcp.json", vendor: "claude").merging(names) { $1 }
         return ChangedSample {
             $0.moreBackups = [
                 backup("failed", "connect", 60, repo: "mobile-app", items: [settings, record] + files(of: "mobile-app"), finished: false),
@@ -182,9 +184,7 @@ extension Scene {
                 backup("start-over", "start_over", 300, repo: "start-over", items: [settings]),
                 backup("restored-server", "restore", 500, items: [settings, key] + files(of: "web-app"), ["server": "figma"]),
                 backup("agents", "agents", 700, repo: "api-server", items: [settings] + files(of: "api-server")),
-                backup("lost", "lost", 800, repo: "web-app", items: [
-                    item("lost_servers", "dev/web-app/.mcp.json", vendor: "claude").merging(["removed_entries": [["name": "figma-local"], ["name": "wiki"]]]) { $1 },
-                ]),
+                backup("lost", "lost", 800, repo: "web-app", items: [lost]),
                 backup("unknown", "rename", 900, repo: "web-app", items: [settings] + files(of: "web-app")),
                 backup("failed-before", "connect", 3_000, repo: "web-app", items: [settings, record] + files(of: "web-app"), finished: false),
             ]

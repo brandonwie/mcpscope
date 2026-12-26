@@ -126,11 +126,11 @@ public struct BackedUpFile: Identifiable, Equatable, Sendable {
 
     init(_ item: BackupItem) {
         path = item.originalPath
-        lostServers = item.lostServers
         isGlobal = item.kind == "global_config"
         wasNew = item.entryType == "absent"
         let vendor = item.vendor.flatMap { $0.isEmpty ? nil : $0 } ?? BackedUpFile.vendor(of: path)
         agent = vendor.map(Agent.name(of:))
+        lostServers = item.lostServers
         guard !isGlobal else {
             (group, name) = ("Global Settings", (path as NSString).abbreviatingWithTildeInPath)
             return
