@@ -548,7 +548,8 @@ done`
 			answers = append(answers, lines.Text())
 		}
 	}
-	if len(answers) != 2 || !strings.Contains(answers[1], `"id":3,`) {
+	// Requests run side by side, so the answers come in any order. The cancelled call gets none.
+	if all := strings.Join(answers, "\n"); len(answers) != 2 || !strings.Contains(all, `"id":1,`) || !strings.Contains(all, `"id":3,`) {
 		t.Errorf("the agent gets %q", answers)
 	}
 	calls, err := os.ReadFile(got)
