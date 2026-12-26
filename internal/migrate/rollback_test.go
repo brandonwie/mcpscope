@@ -133,6 +133,57 @@ func (s *sandbox) lastStep(change func()) (last int) {
 	return last
 }
 
+// Somebody can change an entry of MCPScope too while a change runs. It stayed in the file when the change failed, with the
+// access token in it, and the line that hides it from Git went away.
+func TestARollbackShowsNoTokenToGit(t *testing.T) {
+	for name, c := range map[string]struct {
+		work func(s *sandbox, web string)
+		stay string // the config file that does not go back
+	}{
+		"nobody works there": {func(*sandbox, string) {}, ""},
+		"somebody adds a timeout": {func(s *sandbox, _ string) {
+			s.edit("web-app/.mcp.json", `"type": "http"`, `"timeout": 60000, "type": "http"`)
+		}, ""},
+		"Codex saves an answer": {func(s *sandbox, web string) {
+			file := filepath.Join(web, ".codex", "config.toml")
+			s.write(file, s.read(file)+"\n[mcp_servers.linear.tools.search]\napproval_mode = \"approve\"\n")
+		}, ""},
+		"a file comes into the folder of a link": {func(s *sandbox, web string) {
+			s.write(filepath.Join(web, ".codex", "prompts", "review.md"), "mine\n")
+		}, ".codex/config.toml"},
+		"somebody writes a comment into it": {func(s *sandbox, web string) {
+			s.edit("web-app/.opencode/opencode.json", "{", "{ // mine")
+		}, ".opencode/opencode.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("linear", "notion"))
+			web := s.newRepo("web-app")
+			if name == "a file comes into the folder of a link" {
+				s.write(s.at("dotfiles/codex/config.toml"), "model = \"o3\"\n")
+				s.must(os.Symlink(s.at("dotfiles/codex"), filepath.Join(web, ".codex")))
+			}
+			s.write(filepath.Join(web, ".opencode", "opencode.json"), `{"theme": "dark"}`)
+			before, exclude := s.work(), s.read(s.at("web-app/.git/info/exclude"))
+			err := s.failingLast(4, func() { c.work(s, web) }, func(int) {}, func() error {
+				_, err := Adopt(s.options(web, with("linear", "notion"), takeover))
+				return err
+			})
+			if s.hidden("after the rollback", web); c.stay == "" {
+				s.mentions(err, "nothing was changed", "the disk is full")
+				s.same("after the rollback", s.work(), before)
+				return
+			}
+			s.mentions(err, "so it stays as it is now. The entries of MCPScope and its access token are still in it", "~/web-app/.git/info/exclude still hides /"+c.stay+" from Git.")
+			if got, want := s.read(s.at("web-app/.git/info/exclude")), exclude+renderer.TempLine+"\n/"+c.stay+"\n"; got != want {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+			s.restore(s.last().ID)
+			s.hidden("after the restore", web)
+		})
+	}
+}
+
 // failingAfter makes a change fail behind its last step, because nobody can save its backup. later comes right before
 // the rollback.
 func (s *sandbox) failingAfter(last int, later func(), change func() error) error {
@@ -434,5 +485,63 @@ func TestAnUndoThatFailsAtItsEndLeavesTheMark(t *testing.T) {
 	s.mentions(err, "the restore failed: nothing was changed", "permission denied")
 	if got := s.backup(id).RestoredAt; got == "" || got != marked || s.backup(undo).RestoredAt != "" {
 		t.Errorf("%q, want %q: %+v", got, marked, s.backup(undo))
+	}
+}
+
+// A restore cleans the repository before it puts the old files back. If it fails then, even the
+// rollback must wait for the exclude lines before it writes a file with the access token.
+func TestARollbackWaitsForTheExcludeLines(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write everywhere")
+	}
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	id := s.connect(web, with("notion")).BackupID
+	before := s.work()
+	info := filepath.Join(web, ".git", "info")
+	t.Cleanup(func() { _ = os.Chmod(info, 0o755) })
+	err := s.failingLast(1, func() { s.must(os.Chmod(info, 0o555)) }, func(int) {
+		s.hidden("during the rollback", web, login)
+	}, func() error {
+		_, err := Restore(s.state, id)
+		return err
+	})
+	s.hidden("after the rollback", web, login)
+	undo := s.last().ID
+	s.mentions(err, "the disk is full", ".git/info/exclude", "permission denied", "mcpscope restore "+undo)
+	s.must(os.Chmod(info, 0o755))
+	s.restore(undo)
+	s.hidden("after the restore", web, login)
+	s.same("after the restore", s.work(), before)
+}
+
+// A temporary copy can be the only file that did not go back. A folder kept because
+// somebody made another one in its place must stay hidden even after a restore.
+func TestARollbackKeepsTemporaryCopiesHidden(t *testing.T) {
+	for _, name := range []string{".mcpscope-17.tmp", ".mcpscope-bk-17-kept.tmp/config.toml"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			left := filepath.Join(web, name)
+			err := s.failingLast(4, func() {
+				s.write(left, s.read(filepath.Join(web, ".mcp.json")))
+			}, func(int) {}, func() error {
+				_, err := Adopt(s.options(web, with("notion")))
+				return err
+			})
+			s.hidden("after the rollback", web)
+			if _, stat := os.Stat(left); os.IsNotExist(stat) && name == ".mcpscope-17.tmp" {
+				return
+			}
+			s.mentions(err, "the disk is full", ".git/info/exclude", "temporary files")
+			s.restore(s.last().ID)
+			s.hidden("after the restore", web)
+			if _, err := os.Stat(left); os.IsNotExist(err) != (name == ".mcpscope-17.tmp") {
+				t.Errorf("after the restore: %s: %v", left, err)
+			}
+		})
 	}
 }

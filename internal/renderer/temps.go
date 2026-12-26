@@ -2,8 +2,11 @@ package renderer
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,11 +27,25 @@ var tempName = regexp.MustCompile(`^\.mcpscope-(bk-)?[0-9]+\.tmp$`)
 // tempsIn returns what stopped commands left in some folders. Nobody needs it any more, whatever its age is,
 // because the caller has the lock of the manifest. Only Begin writes without it, and where its file does not come
 // the caller writes one.
-func tempsIn(dirs ...string) (paths []string) {
+func tempsIn(dirs ...string) []string {
+	return temporaryPaths(false, dirs...)
+}
+
+// NeedsTempLine counts the folders that RemoveFolder kept for their owner too.
+// No later command may delete them, but Git must not see their contents either.
+func NeedsTempLine(dir string) bool {
+	return len(temporaryPaths(true, writtenIn(dir)...)) > 0
+}
+
+func temporaryPaths(includeKept bool, dirs ...string) (paths []string) {
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if tempName.MatchString(e.Name()) {
+			name := e.Name()
+			if stem, kept := strings.CutSuffix(name, "-kept.tmp"); includeKept && kept {
+				name = stem + ".tmp"
+			}
+			if tempName.MatchString(name) {
 				paths = append(paths, filepath.Join(dir, e.Name()))
 			}
 		}
@@ -50,9 +67,14 @@ func writtenIn(dir string) []string {
 	return places
 }
 
+// StoppedIn returns the folders in which a change with a backup was writing when it stopped. A restore also writes to
+// places that nobody finds later, such as the one behind a link of the owner. The package with the backups sets it,
+// because that one needs this one.
+var StoppedIn = func(stateDir string) (folders []string) { return nil }
+
 // writtenOutside returns the other folders: those of MCPScope itself, the ones with the lines that hide the files of
-// some repositories, and those with the settings of an agent for all work. A connect or an import can take servers
-// out of these.
+// some repositories, those with the settings of an agent for all work, and those of StoppedIn. A connect or an import
+// can take servers out of the settings.
 func (o Options) writtenOutside(repos ...string) []string {
 	home, _ := os.UserHomeDir()
 	files := append(scanner.GlobalAGYPaths(home), ClaudeConfigPath(o.ClaudeConfigDir), o.forAllWork("codex"))
@@ -62,7 +84,7 @@ func (o Options) writtenOutside(repos ...string) []string {
 		}
 	}
 	state := cmp.Or(o.StateDir, manifest.DefaultStateDir())
-	places := []string{state, manifest.ReceiptsDir(state)}
+	places := append(StoppedIn(state), state, manifest.ReceiptsDir(state))
 	for _, file := range files {
 		places = append(places, filepath.Dir(realFile(file)))
 	}
@@ -78,7 +100,7 @@ func RemoveTemps(opts Options, dirs ...string) {
 		places = append(places, writtenIn(dir)...)
 	}
 	for _, path := range tempsIn(places...) {
-		_ = os.RemoveAll(path)
+		_ = removeAll(path)
 	}
 }
 
@@ -87,11 +109,11 @@ func RemoveTemps(opts Options, dirs ...string) {
 func RemoveFolder(path string, ready func(folder string) error) error {
 	tmp, err := os.MkdirTemp(filepath.Dir(path), ".mcpscope-bk-*.tmp")
 	if err != nil {
-		return err
+		return FileError(path, err)
 	}
 	folder := filepath.Join(tmp, filepath.Base(path))
 	if err := os.Rename(path, folder); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+		return errors.Join(FileError(path, err), os.Remove(tmp))
 	}
 	if err := ready(folder); err != nil {
 		if os.Rename(folder, path) == nil {
@@ -100,10 +122,54 @@ func RemoveFolder(path string, ready func(folder string) error) error {
 		kept := strings.TrimSuffix(tmp, ".tmp") + "-kept.tmp" // Git does not see it, and tempName does not fit
 		return errors.Join(fmt.Errorf("somebody made a new one at the same time, so the old one is in %s now", Tilde(kept)), os.Rename(tmp, kept))
 	}
-	if os.RemoveAll(tmp) != nil { // a program that has the folder open can write into it at the same moment
-		_ = os.RemoveAll(tmp)
-	}
+	_ = removeAll(tmp)
 	return nil
+}
+
+// TreeDigest is the sum of a whole folder. The paths in it that are left out do not count.
+func TreeDigest(root string, without ...string) (string, error) {
+	h := sha256.New()
+	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || slices.Contains(without, rel) {
+			return err
+		}
+		var data []byte
+		switch {
+		case fi.Mode().IsRegular():
+			data, err = os.ReadFile(p)
+		case fi.Mode()&os.ModeSymlink != 0:
+			var t string
+			t, err = os.Readlink(p)
+			data = []byte(t)
+		case !fi.IsDir():
+			return fmt.Errorf("unsupported file %s", p)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%q %d %x\n", rel, fi.Mode().Type(), sha256.Sum256(data))
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// removeAll removes what has a name of tempName. A second time helps when a program that has the folder open writes into it
+// at the same moment, or when the owner has a read-only folder in it.
+func removeAll(path string) error {
+	if os.RemoveAll(path) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(inside string, entry fs.DirEntry, _ error) error {
+		if entry != nil && entry.IsDir() {
+			_ = os.Chmod(inside, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // removeTemps does this for some folders, and tells it.
@@ -120,7 +186,7 @@ func (r *reconciler) removeTemps(dirs ...string) error {
 		if err := r.stopped(); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := removeAll(path); err != nil {
 			_ = r.action("all", path, "kept", why+", and MCPScope cannot remove it ("+err.Error()+")")
 			continue
 		}

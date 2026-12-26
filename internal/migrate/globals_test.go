@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -84,6 +85,7 @@ func TestARestoreWritesNoTokenIntoSettingsThatGitShares(t *testing.T) {
 			web, dotfiles := s.newRepo("web-app"), s.newRepo("dotfiles")
 			s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
 			s.git(web, "add", ".mcp.json")
+			s.worktree(web, "web-app-login")
 			settings := filepath.Join(dotfiles, "claude.json")
 			s.write(settings, `{"mcpServers": {`+postgresEntry+`}}`)
 			s.write(filepath.Join(dotfiles, ".gitignore"), "claude.json\n")
@@ -100,11 +102,65 @@ func TestARestoreWritesNoTokenIntoSettingsThatGitShares(t *testing.T) {
 			if text := s.read(settings); text != shared {
 				t.Errorf("the file that Git shares is not as it was: %s", text)
 			}
-			if !strings.Contains(strings.Join(rep.Skipped, "\n"), "~/dotfiles/claude.json: "+why) {
+			if len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "mcpscope and notion did not come back into ~/dotfiles/claude.json: "+why) {
 				t.Errorf("no word about it: %q", rep.Skipped)
 			}
 			if text := s.read(filepath.Join(web, ".codex", "config.toml")); !renderer.HasToken([]byte(text)) {
 				t.Errorf("the other agents have no servers: %s", text)
+			}
+		})
+	}
+}
+
+// Nobody has a reason to write the settings when the folder is not connected after an undo. So nobody said it there.
+func TestARestoreNamesWhatStaysOutOfSharedSettings(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web, dotfiles := s.newRepo("web-app"), s.newRepo("dotfiles")
+	s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {}}`)
+	s.git(web, "add", ".mcp.json")
+	settings := filepath.Join(dotfiles, "claude.json")
+	shared := `{"mcpServers": {` + postgresEntry + `}}`
+	s.write(settings, shared)
+	s.write(filepath.Join(dotfiles, ".gitignore"), "claude.json\n")
+	s.must(os.Symlink("dotfiles/claude.json", filepath.Join(s.home, ".claude.json")))
+	s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+	s.disconnect("web-app", false)
+	s.git(web, "rm", "-q", "--cached", ".mcp.json")
+	id := s.connect(web, with("notion"), func(o *AdoptOptions) { o.NoClaudeLocalFallback = true }).BackupID
+	if s.git(dotfiles, "add", "-f", "claude.json"); s.read(settings) != shared {
+		t.Fatalf("the connect did not take the old entries out: %s", s.read(settings))
+	}
+	want := []string{"mcpscope and notion did not come back into ~/dotfiles/claude.json: Git tracks this file, so MCPScope does not change it."}
+	if rep := s.restore(id); s.read(settings) != shared || !slices.Equal(rep.Skipped, want) {
+		t.Errorf("got  %q\nwant %q\n%s", rep.Skipped, want, s.read(settings))
+	}
+}
+
+// But an undo also took entries out of such settings that the change had never touched.
+func TestARestoreLeavesSharedSettingsAsTheyAre(t *testing.T) {
+	for name, entry := range map[string]string{
+		"of version 0.2": `{"type": "http", "url": "http://127.0.0.1:8787/mcp/s/notion"}`,
+		"with a token":   `{"type": "http", "url": "http://127.0.0.1:8787/mcp/r/web-app/s/notion", "headers": {"Authorization": "Bearer TOKEN"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, api, dotfiles := s.newRepo("web-app"), s.newRepo("api-server"), s.newRepo("dotfiles")
+			s.connect(api, with("notion")) // this makes the token
+			token, err := manifest.ReadLocalToken(s.state, "")
+			s.must(err)
+			settings := filepath.Join(dotfiles, "claude.json")
+			before := `{"projects": {"` + web + `": {"mcpServers": {"notion": ` + strings.Replace(entry, "TOKEN", token, 1) + `, ` + postgresEntry + `}}}}`
+			s.write(settings, before)
+			s.must(os.Symlink("dotfiles/claude.json", filepath.Join(s.home, ".claude.json")))
+			s.git(dotfiles, "add", "claude.json")
+			id := s.connect(web, with("notion"), takeover).BackupID
+			if text := s.read(settings); text != before {
+				t.Fatalf("the connect changed the settings: %s", text)
+			}
+			if rep := s.restore(id); s.read(settings) != before || len(rep.Skipped) > 0 {
+				t.Errorf("%q\n%s", rep.Skipped, s.read(settings))
 			}
 		})
 	}

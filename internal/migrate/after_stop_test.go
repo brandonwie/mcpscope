@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -102,6 +103,82 @@ func TestADisconnectAfterAStop(t *testing.T) {
 			t.Fatalf("stopped before step %d", step)
 		}
 	}
+}
+
+// After a stop, the service starts again and writes the files that the change did not come to. Nobody else worked there, so
+// the change still goes back first. It did not, and a disconnect left the folder without the servers of the owner.
+func TestTheServiceWritesAfterAStop(t *testing.T) {
+	for name, disconnects := range map[string]bool{"and then somebody disconnects": true, "and then somebody connects": false} {
+		t.Run(name, func(t *testing.T) {
+			for writes, all := 0, 1; writes <= all; writes++ {
+				s := newSandbox(t)
+				s.save(catalog("linear"))
+				web := s.newRepo("web-app")
+				s.write(filepath.Join(web, ".codex/config.toml"), "model = \"o3\"\n\n[mcp_servers.linear]\nurl = \"https://mcp.linear.app/mcp\"\n\n[mcp_servers.figma]\ncommand = \"figma\"\n")
+				s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}, "inputs": []}`)
+				s.write(filepath.Join(web, ".opencode/opencode.json"), `{"theme": "mine"}`)
+				before := s.work()
+				connect := func() *AdoptReport { return s.connect(web, with("linear"), takeover) }
+				id, bundle := s.cutOff(func() { connect() })
+				all = s.stopAfter(writes, bundle, before)
+				s.update()
+				s.hidden("after the service", web)
+				if disconnects {
+					if rep := s.disconnect("web-app", true); !rep.Cleaned || !slices.Equal(rep.Notes, []string{tookBack}) || len(rep.Left) != 0 {
+						t.Errorf("%+v", rep)
+					}
+				} else {
+					rep := connect()
+					if !slices.Equal(aboutStops(rep.Notes), []string{tookBack}) || s.backup(id).RestoredAt == "" {
+						t.Errorf("%q", rep.Notes)
+					}
+					if rep := s.restore(rep.BackupID); len(rep.Skipped) != 0 {
+						t.Errorf("%q", rep.Skipped)
+					}
+				}
+				if s.same("after it", s.work(), before); t.Failed() {
+					t.Fatalf("stopped after %d of %d writes", writes, all)
+				}
+			}
+		})
+	}
+}
+
+// stopAfter makes of a change that was cut off one that had only its first writes. It returns how many there were.
+func (s *sandbox) stopAfter(writes int, bundle string, before map[string]string) (all int) {
+	s.Helper()
+	notes, record := filepath.Join(bundle, notesFile), filepath.Join(manifest.ReceiptsDir(s.state), "web-app.json")
+	lines := strings.SplitAfter(strings.ReplaceAll(s.read(notes), "\n\n", "\n"), "\n")
+	lines = slices.DeleteFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "" })
+	knows := map[string]any{}
+	s.must(json.Unmarshal([]byte(s.read(record)), &knows))
+	kept := map[string]bool{}
+	for n, line := range lines {
+		var w written
+		if s.must(json.Unmarshal([]byte(line), &w)); n < writes || kept[w.Path] {
+			kept[w.Path] = true
+			continue
+		}
+		delete(knows, w.Path)
+		s.must(os.RemoveAll(w.Path))
+		if rights, text, there := strings.Cut(before[w.Path], " "); there {
+			var mode os.FileMode
+			for i, sign := range rights[1:] { // such as -rw-r--r--
+				if sign != '-' {
+					mode |= 0o400 >> i
+				}
+			}
+			s.write(w.Path, text)
+			s.must(os.Chmod(w.Path, mode))
+		}
+		for dir := filepath.Dir(w.Path); syscall.Rmdir(dir) == nil; dir = filepath.Dir(dir) {
+		}
+	}
+	s.write(notes, strings.Join(lines[:writes], ""))
+	text, err := json.Marshal(knows)
+	s.must(err)
+	s.write(record, string(text))
+	return len(lines)
 }
 
 // An earlier disconnect can have left its entries in the files. They come back with the files when the connect goes
@@ -580,4 +657,29 @@ func TestAStopOfVersion03NamesTheGlobalServers(t *testing.T) {
 	}
 	s.restore(rep.BackupID)
 	s.ownWorkIsBack(web, before, []string{first})
+}
+
+// If a saved file is out of reach, deleting the backup could lose the only copy of
+// the owner's servers. Once the file is readable again the same backup still works.
+func TestAStoppedChangeKeepsItsOnlyCopy(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	file := filepath.Join(web, ".mcp.json")
+	s.write(file, twoServers)
+	before := s.work()
+	if !s.stopAt(4, func() { s.connect(web, with("notion"), takeover) }) {
+		t.Fatal("the change did not stop")
+	}
+	rec := s.last()
+	saved := filepath.Join(backupsRoot(s.state), rec.ID, rec.at(file).SnapshotRel)
+	s.must(os.Rename(saved, saved+".away"))
+	_, err := Adopt(s.options(web, with("notion"), takeover))
+	s.mentions(err, "mcpscope restore "+rec.ID)
+	if err != nil && strings.Contains(err.Error(), "backups delete") {
+		t.Errorf("unsafe advice: %v", err)
+	}
+	s.must(os.Rename(saved+".away", saved))
+	s.restore(rec.ID)
+	s.same("after the restore", s.work(), before)
 }

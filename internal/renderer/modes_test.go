@@ -192,3 +192,28 @@ func TestTheLookAtTheFileComesLast(t *testing.T) {
 		t.Errorf("a file that came in between: %v", err)
 	}
 }
+
+// A file that nobody was to change got new entries without a word. So did one with a second name, such as one that a tool for
+// dotfiles made, and the text behind the other name stayed as it was.
+func TestAFileThatIsNotLikeOthersIsNamed(t *testing.T) {
+	for want, make := range map[string]func(path string) error{
+		"": func(string) error { return nil },
+		"it was write-protected, and a disconnect makes it so again":                           func(path string) error { return os.Chmod(path, 0o444) },
+		"it has another name on the disk too (a hard link), and the text there stays as it is": func(path string) error { return os.Link(path, path+".copy") },
+	} {
+		r := newSharedRepo(t)
+		r.write(".mcp.json", `{"mcpServers": {"postgres-local": `+r.postgres+`}}`)
+		path := filepath.Join(r.dir, ".mcp.json")
+		r.must(make(path))
+		mode := modeOf(path, 0)
+		if a := r.about(r.render(Options{}), ".mcp.json"); a.Detail != want {
+			t.Errorf("%q, want %q", a.Detail, want)
+		}
+		if a := r.about(r.render(Options{}), ".mcp.json"); a.Detail != "" {
+			t.Errorf("it says it again: %q", a.Detail)
+		}
+		if r.clean(); modeOf(path, 0) != mode {
+			t.Errorf("%q: the file has mode %v, want %v", want, modeOf(path, 0), mode)
+		}
+	}
+}

@@ -94,6 +94,7 @@ func changedAround(v, path string, text []byte) string {
 // entry.
 type fileEntry struct {
 	value  any
+	noted  bool // see tomlDoc.noted
 	hashes []string
 }
 
@@ -109,7 +110,7 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 		}
 		for name, text := range doc.entries() { // the answers of the user go away with an entry, so they count here
 			tables, _ := scanner.Entries("codex", []byte(text)) // without an address it is not MCPScope's
-			found[name] = fileEntry{tables[name], []string{digest([]byte(strings.TrimSpace(text)))}}
+			found[name] = fileEntry{tables[name], doc.noted(name), []string{digest([]byte(strings.TrimSpace(text)))}}
 		}
 		return found
 	}
@@ -126,5 +127,5 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 
 func jsonEntry(raw []byte) fileEntry {
 	value := decodeEntry(raw)
-	return fileEntry{value, []string{entryHash(value), digest(encode(value))}}
+	return fileEntry{value, false, []string{entryHash(value), digest(encode(value))}}
 }
