@@ -20,6 +20,8 @@ public struct Answer: Equatable, Sendable {
         public var button: String?
         /// What the button does where `fix(_:)` would only open the page that the user is on.
         package var repair: TestProblem.Repair?
+        /// The detail says what the command does, so Copy Command stands here, also beside a button.
+        package var showsCommand = false
         /// False when nobody can say whether it works, or when there is nothing yet that could. Then the line has no symbol.
         public var showsGlyph = true
 
@@ -71,9 +73,8 @@ extension AppStore {
         case let .repo(slug):
             if let repos = item.repos { return repos.contains(slug) }
             guard let name = item.server else { return item.repo == slug }
-            // In a read-only repo agents keep their own configs, and in a missing folder there are none.
-            guard let repo = repo(slug), !repo.isReadOnly, !repo.isMissing else { return false }
-            return repo.servers.contains { $0.name == name && $0.enabled }
+            guard let repo = repo(slug), repo.hasSwitches else { return false }
+            return repo.servers.contains { $0.name == name && $0.enabled && !repo.isCutOff($0) }
         case let .server(name):
             return item.server == name
         }
@@ -141,8 +142,13 @@ extension AppStore {
 
 extension RepoRow {
     /// The servers that agents can use here. MCPScope cannot promise anything about a server that each agent signs in
-    /// to on its own. No agent gets a live server without the gateway, or one that the service does not know yet.
+    /// to on its own. No agent gets one that the service does not know yet.
     var readyServers: [RepoServerRow] {
-        servers.filter { $0.enabled && !$0.isPaused && !$0.isUnknownToService && $0.signIn != .byAgent && (isGatewayEnabled || !$0.isGateway) }
+        servers.filter { $0.enabled && !$0.isPaused && !$0.isUnknownToService && $0.signIn != .byAgent && !isCutOff($0) }
+    }
+
+    /// A paused server already has its own notice. Agents handle their own sign-ins without the gateway.
+    func isCutOff(_ server: RepoServerRow) -> Bool {
+        server.isGateway && !isGatewayEnabled && !server.isPaused && server.signIn != .byAgent
     }
 }

@@ -8,14 +8,17 @@ public struct ServerUse: Equatable, Sendable {
     public internal(set) var readOnly: [String] = []
     /// The folder is gone, and no agent works there.
     public internal(set) var missing: [String] = []
+    /// Agents here would only get it through the gateway, and that is off.
+    public internal(set) var cutOff: [String] = []
 
-    public var all: [String] { (active + readOnly + missing).sorted() }
+    public var all: [String] { (active + readOnly + missing + cutOff).sorted() }
 
     /// Such as "On in web-app", or "On only in docs-site (read only)" when no agent gets it from MCPScope.
     var sentence: String {
         if all.isEmpty { return "Off in every repository" }
         guard active.isEmpty else { return "On in \(active.count > 4 ? "\(active.count) repositories" : active.inWords)" }
-        return "On only in \((readOnly.map { "\($0) (read only)" } + missing.map { "\($0) (folder missing)" }).inWords)"
+        let others = readOnly.map { "\($0) (read only)" } + missing.map { "\($0) (folder missing)" } + cutOff.map { "\($0) (gateway off)" }
+        return "On only in \(others.inWords)"
     }
 }
 
@@ -26,11 +29,14 @@ extension AppStore {
     /// The rows of the repositories say it. The list `usedBy` of a server can leave some of them out.
     public func use(of server: String) -> ServerUse {
         var use = ServerUse()
-        for repo in repos where repo.servers.contains(where: { $0.name == server && $0.enabled }) {
+        for repo in repos {
+            guard let row = repo.servers.first(where: { $0.name == server }), row.enabled else { continue }
             if repo.isReadOnly {
                 use.readOnly.append(repo.slug)
             } else if repo.isMissing {
                 use.missing.append(repo.slug)
+            } else if repo.isCutOff(row) {
+                use.cutOff.append(repo.slug)
             } else {
                 use.active.append(repo.slug)
             }

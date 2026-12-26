@@ -38,6 +38,14 @@ extension AppStore {
         case ("files_not_written", _):
             guard let slug = line.problem?.repo else { break }
             (words.title, words.detail) = ("\(slug) misses config files", "Agents there may miss servers.")
+        case ("git_sees_token", _):
+            words.detail = "Whoever gets a commit with it gets the token too."
+        case ("codex_does_not_start", _), ("own_key_in_codex", _):
+            guard let item = line.problem, let server = item.server, let repos = item.repos, !repos.isEmpty else { break }
+            let what = item.code == "codex_does_not_start" ? "does not start" : "cannot use \(server)"
+            words.detail = "Codex \(what) in \(repos.inWords)."
+        case ("gateway_off", _):
+            words.detail = "The gateway is off."
         default:
             guard line.glyph == .problem, let problem = line.problem, let server = problem.server else { break }
             words.title = title(for: problem, of: server) ?? words.title
@@ -81,7 +89,8 @@ extension AppStore {
         guard !problem.isRemark else { return nil }
         if let name = problem.server {
             guard let server = server(name) else { return ("\(name) was removed", nil) }
-            if use(of: name).active.isEmpty { return ("\(name) is off everywhere", nil) }
+            let use = use(of: name)
+            guard !use.active.isEmpty else { return use.all.isEmpty ? ("\(name) is off everywhere", nil) : nil }
             let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn
             return (isNewSignIn ? "\(name) is signed in" : "\(name) works again", "Agents can use it now.")
         }
