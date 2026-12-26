@@ -94,6 +94,9 @@ final class Sample: PartialBackend {
 
     /// The service does not start before the old data has moved.
     private var isRunning: Bool { mood != .stopped && mood != .oldData }
+    /// The app was updated, and the service still runs the version before.
+    private var isOutdated: Bool { troubles.contains { $0.kind == .outdated } }
+    private var serviceVersion: String { isOutdated ? "0.3.2" : isRunning ? "0.4.0" : "" }
     private var isLarge: Bool { mood == .many || mood == .outage || !troubles.isEmpty }
     private var troubles: [Trouble] {
         guard case let .trouble(all) = mood else { return [] }
@@ -244,7 +247,7 @@ final class Sample: PartialBackend {
              }] as [String: Any]
         }
         return try answer([
-            "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": isRunning ? "0.4.0" : "", "daemon_outdated": false,
+            "version": "0.4.0", "cli_version": "0.4.0", "daemon_version": serviceVersion, "daemon_outdated": isOutdated,
             "manifest_path": NSHomeDirectory() + "/.mcpscope/manifest.json", "home_dir": NSHomeDirectory() + "/.mcpscope",
             "has_legacy_home": mood == .oldData, "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:8787",
             "socket_path": NSHomeDirectory() + "/.mcpscope/run/mcpscope.sock", "instance_id": isRunning ? "sample" : "", "revision": isRunning ? 1 : 0,
@@ -343,8 +346,8 @@ final class Sample: PartialBackend {
     }
 
     func version() async throws -> VersionInfo {
-        try answer(["cli_version": "0.4.0", "cli_commit": "3f2a91c", "cli_path": "~/.local/bin/mcpscope", "daemon_version": isRunning ? "0.4.0" : "",
-                    "daemon_commit": "3f2a91c", "daemon_outdated": false, "app_version": "0.4.0", "app_path": "/Applications/MCPScope.app",
+        try answer(["cli_version": "0.4.0", "cli_commit": "3f2a91c", "cli_path": "~/.local/bin/mcpscope", "daemon_version": serviceVersion,
+                    "daemon_commit": "3f2a91c", "daemon_outdated": isOutdated, "app_version": "0.4.0", "app_path": "/Applications/MCPScope.app",
                     "app_outdated": false] as [String: Any])
     }
 
