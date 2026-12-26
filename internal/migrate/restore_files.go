@@ -525,6 +525,9 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	case global && now == nil:
 		return nil, nil, fmt.Errorf("%w: it is gone", errNoGlobal)
 	}
+	if item.AfterSHA256 == "" { // version 0.3 noted nothing, and an empty group can still be where its entries were
+		taken.added = append(taken.added, EntryRef{Object: []string{"mcp", "servers"}, SHA256: "none"})
+	}
 	text, stay, err := f.takeBack(saved, now, taken)
 	if notes = append(notes, stay...); err != nil || global {
 		return text, notes, err

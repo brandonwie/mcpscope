@@ -38,13 +38,13 @@ type switchResult struct {
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
 	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
+	Problem  string           `json:"problem,omitempty"` // why the service does not have the switch yet, and what to do
 
 	agents   []string // that can use the server in this repository
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
 	stopped  string   // why Codex does not start there, and what to do
 	unlisted bool     // it was not on the list before
 	unseen   error    // why no agent gets the server from MCPScope
-	problem  string   // why the service does not have the switch yet, and what to do
 	stale    error    // the config files that still say something else
 }
 
@@ -117,7 +117,7 @@ func (s serverSwitch) run(asJSON bool) error {
 		return err
 	}
 	blocked := ""
-	if s.enabled && res.unseen == nil && res.problem == "" {
+	if s.enabled && res.unseen == nil && res.Problem == "" {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
@@ -197,8 +197,8 @@ func (r *switchResult) print(p *term.Printer, blocked string) {
 		p.Printf("%s\n", blocked)
 	case r.Applies == "live":
 		p.Printf("%s\n", r.noticed())
-	case r.problem != "":
-		p.Printf("Agents do not see it yet, because %s\n", r.problem)
+	case r.Problem != "":
+		p.Printf("Agents do not see it yet, because %s\n", r.Problem)
 	default:
 		p.Printf("It applies to new agent sessions.\n")
 	}
@@ -344,8 +344,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	if served && res.unseen == nil && (res.Exposure == "gateway" || nativeLive) {
 		res.Applies = "live"
 	}
-	if reason, fix := outage(err); needsService(srv, res.Exposure) || !notRunning(err) {
-		res.problem = reason + fix
+	if err != nil && (needsService(srv, res.Exposure) || !notRunning(err)) {
+		res.Problem = serviceError(err).Error()
 	}
 	if res.stale != nil {
 		res.stale = fmt.Errorf("The service blocks it, but %w", res.stale)
@@ -484,6 +484,5 @@ func (s serverSwitch) tell(m *manifest.Manifest, exposure string) (served bool, 
 	if reason, _ := outage(err); err == nil || reason != "" {
 		return err == nil, err
 	}
-	tellService(s.manifestPath, manifest.DefaultStateDir()) // it does not know this server yet
-	return false, nil
+	return false, reloadService(m.Broker, manifest.DefaultStateDir(), switchTimeout) // it does not know this server yet
 }
