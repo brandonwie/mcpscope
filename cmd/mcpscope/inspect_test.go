@@ -166,6 +166,8 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || len(rep.VendorChecks) != 2 {
 		t.Errorf("without a service the JSON says %+v", rep)
 	}
+	succeeds(t, "on playwright --repo web-app") // each agent starts it, so the service has no answer for it
+	refuses(t, "verify web-app playwright", "each agent connects to playwright by itself")
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
 	refuses(t, "verify web-app notion --kill-test", "notion is off in web-app. Turn it on with: mcpscope on notion --repo web-app")
@@ -174,13 +176,17 @@ func TestVerifyNeedsAServerThatIsOn(t *testing.T) {
 	succeeds(t, "adopt mobile-app --shadow")
 	refuses(t, "verify mobile-app linear", "mobile-app is connected read only")
 
+	out, err := captureRun(t, "verify", "api-server", "linear", "--json")
+	if rep := decode[migrate.VerifyReport](t, out); err == nil || rep.OK || rep.RepoSlug != "api-server" || rep.RepoPath != filepath.Join(home, "api-server") || len(rep.Failures) != 1 || rep.Failures[0] != err.Error() {
+		t.Errorf("for a repository that is not connected the JSON says %+v, and the error %v", rep, err)
+	}
+
 	out, _ = captureRun(t, "verify", "web-app", "notion", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); rep.OK || rep.RepoSlug != "web-app" || len(rep.Failures) != 1 || !strings.HasPrefix(rep.Failures[0], "notion is off in web-app.") {
 		t.Errorf("the JSON says %+v", rep)
 	}
 
-	succeeds(t, "on playwright --repo web-app") // each agent starts it, so the service has no answer for it
-	out, err := captureRun(t, "verify", "web-app", "playwright", "--json")
+	out, err = captureRun(t, "verify", "web-app", "playwright", "--json")
 	if rep := decode[migrate.VerifyReport](t, out); err == nil || rep.OK || rep.Verdict != "FAILED" || rep.Server != "playwright" || len(rep.Failures) != 1 || rep.Failures[0] != err.Error() {
 		t.Errorf("the JSON says %+v, and the error %v", rep, err)
 	}
