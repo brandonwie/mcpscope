@@ -2,7 +2,7 @@ import MCPScopeCore
 import MCPScopeUI
 
 /// Rows of the status that need more than one click: Git sees the access token in a config file, or the own settings of Codex
-/// are in the way of a server. The words are those of the command line tool.
+/// are in the way of a server. And what only the checks find in a folder. The words are those of the command line tool.
 @MainActor
 extension Scene {
     static let waysOut: [Scene] = {
@@ -16,6 +16,7 @@ extension Scene {
         all += pictures([health, repository], of: "token-tracked") { tokenInGit(tokenToTakeOut, reason: "Git tracks this file, so MCPScope does not change it") }
         all += pictures(each + servers, of: "own-codex-settings", ownCodexSettings)
         all += pictures([health, repository], of: "codex-would-stop", codexWouldStop)
+        all += pictures([health], of: "folders", foldersWithNews)
         return all
     }()
 
@@ -48,6 +49,31 @@ extension Scene {
                 default: break
                 }
             }
+        }
+    }
+
+    // MARK: What the checks find in a folder
+
+    /// The token would get into a package, it is still in a folder that is not connected, or another MCPScope writes there too.
+    private static func foldersWithNews() -> ChangedSample {
+        func check(_ name: String, _ detail: String, _ message: String, _ remediation: String) -> ChangedSample.Row {
+            ["name": name, "status": "warn", "detail": detail, "message": message, "remediation": remediation]
+        }
+        func package(_ name: String) -> ChangedSample.Row {
+            check("render.published", "npm publish would send the access token: \(name)",
+                  "npm publish in ~/dev/\(name) would put the access token of MCPScope into the package \(name), in .mcp.json and .codex/config.toml.",
+                  "Hide them from npm with: printf '%s\\n' /.mcp.json /.codex/config.toml >> ~/dev/\(name)/.gitignore")
+        }
+        return ChangedSample {
+            $0.moreChecks = [
+                check("render.two_writers", "another access token in the config files of docs-site",
+                      "~/dev/docs-site: another MCPScope, for example of a second computer, also writes the config files here, and agents can use only the last one.",
+                      "Disconnect the folder on one of the two. Repair it with: mcpscope remove-repo docs-site"),
+                check("render.left", "entries of MCPScope in a folder that is not connected: ~/dev/api-gateway",
+                      "~/dev/api-gateway is not connected any more, but its config files still have the servers and the access token of MCPScope.",
+                      "Remove them with: mcpscope adopt ~/dev/api-gateway --slug api-gateway && mcpscope remove-repo api-gateway --clean"),
+                package("docs-site"), package("web-app"),
+            ]
         }
     }
 
