@@ -581,7 +581,7 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		here := pointsHere(r.m, id, table) || r.clean && leadsHere(table)
 		file := t
 		file.unknown, file.whole = d.owned[id], t.whole && d.owned[id]
-		author := r.author(file, rec, nil, id, fileEntry{table, []string{hashes[id]}})
+		author := r.author(file, rec, nil, id, fileEntry{table, d.noted(id), []string{hashes[id]}})
 		if author == ours && !slices.Contains(wanted, id) && !offInCodex(r.m, r.repo, id) && d.setsTools(id) {
 			author = changed // and that would go away with the entry
 		}

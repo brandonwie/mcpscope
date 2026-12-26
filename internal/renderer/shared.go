@@ -270,8 +270,9 @@ const (
 
 // author tells who wrote an entry. old is the text of the file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
+	asWritten := func() bool { return !now.noted && r.asWritten(t.vendor, t.wt, name, now.value) }
 	if hash, known := rec.Servers[name]; known {
-		if slices.Contains(now.hashes, hash) || r.asWritten(t.vendor, t.wt, name, now.value) {
+		if slices.Contains(now.hashes, hash) || asWritten() {
 			return ours
 		}
 		return changed
@@ -291,7 +292,7 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 	switch {
 	case !here && !wrote:
 		return theirs
-	case r.asWritten(t.vendor, t.wt, name, now.value):
+	case asWritten():
 		return ours
 	case here || r.served(t.vendor)[name]:
 		return changed

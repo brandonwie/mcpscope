@@ -24,6 +24,7 @@ func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Opt
 			continue
 		}
 		path, _, _ := rec.split(key)
+		path = realFile(path) // as the report names it
 		text, _ := os.ReadFile(path)
 		file := sharedJSON{vendor: rec.Vendor, wt: rec.folder(key), key: key}
 		for name, now := range rec.entries(key) {
@@ -44,6 +45,7 @@ func ChangedEntries(m *manifest.Manifest, slug string, agents []string, opts Opt
 // entry.
 type fileEntry struct {
 	value  any
+	noted  bool // see tomlDoc.noted
 	hashes []string
 }
 
@@ -59,7 +61,7 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 		}
 		for name, text := range doc.entries() { // the answers of the user go away with an entry, so they count here
 			tables, _ := scanner.Entries("codex", []byte(text)) // without an address it is not MCPScope's
-			found[name] = fileEntry{tables[name], []string{digest([]byte(strings.TrimSpace(text)))}}
+			found[name] = fileEntry{tables[name], doc.noted(name), []string{digest([]byte(strings.TrimSpace(text)))}}
 		}
 		return found
 	}
@@ -76,5 +78,5 @@ func (rec receipt) entries(key string) map[string]fileEntry {
 
 func jsonEntry(raw []byte) fileEntry {
 	value := decodeEntry(raw)
-	return fileEntry{value, []string{entryHash(value), digest(encode(value))}}
+	return fileEntry{value, false, []string{entryHash(value), digest(encode(value))}}
 }
