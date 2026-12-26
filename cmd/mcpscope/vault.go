@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -158,6 +159,12 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 		return nil, nil, err
 	}
 	srv := m.Servers[c.server]
+	if text, kept := store.GetHeader(beforeRef(c.server), srv.URL); kept && srv.BeforeKey == nil && srv.EffectiveAuthTier() == "vaulted_header" {
+		if err := json.Unmarshal([]byte(text), &srv.BeforeKey); err != nil {
+			return nil, nil, err
+		}
+		m.Servers[c.server] = srv
+	}
 	_, signedIn := store.Get(srv.EffectiveBrokerID(c.server), srv.URL)
 	switch {
 	case srv.Transport != "http":
@@ -174,6 +181,10 @@ func (c keyChange) load() (*manifest.Manifest, *oauth.Store, error) {
 	}
 	return m, store, err
 }
+
+// beforeRef names the copy of BeforeKey in the key store. Version 0.3 drops that from the settings each time it saves them,
+// because it does not know it, but it keeps every record of the key store. No header has a name with a dot.
+func beforeRef(server string) string { return manifest.VaultedHeaderPrefix + server + "/before.key" }
 
 // openKeyStore opens the encrypted file with the sign-ins and the keys.
 func openKeyStore(stateDir string) (*oauth.Store, error) {
@@ -241,6 +252,12 @@ func (c keyChange) set(m *manifest.Manifest, store *oauth.Store, value string) (
 		return "", err
 	}
 	err := store.WithWriteLock(func(w *oauth.Writer) error {
+		if srv.BeforeKey != nil {
+			before, err := json.Marshal(srv.BeforeKey)
+			if err = errors.Join(err, w.PutHeader(beforeRef(c.server), srv.URL, string(before))); err != nil {
+				return err
+			}
+		}
 		if err := w.SetHeaderAndSave(ref, srv.URL, value, func() error { return manifest.Save(c.path, m) }); err != nil {
 			return err
 		}
@@ -307,6 +324,7 @@ func (c keyChange) clear(m *manifest.Manifest, store *oauth.Store) (string, erro
 			return err
 		}
 		if err = manifest.Save(c.path, m); err == nil {
+			_ = w.DeleteHeader(beforeRef(c.server), srv.URL) // without a key, nobody asks for it
 			return nil
 		}
 		if back := w.Swap(func(oauth.TokenRecord) bool { return false }, gone); back != nil {
