@@ -255,6 +255,7 @@ func (r *restoration) run() error {
 		r.skip("%s", r.notes[path])
 	}
 	r.nameGone()
+	r.nameLater()
 	r.nameLost()
 	return nil
 }

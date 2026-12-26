@@ -563,7 +563,7 @@ func (r *reconciler) attachCodex(wt string) error {
 		}
 		old = nil
 	}
-	if err := r.apply("codex", path, path, old, next, rec, false, note); err != nil {
+	if err := r.apply("codex", path, path, old, next, rec, false, sentence(note, r.offNote(doc.taken))); err != nil {
 		return err
 	}
 	if next == nil && !r.DryRun && !r.CheckOnly {
@@ -593,6 +593,9 @@ func (r *reconciler) claimTables(d *tomlDoc, rec receipt, t sharedJSON) (refused
 		switch d.owned[id] = false; {
 		case author == ours, r.Takeover && served[id], here && (r.clean || r.Takeover):
 			d.owned[id] = true
+			if author != ours && !leadsHere(table) {
+				d.taken = append(d.taken, id)
+			}
 		case author == theirs:
 		case !r.clean && (here || slices.Contains(wanted, id)):
 			refused = append(refused, id)
