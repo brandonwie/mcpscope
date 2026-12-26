@@ -240,7 +240,7 @@ final class Sample: PartialBackend {
             ["slug": repo.slug, "path": "$HOME/dev/\(repo.slug)", "abs_path": NSHomeDirectory() + "/dev/\(repo.slug)", "path_exists": true,
              "vendors": readOnly.contains(repo.slug) ? [] : repo.slug == "docs-site" ? ["claude", "codex"] : ["claude", "codex", "agy", "opencode"],
              "gateway_enabled": true, "track_only": readOnly.contains(repo.slug),
-             "worktrees": (worktrees[repo.slug] ?? []).map { ["path": NSHomeDirectory() + "/dev/" + $0.folder, "branch": $0.branch] },
+             "worktrees": (worktrees[repo.slug] ?? []).map { ["path": NSHomeDirectory() + "/dev/" + $0.folder, "branch": $0.branch, "scope": repo.slug] },
              "servers": repo.servers.map { entry in
                  facts(servers.first { $0.name == name(entry) }!)
                      .merging(["enabled": isOn(entry), "exposure": ["notion", "postgres-local"].contains(name(entry)) ? "gateway" : "native"]) { $1 }

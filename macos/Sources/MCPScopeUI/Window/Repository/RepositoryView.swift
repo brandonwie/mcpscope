@@ -19,14 +19,14 @@ struct RepositoryView: View {
             PageForm { MissingRepository(repo: repo) }.isPage(of: repo, store)
         case let .readOnly(repo):
             PageForm { ReadOnlyRepository(repo: repo) }.isPage(of: repo, store)
-        case let .withoutServers(repo):
-            RepositoryWithoutServers(repo: repo).isPage(of: repo, store)
-        case let .normal(repo):
+        case let .withoutServers(repo), let .normal(repo):
+            let answer = store.answer(for: .repo(repo.slug))
             PageForm {
-                Section { AnswerBlock(scope: .repo(repo.slug)) }
+                if answer.headline.glyph != .fine || answer.lines.count > 1 {
+                    Section { AnswerBlock(answer: answer) }
+                }
+                RepositoryScope(repo: repo)
                 RepositoryServers(repo: repo)
-                RepositoryAgents(repo: repo)
-                RepositoryWorktrees(repo: repo)
             }
             .isPage(of: repo, store)
         }

@@ -19,7 +19,7 @@ struct PanelRepo: View {
                     RepositoryFolderItems(store: store, repo: repo)
                 }
                 .accessibilityLabel(repo.slug)
-                .accessibilityValue(isOpen ? "Open" : store.summary(of: repo).spoken)
+                .accessibilityValue(isOpen ? "Open, " + repo.agents.inWords : store.summary(of: repo).spoken)
                 .accessibilityAddTraits(panel.current == .repo(repo.slug) ? .isSelected : [])
                 .id(PanelRow.repo(repo.slug))
             if isOpen { OpenRepo(repo: repo).transition(.opacity) }
@@ -53,8 +53,28 @@ private struct OpenRepo: View {
     let repo: RepoRow
 
     var body: some View {
-        let others = store.addableServers(for: repo), current = panel.current
+        let rows = panel.servers(of: repo), shown = Set(rows.map(\.name)), current = panel.current
+        let others = store.addableServers(for: repo).filter { !shown.contains($0.name) }
         VStack(alignment: .leading, spacing: 0) {
+            if repo.hasSwitches {
+                Button { store.leavePanel(for: .repos(repo.slug)) } label: {
+                    HStack(spacing: 5) {
+                        Text(repo.agents.joined(separator: ", ")).lineLimit(1).truncationMode(.tail)
+                        if repo.sharedWorktreeCount > 0 {
+                            Label("\(repo.sharedWorktreeCount) shared", systemImage: "arrow.triangle.branch").fixedSize()
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(.detail).foregroundStyle(.detail)
+                    .padding(.leading, Theme.gutter + Theme.gap)
+                    .frame(minHeight: 24)
+                }
+                .buttonStyle(PanelRowStyle())
+                .help("Choose agents and review worktrees for \(repo.slug)")
+                .accessibilityLabel("Edit scope for \(repo.slug)")
+                .accessibilityValue("\(repo.agents.inWords), \(repo.sharedWorktreeCount) shared worktrees")
+            }
             if let note = store.note(on: repo) {
                 Text(note)
                     .font(.detail)
@@ -64,7 +84,7 @@ private struct OpenRepo: View {
                     .padding(.trailing, Theme.panelEdge)
                     .padding(.bottom, 4)
             }
-            ForEach(panel.servers(of: repo)) { server in
+            ForEach(rows) { server in
                 let row = PanelRow.server(server.name, repo: repo.slug)
                 PanelServerRow(server: server, repo: repo, isHighlighted: row == current).id(row)
             }
@@ -75,7 +95,7 @@ private struct OpenRepo: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("Turn On Another Server").font(.system(size: 13))
+                        Text("More Servers (\(others.count))").font(.system(size: 13))
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
                     }
                     .foregroundStyle(.detail)

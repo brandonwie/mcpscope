@@ -16,10 +16,10 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             ScrollViewReader { list in
                 List(selection: selection) {
+                    SidebarRepositories()
                     place(.overview, "gauge.with.dots.needle.50percent", problems: store.overviewProblemCount)
                     place(.servers, "server.rack")
                     place(.activity, "list.bullet.rectangle")
-                    SidebarRepositories()
                     Section {
                         place(.connect, "plus.circle")
                         place(.health, "stethoscope")
@@ -166,7 +166,13 @@ private struct SidebarRepository: View {
         HStack(spacing: 4) {
             Label(repo.slug, systemImage: "folder").lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
-            if let glyph = store.glyph(of: repo) { GlyphView(glyph: glyph, size: 12) }
+            if let glyph = store.glyph(of: repo) {
+                GlyphView(glyph: glyph, size: 12)
+            } else if repo.hasSwitches {
+                Text("\(store.enabledCount(in: repo)) on").font(.detail).monospacedDigit().foregroundStyle(SidebarDetail())
+            } else if repo.isReadOnly {
+                Image(systemName: "lock").accessibilityLabel("Read only")
+            }
         }
         .accessibilityElement(children: .combine)
         .help("\(repo.slug)\n\(repo.shortPath)")

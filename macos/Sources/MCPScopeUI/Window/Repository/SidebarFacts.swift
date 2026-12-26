@@ -7,6 +7,11 @@ extension AppStore {
         repos.sorted { $0.slug.localizedStandardCompare($1.slug) == .orderedAscending }
     }
 
+    /// Count the switches, even when a server needs a sign-in or is paused everywhere.
+    package func enabledCount(in repo: RepoRow) -> Int {
+        repo.servers.filter { $0.enabled && hasSwitch($0, in: repo) }.count
+    }
+
     /// The symbol beside a repository. Nil while nothing in it needs the user. A pause is a choice of the
     /// user, and a stopped service has its own line, so neither of them marks every repository.
     public func glyph(of repo: RepoRow) -> StateGlyph? {

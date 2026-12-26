@@ -17,8 +17,7 @@ public struct FolderScan: Equatable, Sendable {
 
 /// A repo that was found in a folder. Connect it with `AppStore.connect(_:)`.
 ///
-/// It is always a whole repository. MCPScope writes into the main folder and into every worktree, so nobody
-/// can connect a subfolder or a single worktree.
+/// A normal scan groups worktrees under their repository. Separate reviews one Git worktree on its own.
 public struct FoundRepo: Equatable, Identifiable, Sendable {
     public enum State: Equatable, Sendable {
         /// No MCP config yet.

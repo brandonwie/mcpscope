@@ -19,7 +19,7 @@ struct PanelField: View {
                 .font(.system(size: 13))
                 .autocorrectionDisabled()
                 .focused(hasKeyboard)
-                .accessibilityLabel("Search servers and repositories")
+                .accessibilityLabel("Search servers, repos or worktrees")
                 .background {
                     FieldWatcher(text: panel.query) { panel.query = $0 } takesKeyboard: { hasKeyboard.wrappedValue = true }
                         keyboardMoved: { panel.isKeyboardOnButton = $0 }
@@ -44,7 +44,7 @@ struct PanelField: View {
     /// The field is lighter than the panel. In dark mode the system's colour for a prompt is too weak on it, and a text
     /// field takes no other colour.
     private var prompt: some View {
-        Text("Search servers and repositories")
+        Text("Search servers, repos or worktrees")
             .foregroundStyle(colorScheme == .dark ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
             .allowsHitTesting(false)
             .accessibilityHidden(true)

@@ -35,6 +35,24 @@ extension AppStore {
         }
     }
 
+    /// Unlike dropping a worktree, explicitly choosing Separate reviews just that checkout.
+    /// Use the usual audit, dry run, plan hash and risk confirmation. Never connect on selection.
+    @discardableResult
+    package func reviewWorktree(_ worktree: Worktree, in repo: RepoRow) -> Task<Void, Never> {
+        guard let current = self.repo(repo.slug), current.hasSwitches, current.worktrees.contains(worktree),
+              worktree.scope == current.slug, show(.connect) else { return Task {} }
+        cancelScan()
+        let folder = URL(fileURLWithPath: worktree.path)
+        scannedFolder = folder
+        scan.value = nil
+        scan.error = nil
+        return load(\.scan) { [self] in
+            guard !Self.isHome(folder) else { throw HomeFolder() }
+            let found = await settled { await check(FoundRepo(root: worktree.path), inheriting: current.vendors) }
+            return FolderScan(folder: folder, repos: [found], chosenPart: nil, skippedFolders: 0, warnings: [])
+        }
+    }
+
     /// Scans the folder that the user has dropped on the window, or the one that a link leads to. False when there is none, or
     /// more than one.
     public func scan(dropped items: [URL]) -> Bool {
@@ -146,7 +164,7 @@ extension AppStore {
     }
 
     /// Reads the current state of a repo, and finds out what connecting it would do.
-    private func check(_ old: FoundRepo) async -> FoundRepo {
+    private func check(_ old: FoundRepo, inheriting agents: [String]? = nil) async -> FoundRepo {
         var repo = old
         (repo.audit, repo.checkError, repo.plan, repo.refusal, repo.blockedFiles, repo.refusedClaudeFile) = (nil, nil, nil, nil, [], nil)
         repo.folderToUse = nil
@@ -163,6 +181,7 @@ extension AppStore {
         let isFirstLook = old.audit == nil || old.isInGit != repo.isInGit
         if isFirstLook {
             repo.options = firstOptions(for: repo)
+            if let agents, repo.row == nil { repo.options.agents = agents }
         } else if let row = repo.row, row.vendors != old.row?.vendors {
             // It is connected in another way now, for example after Undo. The older choices were made for the way before.
             repo.options = ConnectOptions(readOnly: row.isReadOnly, usesOwnClaudeSettings: old.options.usesOwnClaudeSettings,

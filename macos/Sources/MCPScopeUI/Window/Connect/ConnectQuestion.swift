@@ -12,6 +12,7 @@ public struct ConnectQuestion: Equatable, Sendable {
         let name = repo.connectedSlug ?? repo.name, codes = risks.map(\.code)
         switch codes {
         case ["untrack"]: (title, button) = ("Make \(name) read only?", "Make Read Only")
+        case ["worktree"]: (title, button) = ("Give \(name) separate switches?", "Connect Separately")
         case ["prune"]: (title, button) = ("Also remove the global copies?", "Connect and Remove")
         default: (title, button) = ("Continue with \(name)?", "Continue")
         }

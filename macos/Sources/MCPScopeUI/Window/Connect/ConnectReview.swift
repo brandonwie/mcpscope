@@ -38,6 +38,10 @@ public struct ConnectReview: Equatable, Sendable {
     /// Something is wrong in a connected repo. Health and a connection test say so too.
     private var isTroubled: Bool { needsRepair || hasCopiesInUse || !troubles.isEmpty }
 
+    private var separatesWorktree: Bool {
+        row == nil && repo.plan?.risks?.contains { $0.code == "worktree" } == true
+    }
+
     /// What the folder is, in a few words.
     public var title: String {
         if repo.checkError != nil { return "Could not be checked" }
@@ -46,6 +50,7 @@ public struct ConnectReview: Equatable, Sendable {
             guard repo.audit?.gitProblem != nil else { return "Not a Git repository" }
             return row == nil ? "Cannot be connected yet" : "Connected, with a problem"
         }
+        if separatesWorktree { return "Separate worktree" }
         if row != nil { return obstacle != nil || isTroubled ? "Connected, with a problem" : "Connected" }
         if obstacle != nil { return "Cannot be connected yet" }
         switch state {
@@ -67,6 +72,9 @@ public struct ConnectReview: Equatable, Sendable {
         if !repo.isInGit {
             return gitProblem ?? "MCPScope needs Git to keep its own files out of your commits. Choose a repository, or run \u{201C}git init\u{201D} "
                 + "in this folder first."
+        }
+        if separatesWorktree, let risk = repo.plan?.risks?.first(where: { $0.code == "worktree" }) {
+            return risk.message
         }
         return obstacle ?? row.map(text(of:)) ?? textOfNewRepo
     }
@@ -137,6 +145,7 @@ public struct ConnectReview: Equatable, Sendable {
     /// The button that connects the repo. Nil when that would change nothing or is not possible.
     public var button: String? {
         guard canConnect else { return nil }
+        if separatesWorktree && !repo.options.readOnly && !removesCopies { return "Connect Separately…" }
         guard let row else { return repo.options.readOnly ? "Connect Read Only" : removesCopies ? "Connect…" : "Connect" }
         switch (row.isReadOnly, repo.options.readOnly) {
         case (true, true): return nil
@@ -180,8 +189,9 @@ public struct ConnectReview: Equatable, Sendable {
             // Next to a .mcp.json in Git, Claude Code gets its servers somewhere else. The option for that says where.
             let writes = repo.agents.filter { $0 != "claude" || !repo.offersOwnClaudeSettings }
             let leaves = row?.vendors.filter { !repo.agents.contains($0) } ?? []
+            let whereToWrite = separatesWorktree ? "this worktree only" : "this repository and its worktrees"
             return "MCPScope makes a backup first. "
-                + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in this repository and its worktrees. "
+                + (writes.isEmpty ? "" : "Then it writes small config files for \(names(writes)) in \(whereToWrite). "
                     + "Git ignores them. ")
                 + (leaves.isEmpty ? "" : "It removes its entries for \(names(leaves)). ")
                 + "The settings themselves stay in \(dataFolder)."

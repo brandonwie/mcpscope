@@ -5,9 +5,11 @@ import MCPScopeCore
 package struct PanelOrder {
     private let repos: [String]
     private let servers: [String: [String]]
+    private let catalog: [String]
 
     /// - Parameter first: The repository that the user opened last. It stands at the top.
-    package init(_ repos: [RepoRow], first: String?) {
+    package init(_ repos: [RepoRow], first: String?, catalog: [String] = []) {
+        self.catalog = catalog
         let slugs = repos.map(\.slug)
         self.repos = slugs.filter { $0 == first } + slugs.filter { $0 != first }
         servers = Dictionary(repos.map { ($0.slug, $0.servers.map(\.name)) }) { first, _ in first }
@@ -16,6 +18,15 @@ package struct PanelOrder {
     package func arrange(_ now: [RepoRow]) -> [RepoRow] { Self.arrange(now, like: repos) }
 
     package func servers(of repo: RepoRow) -> [RepoServerRow] { Self.arrange(repo.servers, like: servers[repo.slug] ?? []) }
+
+    /// Fill a short list with off switches. Keep their places even after the first click.
+    func visible(_ rows: [RepoServerRow], in repo: RepoRow) -> [RepoServerRow] {
+        let original = servers[repo.slug] ?? []
+        let extras = catalog.filter { !original.contains($0) }.prefix(max(0, 8 - original.count))
+        let order = original + Array(extras)
+        let names = Set(order).union(repo.servers.map(\.name))
+        return Self.arrange(rows.filter { names.contains($0.name) }, like: order)
+    }
 
     /// Whether the repository had this server in its list, on or off.
     package func had(_ server: String, in repo: String) -> Bool { servers[repo]?.contains(server) ?? false }

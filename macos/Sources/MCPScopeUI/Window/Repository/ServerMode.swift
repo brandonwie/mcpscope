@@ -1,3 +1,4 @@
+import Foundation
 import MCPScopeCore
 
 /// When a change to a server reaches the agents in a repository.
@@ -74,7 +75,14 @@ extension AppStore {
         setServer(server.name, in: repo.slug, on: mode == .gateway || server.enabled, exposure: mode)
     }
 
-    /// The servers for the Add menu of a repository, also in the panel. Those that sign in inside each agent are not in
+    /// Include eligible catalog entries as off switches. Only a click adds one to the repository.
+    /// Keep the same order across a switch, an external change or Undo.
+    package func serverRows(in repo: RepoRow) -> [RepoServerRow] {
+        let available = addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
+        return (repo.servers + available).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The other servers the repository can use. Those that sign in inside each agent are not in
     /// it, and neither are those that no agent here may use, because a switch would do nothing.
     public func addableServers(for repo: RepoRow) -> [CatalogServerRow] {
         availableServers(for: repo.slug).filter { hasSwitch($0, in: repo) && repo.agents(without: $0).count < repo.vendors.count }

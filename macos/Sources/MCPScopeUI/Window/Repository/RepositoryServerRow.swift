@@ -55,10 +55,24 @@ private struct ServerWithSwitch: View {
                     HStack(spacing: 12) {
                         NameAndFact(name: server.name, fact: fact, hint: reason == nil ? fact?.reason : nil,
                                     isRunning: result?.isRunning == true, isNarrow: isNarrow)
-                        ServerModeMenu(server: server, repo: repo, label: "Changes to \(server.name)").frame(width: 118, alignment: .leading)
-                        stateAndSwitch(state).frame(width: 222, alignment: .trailing)
+                        if server.isGateway {
+                            Label("Live", systemImage: "bolt.fill").font(.detail).foregroundStyle(.detail)
+                        }
+                        stateAndSwitch(state)
+                        Menu {
+                            RepositoryServerMenu(server: server, repo: repo)
+                        } label: {
+                            Image(systemName: "ellipsis").frame(width: 22, height: 20).contentShape(Rectangle())
+                        }
+                        .rowMenu()
+                        .accessibilityLabel("Options for \(server.name)")
+                        .help("Session mode and options for \(server.name)")
                     }
                 }
+            }
+            let excluded = repo.agents(without: server)
+            if !excluded.isEmpty {
+                Text("Unavailable in \(excluded.map(Agent.name(of:)).inWords)").detailText()
             }
             if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
                 let above = offered.union(store.repairsInAnswer(for: repo, server: server.name))
@@ -126,6 +140,10 @@ private struct RepositoryServerMenu: View {
     let repo: RepoRow
 
     var body: some View {
+        if let mode = store.mode(of: server, in: repo), mode.canChoose {
+            ServerModePicker(server: server, repo: repo, current: mode.current, label: "Session mode")
+            Divider()
+        }
         Button("Show in Servers") { store.show(.servers(server.name)) }
         if store.hasSwitch(server, in: repo) {
             let reason = store.whyNotTested(server)
@@ -141,7 +159,9 @@ private struct RepositoryServerMenu: View {
             }
             CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))
         }
-        Divider()
-        Button("Remove from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        if repo.servers.contains(where: { $0.name == server.name }) {
+            Divider()
+            Button("Remove from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        }
     }
 }

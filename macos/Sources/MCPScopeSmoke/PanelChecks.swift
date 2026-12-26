@@ -12,7 +12,7 @@ extension MCPScopeSmoke {
         try checkHeldLines()
         let checks: [@MainActor () async throws -> Void] = [
             checkPanelLines, checkPanelWords, checkLostState, checkSolvedLines, checkOldErrors, checkPauseLine,
-            checkRepoSummaries, checkPanelContent, checkDamagedSettings, checkPanelSearch, checkSearchWithoutSwitch,
+            checkRepoSummaries, checkPanelContent, checkScopeSwitches, checkDamagedSettings, checkPanelSearch, checkSearchWithoutSwitch,
             checkPanelKeys, checkHeldKeys, checkKeyboardOnButton, checkSpokenHighlight, checkUseNow, checkFailedUseNow,
             checkFailedSwitch, checkLeavingThePanel,
         ]
@@ -288,7 +288,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         store.preferences.lastOpenedRepo = "docs-site"
         try expect(panel.repos.map(\.slug) == ["web-app", "docs-site"] && panel.openRepo?.slug == "docs-site", "another open repository at its place")
-        try expect(store.repo("web-app").map(panel.servers)?.map(\.name) == ["figma", "notion", "asana"], "a new server at the end")
+        try expect(store.repo("web-app").map(panel.servers)?.map(\.name) == ["figma", "notion", "sentry", "asana"], "a new server at the end")
 
         try expect(!panel.hasLongLists, "no search field for a short list")
         cli.on["docs-site"] = Dictionary(uniqueKeysWithValues: (1...11).map { ("server-\($0)", false) })
@@ -309,6 +309,33 @@ extension MCPScopeSmoke {
     }
 
     // MARK: The search
+
+    static func checkScopeSwitches() async throws {
+        let cli = FakeBackend()
+        cli.on["empty"] = [:]
+        cli.serverFacts["linear"] = ["vendors": ["codex"]]
+        cli.ownSignIn = ["playwright"]
+        cli.repoFacts["web-app"] = ["worktrees": [
+            ["path": "/tmp/web-checkout", "branch": "feat/cart", "scope": "web-app"],
+            ["path": "/tmp/urgent", "branch": "fix/invoice", "scope": "docs-site"],
+            ["path": "/tmp/unknown", "branch": "unowned", "scope": ""],
+        ]]
+        let (panel, store, _) = await makePanel(cli, open: "empty")
+        let empty = store.repo("empty")!, web = store.repo("web-app")!
+        try expect(web.sharedWorktreeCount == 1 && web.worktreeSummary == "1 of 3 shares these switches", "count only shared folders")
+        try expect(panel.servers(of: empty).map(\.name) == ["notion", "sentry"], "only servers usable by the selected agent")
+        try expect(store.serverRows(in: empty).allSatisfy { !$0.enabled } && empty.servers.isEmpty, "showing off switches writes nothing")
+        let order = panel.rows
+        await store.setServer("sentry", in: "empty", on: true).value
+        try expect(panel.rows == order && store.enabledCount(in: store.repo("empty")!) == 1, "the first switch stays in place")
+        try expect(store.repo("web-app") == web, "a click changes just the selected repository")
+        panel.query = "notion feat/cart"
+        try expect(panel.results.map(\.repo.slug) == ["web-app"], "a branch finds its shared switches")
+        panel.query = "notion urgent"
+        try expect(panel.results.map(\.repo.slug) == ["docs-site"], "an independent checkout finds its own switches")
+        panel.query = "notion unowned"
+        try expect(panel.results.isEmpty, "never offer a switch via an unmanaged worktree")
+    }
 
     static func checkPanelSearch() async throws {
         let cli = FakeBackend()
@@ -365,7 +392,7 @@ extension MCPScopeSmoke {
         cli.signedOut = []
         let (panel, store, host) = await makePanel(cli)
         try expect(panel.rows == [.repo("web-app"), .server("linear", repo: "web-app"), .server("notion", repo: "web-app"),
-                                  .server("playwright", repo: "web-app"), .repo("docs-site")], "the rows from top to bottom")
+                                  .server("playwright", repo: "web-app"), .server("sentry", repo: "web-app"), .repo("docs-site")], "the rows from top to bottom")
         try expect(panel.current == nil && !panel.handle(.enter) && panel.handle(.space) && !panel.handle(.right) && store.lastSwitch == nil,
                    "no key changes something without a highlight")
         _ = (panel.handle(.down), panel.handle(.down))

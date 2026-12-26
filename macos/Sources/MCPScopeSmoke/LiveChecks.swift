@@ -85,6 +85,38 @@ extension MCPScopeSmoke {
         let named = help.firstMatch(of: #/The sections are (.+)\./#)?.1.split(separator: #/, | and /#).map(String.init) ?? []
         try expect(Set(named) == Set(Route.Section.allCases.map(\.rawValue)), "the places of the tool: \(named)")
         try await checkLiveService(cli, store)
+        try await checkWorktreeSwitches(cli, root: root)
+    }
+
+    /// The same clicks as Separate in the window, against a linked checkout in the temporary repository.
+    private static func checkWorktreeSwitches(_ cli: CLIRunner, root: URL) async throws {
+        let git = try CLIRunner(binaryURL: URL(fileURLWithPath: "/usr/bin/git"))
+        let folder = root.deletingLastPathComponent().appendingPathComponent("web-fix")
+        _ = try await git.runRaw(["-C", root.path, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                  "commit", "--allow-empty", "-qm", "First checkout"])
+        _ = try await git.runRaw(["-C", root.path, "worktree", "add", "-q", "-b", "fix/login", folder.path])
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        let main = try value(of: store.repo("web-app"))
+        let tree = try value(of: main.worktrees.first { $0.branch == "fix/login" })
+        try expect(tree.scope == main.slug && main.sharedWorktreeCount == 1, "one checkout inherits the switches")
+        await store.reviewWorktree(tree, in: main).value
+        let found = try value(of: store.scan.value?.repos.first)
+        let review = ConnectReview(found, connected: store.repos)
+        try expect(review.canConnect && found.root == tree.path && Set(found.agents) == Set(main.vendors),
+                   "review the checkout with the same agents: \(review.text), \(String(describing: found.refusal))")
+        await store.connect(found).value
+        let question = try value(of: store.confirmation)
+        try expect(question.button == "Connect Separately" && store.repo("web-fix") == nil, "separate only after confirmation")
+        store.accept(question)
+        try await eventually("an independent worktree") { !store.isPending(.repo(tree.path)) && store.repo("web-fix") != nil }
+        try expect(store.repo("web-app")?.worktrees.first?.scope == "web-fix", "a separate scope on the parent page")
+        await store.setServer("linear", in: "web-fix", on: false).value
+        let status = try await cli.status()
+        func enabled(_ slug: String) -> Bool? {
+            status.repos.first { $0.slug == slug }?.servers.first { $0.name == "linear" }?.enabled
+        }
+        try expect(enabled("web-app") == true && enabled("web-fix") == false, "the switch affects only the separate checkout")
     }
 
     /// The tool puts a key in the place of a sign-in only when the user has agreed, and brings the sign-in back without the key.
