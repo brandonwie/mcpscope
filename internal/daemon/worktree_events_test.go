@@ -181,6 +181,8 @@ func TestEventsEndWithTheRepository(t *testing.T) {
 func TestSlowCheckoutIsLeftAlone(t *testing.T) {
 	needEvents(t)
 	root := realRepo(t)[0]
+	// The large commit can start a background repack that recreates .git/objects/info during test cleanup.
+	runGitCmd(t, root, "config", "gc.auto", "0")
 	noErr(t, os.WriteFile(filepath.Join(root, ".mcp.json"), []byte("{}\n"), 0o644))
 	for i := range 2000 {
 		name := filepath.Join(root, "src", strconv.Itoa(i%20), strconv.Itoa(i))

@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,6 +53,9 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	}
 	leave := slices.DeleteFunc(slices.Clone(had), func(agent string) bool { return slices.Contains(repo.Vendors, agent) })
 	changed := map[string]map[string]string{} // by the name of the repository and the path
+	look := func() (map[string]string, error) {
+		return renderer.ChangedEntries(m, slug, leave, renderer.Options{StateDir: stateDir})
+	}
 	done, back := plan, []replaced{}
 	theirs := inFolders(renderer.Folders(m, slug), leave)
 	rec := BackupRecord{Kind: "agents", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
@@ -82,7 +86,12 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	}, func(c *change) error {
 		return inOrder(
 			func() (err error) { // the last look comes right before the files change
-				if changed[slug], err = renderer.ChangedEntries(m, slug, leave, renderer.Options{StateDir: stateDir}); err == nil {
+				c.met = func() error { // until the turn of a file, somebody can still save it
+					late, err := look()
+					maps.Copy(changed[slug], late)
+					return err
+				}
+				if changed[slug], err = look(); err == nil {
 					done, err = render(c.options())
 				}
 				if err == nil {
@@ -111,14 +120,20 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		rep.Actions = append(rep.Actions, done[name].Actions...)
 		rep.Drifted, rep.Refused = rep.Drifted || done[name].Drifted, rep.Refused || done[name].Refused
 	}
+	if backupID == "" { // nothing puts that change behind it, so it can go back at once
+		gone = nil
+		for _, u := range openChanges(stateDir, manifestPath) {
+			if renderer.SameFolder(u.RepoPath, repoFolder(repo)) {
+				gone = append(gone, u.Note+" "+u.Repair)
+			}
+		}
+	}
 	say := func(status string, notes []string) {
 		for _, note := range notes {
 			rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: status, Detail: strings.TrimSuffix(note, ".")})
 		}
 	}
-	if backupID != "" { // else the next change can still say it
-		say("kept", gone)
-	}
+	say("kept", gone)
 	say("kept", backNotes(back))
 	say("lost", awayNotes(next, replacedServers(stateDir, theirs)))
 	return rep, backupID, nil

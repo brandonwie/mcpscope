@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/brandonwie/mcpscope/internal/migrate"
@@ -17,6 +18,7 @@ import (
 type listedBackup struct {
 	migrate.BackupRecord
 	SizeBytes  int64    `json:"size_bytes"`
+	Later      string   `json:"later,omitempty"`        // of a change that did not finish: the backup to restore before this one
 	OnlyCopyOf []string `json:"only_copy_of,omitempty"` // what the owner has nowhere else
 }
 
@@ -29,16 +31,20 @@ type keptBackup struct {
 func setupBackups(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
 	olderThan := fs.String("older-than", "", "with delete: all backups older than this `age`, such as 30d")
+	confirm := fs.String("confirm", "", "with delete: accept this `effect`: lost, when nothing else has what is in a backup")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		if len(args) > 0 && args[0] == "delete" {
-			return deleteBackups(*stateDir, args[1:], *olderThan, *asJSON)
+			return deleteBackups(*stateDir, args[1:], *olderThan, slices.Contains(splitList(*confirm), "lost"), *asJSON)
 		}
 		if len(args) > 1 {
 			return usagef("unexpected argument %q", args[1])
 		}
 		if *olderThan != "" {
 			return usagef("--older-than is only for: mcpscope backups delete")
+		}
+		if *confirm != "" {
+			return usagef("--confirm is only for: mcpscope backups delete")
 		}
 		list, err := migrate.ListBackups(*stateDir)
 		if err != nil {
@@ -51,7 +57,10 @@ func setupBackups(fs *flag.FlagSet) action {
 		if *asJSON {
 			sized := make([]listedBackup, len(list))
 			for i, b := range list {
-				sized[i] = listedBackup{b, migrate.BackupSize(*stateDir, b.ID), only[b.ID]}
+				sized[i] = listedBackup{BackupRecord: b, SizeBytes: migrate.BackupSize(*stateDir, b.ID), OnlyCopyOf: only[b.ID]}
+				if later := b.Later(list); later != nil {
+					sized[i].Later = later.ID
+				}
 			}
 			return printJSON(sized)
 		}
@@ -92,9 +101,8 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 	}
 }
 
-// deleteBackups deletes the named backups, or those that are older than age. Of these, one stays that has something
-// that the owner has nowhere else.
-func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error {
+// deleteBackups deletes named backups, or old ones. Only a named backup can be given up with --confirm lost.
+func deleteBackups(stateDir string, ids []string, age string, lost, asJSON bool) error {
 	switch {
 	case len(ids) == 0 && age == "":
 		return usagef("missing <backup-id>, or --older-than 30d for all old ones")
@@ -128,11 +136,25 @@ func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error
 		}
 	}
 	for _, id := range ids {
-		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) {
+		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) && !migrate.IsLeftover(stateDir, id) {
 			return unknownBackup(list, id)
 		}
 	}
-	deleted, err := migrate.DeleteBackups(stateDir, ids)
+	var last []string
+	for _, id := range ids {
+		if len(only[id]) > 0 {
+			last = append(last, fmt.Sprintf("\n  %s: %s. Bring it back with: mcpscope restore %s", id, inWords(only[id]), id))
+		}
+	}
+	if len(last) > 0 && !lost {
+		return fmt.Errorf("nothing was deleted, because nothing else has this of yours:%s\nTo delete it for good, add: --confirm lost", strings.Join(last, ""))
+	}
+	deleted, err := migrate.DeleteBackups(stateDir, ids, func(id string, only []string) error {
+		if len(only) > 0 && (age != "" || !lost) {
+			return fmt.Errorf("only this backup still has %s. Bring it back with: mcpscope restore %s\nTo delete it for good: mcpscope backups delete %s --confirm lost", inWords(only), id, id)
+		}
+		return nil
+	})
 	switch {
 	case asJSON: // also next to an error, because some can be gone by then
 		if e := printJSON(map[string]any{"deleted": deleted, "kept": kept}); err == nil {
@@ -145,7 +167,7 @@ func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error
 	}
 	if !asJSON {
 		for _, b := range kept {
-			say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s\n", b.ID, inWords(b.OnlyCopyOf), b.ID)
+			say("%s stays, because only this backup has %s. To delete it too: mcpscope backups delete %s --confirm lost\n", b.ID, inWords(b.OnlyCopyOf), b.ID)
 		}
 	}
 	return err

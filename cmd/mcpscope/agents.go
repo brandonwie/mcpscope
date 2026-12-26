@@ -35,20 +35,26 @@ func setupAgents(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		m, err := loadManifest(*path)
-		if err != nil {
-			return err
+		r := &agentsReport{Added: []string{}, Removed: []string{}, Render: &renderer.Report{Actions: []renderer.Action{}}}
+		var m *manifest.Manifest
+		work := func() (err error) {
+			if m, err = loadManifest(*path); err != nil {
+				return err
+			}
+			// A worktree can get or lose its own connection while this command waits for the lock.
+			if r.Repo, err = findRepo(m, *repo); err != nil {
+				return err
+			}
+			r.Agents = append([]string{}, m.Repos[r.Repo].Vendors...)
+			if len(agents) == 0 {
+				return nil
+			}
+			return r.change(m, *path, agents)
 		}
-		slug, err := findRepo(m, *repo)
-		if err != nil {
-			return err
-		}
-		r := &agentsReport{
-			Repo: slug, Agents: append([]string{}, m.Repos[slug].Vendors...), Added: []string{}, Removed: []string{},
-			Render: &renderer.Report{Actions: []renderer.Action{}},
-		}
-		if len(agents) > 0 {
-			err = r.change(*path, agents)
+		if len(agents) == 0 {
+			err = work()
+		} else if err = manifest.WithLock(*path, work); err == nil {
+			tellService(*path, manifest.DefaultStateDir())
 		}
 		if *asJSON && (err == nil || r.Render.Refused) {
 			if e := printJSON(r); err == nil {
@@ -58,10 +64,15 @@ func setupAgents(fs *flag.FlagSet) action {
 		if err != nil || *asJSON {
 			return err
 		}
-		if m, err = loadManifest(*path); err != nil {
-			return err
+		if r.before != nil {
+			if m, err = loadManifest(*path); err != nil {
+				return err
+			}
 		}
 		r.print(m, len(agents) > 0)
+		if r.before == nil {
+			sayUnfinished(manifest.DefaultStateDir(), *path, foldersOf(m, r.Repo)...)
+		}
 		return nil
 	}
 }
@@ -108,38 +119,25 @@ func agentList(text string) (agents []string, err error) {
 }
 
 // change gives the servers of the repository to exactly these agents.
-func (r *agentsReport) change(path string, agents []string) error {
-	err := manifest.WithLock(path, func() error {
-		m, err := loadManifest(path)
-		if err != nil {
-			return err
-		}
-		repo, ok := m.Repos[r.Repo]
-		if !ok {
-			return unknownRepo(m, r.Repo)
-		}
-		if err := noAgents(m, r.Repo); err != nil {
-			return err
-		}
-		added, removed := except(agents, repo.Vendors), except(repo.Vendors, agents)
-		if len(added)+len(removed) == 0 {
-			return nil
-		}
-		rep, id, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
-		if errors.Is(err, renderer.ErrRefused) && rep != nil { // without a report the change had begun, and the error says how that ended
-			r.Render = rep
-			return agentsInTheWay(r.Repo, repo.Path, agents, rep)
-		}
-		if err != nil {
-			return err
-		}
-		r.Agents, r.Added, r.Removed, r.Render, r.BackupID, r.before = agents, added, removed, rep, id, m
-		return nil
-	})
-	if err == nil {
-		tellService(path, manifest.DefaultStateDir())
+func (r *agentsReport) change(m *manifest.Manifest, path string, agents []string) error {
+	repo := m.Repos[r.Repo]
+	if err := noAgents(m, r.Repo); err != nil {
+		return err
 	}
-	return err
+	added, removed := except(agents, repo.Vendors), except(repo.Vendors, agents)
+	if len(added)+len(removed) == 0 {
+		return nil
+	}
+	rep, id, err := migrate.SetAgents(m, path, manifest.DefaultStateDir(), r.Repo, agents)
+	if errors.Is(err, renderer.ErrRefused) && rep != nil { // without a report the change had begun, and the error says how that ended
+		r.Render = rep
+		return agentsInTheWay(r.Repo, repo.Path, agents, rep)
+	}
+	if err != nil {
+		return err
+	}
+	r.Agents, r.Added, r.Removed, r.Render, r.BackupID, r.before = agents, added, removed, rep, id, m
+	return nil
 }
 
 // except returns the words of a list that another list does not have. It is never nil, because JSON

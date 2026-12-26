@@ -82,6 +82,13 @@ func keepServers(stateDir, slug, folder string, files []renderer.LostFile, ahead
 		}
 	}
 	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if err := manifest.PrivateDir(backupsRoot(stateDir)); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		return "", err
+	}
+	defer holdBundle(bundle)()
 	for i, f := range files {
 		err = errors.Join(err, writePrivateFile(filepath.Join(bundle, rec.Items[i].SnapshotRel), f.Text, 0o600))
 	}
@@ -255,7 +262,7 @@ func lostBefore(m *manifest.Manifest, stateDir string) (list []LostServers) {
 			files = rec.goneSince(m, seen)
 		}
 		if len(files) > 0 {
-			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s`.", rec.ID, rec.ID)
+			repair := fmt.Sprintf("A backup has a copy: `mcpscope restore %s` puts it back, or says where it is. To go on without it: `mcpscope backups delete %s --confirm lost`.", rec.ID, rec.ID)
 			list = append(list, lostIn(rec.RepoPath, files, repair))
 		}
 	}
@@ -327,8 +334,11 @@ func (rec *BackupRecord) stillLost() (files []renderer.LostFile) {
 // AddLost adds the lost servers to the review of their repository, and what MCPScope left in a folder that is not connected
 // any more. all says that the review is about every repository. Then it returns those of a folder that the review leaves
 // out, because it is gone or not connected.
-func AddLost(rep *audit.Report, m *manifest.Manifest, all bool) (gone []audit.ShadowConflict) {
+func AddLost(rep *audit.Report, m *manifest.Manifest, all bool, unfinished ...Unfinished) (gone []audit.ShadowConflict) {
 	var found []audit.ShadowConflict
+	for _, u := range unfinished {
+		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: u.RepoPath, Message: u.Note, Remediation: u.Repair})
+	}
 	for _, lost := range Lost(m, "") {
 		found = append(found, audit.ShadowConflict{Severity: "warning", Code: "lost_servers", RepoPath: lost.RepoPath, Message: lost.Note, Remediation: lost.Repair})
 	}

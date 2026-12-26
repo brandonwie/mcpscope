@@ -13,15 +13,20 @@ import (
 )
 
 // DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
-// them first, so that a mistyped ID deletes nothing.
-func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) {
+// them first, so that a mistyped ID deletes nothing. What a command that was stopped left goes away too. It does not ask
+// whether somebody still needs one unless the caller gives it a check for what the backup alone has.
+func DeleteBackups(stateDir string, ids []string, check ...func(id string, only []string) error) (deleted []string, err error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
 	deleted = []string{}
-	records := map[string]*BackupRecord{}
+	leftovers, stay := dropLeftovers(stateDir)
+	defer func() { err = errors.Join(err, stay) }()
 	locks := map[string]string{} // the settings that a restore of the backup would lock
 	for _, id := range ids {
+		if slices.Contains(leftovers, id) {
+			continue
+		}
 		rec, err := readReceipt(stateDir, id)
 		if err == nil && rec.ID != id { // so that no strange name can mean another folder
 			err = fmt.Errorf("the backup in %s calls itself %q", id, rec.ID)
@@ -29,19 +34,42 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 		if err != nil {
 			return deleted, err
 		}
-		records[id] = rec
 		locks[id] = rec.lock()
 	}
 	for _, id := range ids {
 		if slices.Contains(deleted, id) { // named twice
 			continue
 		}
+		if slices.Contains(leftovers, id) {
+			deleted = append(deleted, id)
+			continue
+		}
 		remove := func() error {
+			// A change can have taken the last copy out of a file while we waited for the lock.
+			rec, err := readReceipt(stateDir, id)
+			if err != nil {
+				return err
+			}
+			if rec.ID != id || rec.lock() != locks[id] {
+				return errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
+			}
+			if len(check) > 0 && len(rec.onlyCopies(stateDir)) > 0 {
+				// A newer backup can hold the same entry. Keep the same one as the list does.
+				only, err := OnlyCopies(stateDir)
+				if err != nil {
+					return err
+				}
+				for _, ask := range check {
+					if err := ask(id, only[id]); err != nil {
+						return err
+					}
+				}
+			}
 			bundle := filepath.Join(backupsRoot(stateDir), id)
 			if openNote(filepath.Join(bundle, notesFile)) != nil { // without it, nobody finds what this change left: see stoppedIn
 				renderer.RemoveTemps(renderer.Options{StateDir: stateDir})
 			}
-			if err := rememberMove(stateDir, records[id]); err != nil {
+			if err := rememberMove(stateDir, rec); err != nil {
 				return err
 			}
 			return deleteBundle(bundle)
@@ -67,40 +95,48 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 	}
 	list, err := ListBackups(stateDir)
 	only, seen := map[string][]string{}, map[string]bool{}
-	add := func(id, name string) {
-		if !seen[name] {
-			seen[name], only[id] = true, append(only[id], name)
-		}
-	}
-	for _, rec := range list {
-		if rec.RestoredAt != "" && rec.Finished() && !rec.Ahead {
-			continue
-		}
-		if rec.Kind == "lost" {
-			for _, f := range rec.stillLost() {
-				for _, server := range f.Servers {
-					add(rec.ID, "the server "+server+" in "+renderer.Tilde(f.Path))
-				}
-			}
-			continue
-		}
-		r, err := newRestoration(stateDir, rec.ID)
-		if err != nil {
-			continue // it is about the folders of version 0.2
-		}
-		for i := range r.rec.Items {
-			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
-				took, others, _ := r.lost(item) // a restore says it when nobody can read the copy
-				if !rec.Finished() {            // it does not bring these back, and it says where they are: see nameGone
-					took = append(took, others...)
-				}
-				for _, name := range took {
-					add(rec.ID, name)
-				}
+	for i := range list {
+		rec := &list[i]
+		for _, name := range rec.onlyCopies(stateDir) {
+			if !seen[name] {
+				seen[name], only[rec.ID] = true, append(only[rec.ID], name)
 			}
 		}
 	}
 	return only, err
+}
+
+func (rec *BackupRecord) onlyCopies(stateDir string) (only []string) {
+	switch {
+	case rec.RestoredAt != "" && rec.Finished() && !rec.Ahead:
+	case rec.Kind == "lost":
+		for _, f := range rec.stillLost() {
+			for _, server := range f.Servers {
+				only = append(only, "the server "+server+" in "+renderer.Tilde(f.Path))
+			}
+		}
+	case !rec.Finished() && rec.canTell():
+		s, err := lookAt(stateDir, rec, nil)
+		only = slices.Concat(s.gone, s.away)
+		if err != nil {
+			only = append(only, "something that MCPScope cannot read")
+		}
+	default:
+		r, err := newRestoration(stateDir, rec.ID)
+		if err != nil {
+			return nil // a backup of the folders of version 0.2
+		}
+		for i := range r.rec.Items {
+			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
+				took, others, _ := r.lost(item)
+				only = append(only, took...)
+				if !rec.Finished() {
+					only = append(only, others...)
+				}
+			}
+		}
+	}
+	return only
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that
@@ -134,9 +170,11 @@ func BackupSize(stateDir, id string) (bytes int64) {
 	return bytes
 }
 
+const rolledBack = "nothing was changed, because the change failed and was rolled back: "
+
 // dropRolledBack ends a change that failed and that went back completely. Its backup would say for
 // ever that a change did not finish, although there is nothing to restore.
 func dropRolledBack(stateDir, id string, cause error) error {
-	return errors.Join(fmt.Errorf("nothing was changed, because the change failed and was rolled back: %w", cause),
+	return errors.Join(fmt.Errorf(rolledBack+"%w", cause),
 		deleteBundle(filepath.Join(backupsRoot(stateDir), id)))
 }

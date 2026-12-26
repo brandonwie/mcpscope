@@ -83,15 +83,7 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 		}
 		asJSON := jsonFlag(fs)
 		return func(args []string) error {
-			m, err := loadServer(*path, args[0])
-			if err != nil {
-				return err
-			}
-			slug, err := findRepo(m, *repo)
-			if err != nil {
-				return err
-			}
-			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
+			return serverSwitch{manifestPath: *path, repo: *repo, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
 		}
 	}
 }
@@ -123,6 +115,9 @@ func (s serverSwitch) run(asJSON bool) error {
 	res.print(term.New(os.Stdout), blocked)
 	if res.Render != nil {
 		sayNotes(res.Render.News())
+	}
+	if m, err := loadManifest(s.manifestPath); err == nil && m.Repos[res.Repo].Path != "" {
+		sayUnfinished(manifest.DefaultStateDir(), s.manifestPath, foldersOf(m, res.Repo)...)
 	}
 	if res.stale != nil {
 		fmt.Fprintln(os.Stderr, cleanLines(res.stale.Error()))
@@ -242,15 +237,18 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		looked    *renderer.Report // at all files, before the settings changed
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
-		if m, err = loadManifest(s.manifestPath); err != nil {
+		if m, err = loadServer(s.manifestPath, s.server); err != nil {
 			return err
+		}
+		if !s.useless { // on and off also take a path. Its worktree can have changed hands while we waited.
+			if s.repo, err = findRepo(m, s.repo); err != nil {
+				return err
+			}
+			res.Repo = s.repo
 		}
 		repo, ok := m.Repos[s.repo]
 		if !ok {
 			return unknownRepo(m, s.repo)
-		}
-		if _, ok := m.Servers[s.server]; !ok {
-			return unknownServer(m, s.server)
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
 		res.trust = audit.LoadCodexTrust().Of(repo)
