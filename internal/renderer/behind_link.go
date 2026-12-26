@@ -52,7 +52,8 @@ func (r *reconciler) moved(wt, v string) string {
 // there, or does not say so. A file that is in no repository is shared by nobody.
 func WhyShared(path string) string {
 	dir := filepath.Dir(path)
-	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) || errors.Is(err, os.ErrNotExist) {
+	var other *gitrepo.Borrowed // Git works in such a folder too
+	if _, err := gitrepo.Locate(dir); errors.Is(err, gitrepo.ErrNotGit) && !errors.As(err, &other) || errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
 	tracked, err := GitTracked(dir, filepath.Base(path))
@@ -165,6 +166,8 @@ func (r *reconciler) cleanMovedCodex(wt, v, key, path string) error {
 	if err != nil {
 		return fmt.Errorf("MCPScope cannot edit it safely (%w)", err)
 	}
-	_, kept := r.claimTables(&doc, r.files[key], sharedJSON{vendor: v, wt: wt})
-	return r.apply(v, key, path, old, []byte(doc.without(doc.owned)), r.files[key], false, keptNote(kept))
+	rec := r.files[key]
+	_, kept, stays := r.claimTables(&doc, rec, sharedJSON{vendor: v, wt: wt})
+	r.stay(v, path, stays, &rec, rec.Servers)
+	return r.apply(v, key, path, old, []byte(doc.without(doc.owned)), rec, false, keptNote(kept))
 }

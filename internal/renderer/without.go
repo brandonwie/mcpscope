@@ -136,7 +136,8 @@ func whyLeft(m *manifest.Manifest, entry Action, opts Options) (string, error) {
 		return "", err
 	}
 	if note, stays := rep.outcome(entry, ""); stays && note.Detail != "" {
-		return strings.TrimSuffix(note.Detail, ", so the entries of MCPScope stay in it"), nil
+		why, _, _ := strings.Cut(note.Detail, ", so the entries of MCPScope stay in it")
+		return why, nil
 	}
 	return fmt.Sprintf("MCPScope does not write this file for %s any more", entry.Repo), nil
 }

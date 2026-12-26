@@ -136,6 +136,7 @@ type Daemon struct {
 	manifestFile  os.FileInfo // the version of manifest.json that was read last, nil without a file
 	manifestAgain bool        // something outside that file was in the way, so read it again
 	unwritten     []broker.Unwritten
+	configFiles   []broker.ConfigFile
 	oldKeys       map[string]time.Time // the last request with an old key, by repository, see oldkey.go
 	states        map[string]*serverState
 	auth          map[string]authView // written under reloadMu and mu
@@ -149,10 +150,12 @@ type Daemon struct {
 	begins     chan struct{}          // has a place for each new worktree that gets its first files now
 	changed    chan struct{}          // a look found other worktrees than the one before
 	turnEnded  time.Time              // of the watcher, see syncWorktrees
+	claude     claudeLook
 
 	// The patience of this daemon. Tests have less of it.
 	lostAfter time.Duration   // after that a folder that does not answer is lost
 	quiet     time.Duration   // how long the worktrees of a repository stay the same before all of them get a look
+	settled   time.Duration   // how long a config file stays the same before it gets a check
 	lockTurn  time.Duration   // how long the watcher keeps the lock of the manifest at a time
 	lockWait  time.Duration   // how long a request waits for that lock
 	retries   []time.Duration // the pauses before the watcher tries a folder again, the last one for good
@@ -229,6 +232,7 @@ func New(opts Options) (*Daemon, error) {
 		changed:      make(chan struct{}, 1),
 		lostAfter:    2 * time.Second,
 		quiet:        5 * opts.watchInterval(),
+		settled:      3 * opts.watchInterval() / 2, // so that the third look at a change tells it
 		lockTurn:     time.Second,
 		lockWait:     5 * time.Second,
 		// The watcher looks every 2 s, so its first new try comes with the next look.
@@ -358,6 +362,7 @@ func (d *Daemon) Start() error {
 		_ = tcpLn.Close()
 		return err
 	}
+	manifest.KeepPrivate(d.opts.StateDir)
 	manifest.HidePrivate(d.opts.StateDir)
 	if fi, e := os.Lstat(sockPath); e == nil {
 		if fi.Mode()&os.ModeSocket == 0 {
@@ -380,7 +385,7 @@ func (d *Daemon) Start() error {
 		tcpLn.Close()
 		return e
 	}
-	udsLn, err := net.Listen("unix", sockPath)
+	udsLn, err := listenPrivate(sockPath)
 	if err != nil {
 		_ = tcpLn.Close()
 		return fmt.Errorf("listen unix %s: %w", sockPath, err)
@@ -401,6 +406,17 @@ func (d *Daemon) Start() error {
 	d.warmAll()
 	d.startWatcher()
 	return nil
+}
+
+var umaskMu sync.Mutex
+
+// listenPrivate makes a socket that nobody else can open, not even before its rights are set. The rights that the
+// process gives to new files are one setting for all of them, so for this moment other new files are private too.
+func listenPrivate(path string) (net.Listener, error) {
+	umaskMu.Lock()
+	defer umaskMu.Unlock()
+	defer syscall.Umask(syscall.Umask(0o077))
+	return net.Listen("unix", path)
 }
 
 // Shutdown gracefully stops both listeners, the worktree watcher, and zeroes RAM-only cache entries.
@@ -824,6 +840,7 @@ func (d *Daemon) health(admin bool) map[string]any {
 		reply["pid"] = os.Getpid()
 		d.mu.RLock()
 		reply["unwritten"], reply["old_keys"] = append([]broker.Unwritten{}, d.unwritten...), d.oldKeysLocked()
+		reply["config_files"] = append([]broker.ConfigFile{}, d.configFiles...)
 		d.mu.RUnlock()
 	}
 	return reply

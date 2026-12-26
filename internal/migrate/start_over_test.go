@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 func (s *sandbox) startOver(m *manifest.Manifest) (id string) {
 	s.Helper()
 	s.must(manifest.WithLock(s.path, func() (err error) {
-		id, err = StartOver(s.state, s.path, m)
+		id, _, err = StartOver(s.state, s.path, m)
 		return err
 	}))
 	return id
@@ -50,6 +51,29 @@ func TestStartOverComesBackWordForWord(t *testing.T) {
 	s.same("after the undo of the restore", s.tree(s.home), started)
 	if s.backup(id).RestoredAt != "" {
 		t.Error("the list says that the backup is restored")
+	}
+}
+
+// When it stops before or after it saved the new settings, the old ones come back all the same: also the address of the
+// service, the cache, and a server that has the same name in the new ones.
+func TestStartOverThatStops(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		s := newSandbox(t)
+		old := catalog("notion", "linear")
+		old.Broker.BaseURL, old.Cache.MaxEntries = "http://127.0.0.1:18999", 9
+		notion := old.Servers["notion"]
+		notion.URL = "https://notion.example.com/mcp"
+		old.Servers["notion"] = notion
+		s.save(old)
+		s.connect(s.newRepo("web-app"), with("notion"))
+		before, settings := s.tree(s.home), s.read(s.path)
+		id := s.startOver(catalog("notion"))
+		s.editBackup(id, unfinished)
+		if !saved {
+			s.write(s.path, settings)
+		}
+		s.undo(id)
+		s.same(fmt.Sprintf("the new settings were saved: %v", saved), s.tree(s.home), before)
 	}
 }
 

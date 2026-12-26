@@ -403,7 +403,8 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			return err
 		}
 		r.notes = append(r.notes, gone...)
-		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func(opts renderer.Options) (err error) {
+		var theirs []string
+		r.backup, theirs, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func(opts renderer.Options) (err error) {
 			if rendered, err = r.write(m, opts); err == nil && rendered.Refused { // somebody changed a file just now
 				err = rendered.RefusedError()
 			}
@@ -412,7 +413,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if err != nil {
 			rendered = nil // the files are as they were
 		} else if rendered != nil {
-			r.notes = append(r.notes, rendered.News()...)
+			r.notes = append(append(r.notes, rendered.News()...), theirs...)
 		}
 		return err
 	})

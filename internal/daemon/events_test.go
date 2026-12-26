@@ -57,6 +57,9 @@ func newEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) *Daemon {
 	noErr(t, manifest.Save(opts.ManifestPath, m))
 	d, err := New(opts)
 	noErr(t, err)
+	if opts.WorktreeWatchInterval < 0 {
+		d.settled = time.Hour // A test that looks by itself also says when a look counts as a later one: see filesDaemon.
+	}
 	return d
 }
 

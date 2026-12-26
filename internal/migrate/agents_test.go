@@ -159,7 +159,7 @@ func TestAnAgentLeavesWithEntriesThatSomebodyChanged(t *testing.T) {
 	s.same("after the restore", s.tree(s.home), before)
 	second := s.takeBack(first.UndoBackupID)
 	s.same("after the undo", s.tree(s.home), after)
-	if len(first.Skipped) > 0 {
+	if len(leftAlone(first.Skipped)) > 0 {
 		t.Errorf("%q", first.Skipped)
 	}
 	const only = " after MCPScope wrote it. Only the backup " // the changes are gone once more
@@ -184,6 +184,48 @@ func TestAnAgentLeavesWithTheAnswersOfTheUser(t *testing.T) {
 	}
 	if s.takeBack(id); s.read(file) != before {
 		t.Errorf("after the restore: %s", s.read(file))
+	}
+}
+
+// A note says nothing to Codex, and a file behind a link has another path in the report than in the records. In both cases a
+// change of the owner went away with its agent without a word, and the backup that had it was deleted.
+func TestAnAgentLeavesWithAChangeThatIsHardToSee(t *testing.T) {
+	const codex, settings = "web-app/.codex/config.toml", ".claude.json"
+	for name, c := range map[string]struct {
+		agent, file, old, new string
+		link                  string // the owner has the file, or its folder, in sync and a link here
+	}{
+		"a note behind a line": {"codex", codex, "/s/notion\"\n", "/s/notion\" # ask the docs team first\n", ""},
+		"a note behind a name": {"codex", codex, "[mcp_servers.notion]\n", "[mcp_servers.notion] # ask the docs team first\n", ""},
+		"a folder with a link": {"codex", codex, "[mcp_servers.notion]\n", "[mcp_servers.notion]\nstartup_timeout_sec = 60\n", "web-app/.codex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.write(filepath.Join(web, ".gitignore"), "!.mcp.json\n")
+			s.write(s.at(settings), `{"theme":"dark"}`)
+			s.connect(web, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = true })
+			if c.link != "" {
+				s.must(os.Mkdir(s.at("sync"), 0o700))
+				s.must(os.Rename(s.at(c.link), s.at("sync/theirs")))
+				s.must(os.Symlink(s.at("sync/theirs"), s.at(c.link)))
+			}
+			file, err := filepath.EvalSymlinks(s.at(c.file))
+			s.must(err)
+			s.edit(c.file, c.old, c.new)
+			before := s.read(file)
+			rep, id, err := s.setAgents("web-app", slices.DeleteFunc(slices.Clone(renderer.Agents), func(agent string) bool { return agent == c.agent })...)
+			s.must(err)
+			if id == "" || !slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool {
+				return a.Path == file && strings.Contains(a.Detail, "somebody changed the entry notion after MCPScope wrote it. Only the backup has that now")
+			}) {
+				t.Fatalf("the change is gone, and nobody says where it is: %q, %+v", id, rep.Actions)
+			}
+			if s.takeBack(id); s.read(file) != before {
+				t.Errorf("after the restore: %s\nwant %s", s.read(file), before)
+			}
+		})
 	}
 }
 
@@ -421,5 +463,28 @@ func TestAnAgentThatLeavesKeepsAnEntryOfTheUser(t *testing.T) {
 		return a.Path == path && strings.Contains(a.Detail, "kept the entry postgres-local")
 	}) {
 		t.Errorf("the report does not say so: %+v", rep.Actions)
+	}
+}
+
+// Somebody can have emptied or deleted a config file before taking its agent out. The exclude line still goes away, so
+// the backup has to know the places of every leaving agent.
+func TestAnAgentCanLeaveWhenItsConfigIsAlreadyEmpty(t *testing.T) {
+	for name, edit := range map[string]func(s *sandbox, path string){
+		"empty":   func(s *sandbox, path string) { s.write(path, "") },
+		"deleted": func(s *sandbox, path string) { s.must(os.Remove(path)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web := s.newRepo("web-app")
+			s.connect(web, with("notion"))
+			edit(s, filepath.Join(web, ".codex", "config.toml"))
+			if _, _, err := s.setAgents("web-app", "agy", "claude", "opencode"); err != nil {
+				t.Fatalf("setAgents: %v", err)
+			}
+			if text := s.read(filepath.Join(web, ".git", "info", "exclude")); strings.Contains(text, "/.codex/config.toml") {
+				t.Errorf("the exclude line stayed: %s", text)
+			}
+		})
 	}
 }

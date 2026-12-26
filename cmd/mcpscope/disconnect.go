@@ -50,7 +50,7 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 		sayLeft(rep.Left)
 	case rep.WorktreeOf != "":
 		say("Disconnected %s.\n", rep.Removed)
-	case clean && gone != nil:
+	case gone != nil:
 		say("Disconnected %s. Its folder is gone, so there was nothing to remove from it.\n", rep.Removed)
 	case clean:
 		say("Disconnected %s and removed what MCPScope wrote into it.\n", rep.Removed)
@@ -60,7 +60,7 @@ func printDisconnect(rep *migrate.DisconnectReport, repo manifest.RepoConfig, cl
 		say("Disconnected %s. What MCPScope wrote into it is still there.\nTo remove that too, undo this and then run: mcpscope remove-repo %s --clean\n", rep.Removed, rep.Removed)
 	}
 	if rep.WorktreeOf != "" {
-		say("It is a worktree of %s, so its agents get the servers of %s now.\n", rep.WorktreeOf, rep.WorktreeOf)
+		say("It is a worktree of %s, so it gets the servers of %s now.\n", rep.WorktreeOf, rep.WorktreeOf)
 	}
 	sayNotes(rep.Notes)
 	for _, f := range rep.BlockedFiles {

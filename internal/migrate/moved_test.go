@@ -202,7 +202,7 @@ func TestARestoreGoesAroundWhatIsInItsPlace(t *testing.T) {
 				"~/web-app/.codex did not come back, because it is " + now + " now. Repair it with: " + tc.repair,
 				"~/web-app/.mcp.json did not come back, because it is a folder now. Repair it with: mcpscope adopt ~/web-app --vendors agy,codex,opencode",
 			}
-			if !slices.Equal(rep.Skipped, want) {
+			if !slices.Equal(leftAlone(rep.Skipped), want) {
 				t.Errorf("%q", rep.Skipped)
 			}
 			if _, there := s.settings().Repos["web-app"]; !there {
@@ -311,7 +311,7 @@ func TestARestoreWritesTheSettingsThroughTheirLink(t *testing.T) {
 }
 
 // Git makes .git/info/exclude only from a template. When MCPScope had made it, and the user put a link to a file of
-// his own there, a restore removed that link together with the lines.
+// his own there, a restore removed that link together with the lines. MCPScope does not change that file.
 func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	s := newSandbox(t)
 	s.save(catalog("notion"))
@@ -319,12 +319,16 @@ func TestARestoreLeavesALinkInThePlaceOfTheExcludeFile(t *testing.T) {
 	exclude, own := filepath.Join(web, ".git", "info", "exclude"), filepath.Join(s.home, "dot", "ignore")
 	s.must(os.RemoveAll(filepath.Dir(exclude)))
 	id := s.connect(web, with("notion")).BackupID
-	s.write(own, "*.swp\n"+s.read(exclude))
+	text := "*.swp\n" + s.read(exclude)
+	s.write(own, text)
 	s.must(os.Remove(exclude))
 	s.must(os.Symlink(own, exclude))
-	s.restore(id)
-	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != "*.swp\n" {
+	rep := s.restore(id)
+	if to, err := os.Readlink(exclude); err != nil || to != own || s.read(own) != text {
 		t.Errorf("%q, %v: %q", to, err, s.read(own))
+	}
+	if len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "You can take out these lines of MCPScope yourself: .mcpscope-*.tmp, /.") {
+		t.Errorf("%q", rep.Skipped)
 	}
 }
 
@@ -517,6 +521,76 @@ func TestARestoreLeavesTheFolderOfAnotherRepository(t *testing.T) {
 				}
 				s.same("the other folder after the undo", s.tree(login), before)
 			})
+		}
+	}
+}
+
+// The owner can move the main folder and tell its worktrees with `git worktree repair`. They counted as worktrees of another
+// repository then, so the entries of MCPScope stayed in them, and nobody said that.
+func TestAWorktreeAfterItsMainFolderMoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		alone bool                         // the worktree has an entry of its own
+		work  func(s *sandbox, api string) // after the move
+		stays string
+	}{
+		"nothing else":               {},
+		"it is connected on its own": {alone: true},
+		"the new place is connected": {work: func(s *sandbox, _ string) { s.connect(s.at("web-app-2"), with("notion")) }, stays: "~/web-app-2"},
+		"another repository has it by now": {work: func(s *sandbox, api string) {
+			s.git(s.at("web-app-2"), "worktree", "remove", "--force", s.at("web-login"))
+			s.connect(api, with("notion"))
+			s.worktree(api, "web-login")
+			s.update()
+		}, stays: "~/api-server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			web, api := s.newRepo("web-app"), s.newRepo("api-server")
+			login, folder := s.worktree(web, "web-login"), web
+			s.write(filepath.Join(login, ".codex", "config.toml"), "model = \"o3\"\n")
+			before := s.tree(login)
+			if c.alone {
+				folder = login
+			}
+			id := s.connect(folder, with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+			s.must(os.Rename(web, s.at("web-app-2")))
+			s.git(s.at("web-app-2"), "worktree", "repair", login)
+			if c.work != nil {
+				c.work(s, api)
+				before = s.tree(login)
+			}
+			before[filepath.Join(login, ".git")] = s.tree(login)[filepath.Join(login, ".git")] // it leads to the new place
+			rep := s.restore(id)
+			s.hidden("after the restore", login)
+			s.same("after the restore", s.tree(login), before)
+			about := slices.DeleteFunc(rep.Skipped, func(note string) bool { return !strings.HasPrefix(note, "~/web-login ") })
+			if c.stays == "" && len(about) != 0 || c.stays != "" && !slices.Equal(about, []string{"~/web-login belongs to " + c.stays + " now, so its files stay as they are."}) {
+				t.Errorf("%q", about)
+			}
+		})
+	}
+}
+
+// The report said only that the files of such a folder stay as they are. The entries of MCPScope were still in them, or had
+// left them.
+func TestAFolderThatIsAnotherRepositorySaysWhatIsInIt(t *testing.T) {
+	for rel, c := range map[string]struct {
+		says  string
+		clean bool
+	}{
+		"web-login": {"so only the entries of MCPScope went out of its files.", true},
+		"web-app":   {"so its files stay as they are. The entries of MCPScope are still in them.", false},
+	} {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		login := s.worktree(s.newRepo("web-app"), "web-login")
+		id := s.connect(s.at(rel), with("notion"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+		s.must(os.Remove(filepath.Join(login, ".git")))
+		initGitRepo(t, login)
+		s.says(s.restore(id), "~/web-login is another repository now, "+c.says)
+		if text := s.read(filepath.Join(login, ".mcp.json")); (text == "") != c.clean {
+			t.Errorf("%s: %s", rel, text)
 		}
 	}
 }

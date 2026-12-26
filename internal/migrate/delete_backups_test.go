@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,9 +41,11 @@ func TestDeleteBackups(t *testing.T) {
 	}
 
 	undo := s.undo(web).UndoBackupID
-	settings := s.read(s.path)
+	settings, unfinished := s.read(s.path), filepath.Join(s.state, ".mcpscope-17.tmp")
+	s.write(unfinished, "") // a command with other settings can be at work
 	gone, err := DeleteBackups(s.state, []string{web, docs, web})
 	s.must(err)
+	s.must(os.Remove(unfinished))
 	if !slices.Equal(gone, []string{web, docs}) || !slices.Equal(s.backupIDs(), []string{undo, api}) {
 		t.Errorf("deleted %v, left %v", gone, s.backupIDs())
 	}
@@ -126,5 +129,52 @@ func TestAFailedChangeLeavesNoBackup(t *testing.T) {
 	s.mentions(err, "nothing was changed", "rolled back")
 	if s.same("after the error", s.work(), before); len(s.backupIDs()) != 0 {
 		t.Errorf("backups %v", s.backupIDs())
+	}
+}
+
+// Doctor and the list of the backups tell people to delete old ones. That deleted the only copy of a server that a connect
+// had replaced or that Git had taken.
+func TestOnlyCopies(t *testing.T) {
+	s, _, _, connect := replacing(t)
+	only := func(want ...string) map[string][]string {
+		t.Helper()
+		got, err := OnlyCopies(s.state)
+		s.must(err)
+		if !slices.Equal(slices.Sorted(maps.Keys(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%v, want those of %v", got, want)
+		}
+		return got
+	}
+	names := only(connect)[connect]
+	for _, want := range []string{"the server notion in ~/web-app/.mcp.json", "the server postgres-local in ~/web-app/.mcp.json", "the server notion in ~/web-app/.codex/config.toml"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("%q has not %q", names, want)
+		}
+	}
+	id := s.disconnect("web-app", true).BackupID
+	only()                           // they are back
+	only(s.restore(id).UndoBackupID) // that took them out again
+	s.restore(connect)
+	only()
+
+	s, _, _ = lostByGit(t)
+	only() // no backup has it yet
+	s.update()
+	lost := s.last().ID
+	only(lost)
+	s.must(os.Remove(s.at("web-app/.mcp.json")))
+	s.git(s.at("web-app"), "rm", "-q", "--cached", ".mcp.json")
+	s.takeBack(lost)
+	only()
+}
+
+// A connect backup that holds the only copy of a replaced server must still count when Git later deletes the config file.
+func TestOnlyCopiesKeepsReplacedServerWhenFileIsGone(t *testing.T) {
+	s, web, _, connect := replacing(t)
+	s.must(os.Remove(filepath.Join(web, ".mcp.json")))
+	got, err := OnlyCopies(s.state)
+	s.must(err)
+	if !slices.Contains(got[connect], "the server notion in ~/web-app/.mcp.json") {
+		t.Errorf("OnlyCopies dropped replaced notion after file deletion: %v", got)
 	}
 }

@@ -42,7 +42,9 @@ func setupRender(fs *flag.FlagSet) action {
 		if *dryRun || *check {
 			err = work()
 		} else { // so that the files never go back to a manifest that is no longer the newest
-			err = manifest.WithLock(*path, work)
+			if err = manifest.WithLock(*path, work); err == nil {
+				tellService(*path, manifest.DefaultStateDir()) // the files can have a new access token
+			}
 		}
 		if *asJSON && rep != nil { // also next to an error: some files can be written by then
 			err = errors.Join(err, printJSON(rep))
@@ -59,6 +61,11 @@ func setupRender(fs *flag.FlagSet) action {
 			}
 			slugs := slices.DeleteFunc(slices.Sorted(maps.Keys(m.Repos)), func(slug string) bool { return *repo != "" && *repo != slug })
 			sayStopped(m, slugs...) // although the files are as they should be
+			for _, lost := range migrate.LostSinceStop("") {
+				if *repo == "" || renderer.SameFolder(lost.RepoPath, m.Repos[*repo].Path) {
+					sayNotes([]string{lost.Note + " " + lost.Repair})
+				}
+			}
 			if *repo == "" {
 				sayLeftFolders(m)
 			}

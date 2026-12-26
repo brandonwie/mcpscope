@@ -17,6 +17,7 @@ import (
 // receipts of the old names as they are after that.
 func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 	find := finder(folders)
+	r.followLines()
 	r.takeAll(find)
 	names = r.oldNames(find)
 	wrote := r.wroteInto()
@@ -56,8 +57,14 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			rec.Path = path
 			r.files[path] = rec
 		}
-		if from != "" && finder(awayWorktrees(commonDir(r.root)))(from) == "" { // else it can still come back
+		if from != "" && comesBack(awayWorktrees(commonDir(r.root)))(from) == "" { // else it can still come back
 			maps.DeleteFunc(r.files, func(key string, _ receipt) bool { _, moved := was[key]; return moved })
+		}
+		for key, rec := range r.files { // its worktrees that are gone by now belong to it all the same
+			if rec.Git != "" && rec.Git == filepath.Join(from, ".git") {
+				rec.Git = commonDir(dir)
+				r.files[key] = rec
+			}
 		}
 	}
 	return names
