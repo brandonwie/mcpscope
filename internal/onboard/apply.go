@@ -133,7 +133,7 @@ func Apply(o ApplyOptions) (*ApplyResult, error) {
 	if err := manifest.WithLock(o.ManifestPath, apply); err != nil {
 		return nil, err
 	}
-	_ = Reload(cfg, o.StateDir)
+	_ = reloadAfter(cfg, o.StateDir, r.BackupID)
 	return r, nil
 }
 
@@ -162,6 +162,10 @@ func (i *inventory) writePruned(opts renderer.Options, path string, changes *cha
 
 // Reload is best effort. Offline daemons read the new state on startup.
 func Reload(cfg manifest.BrokerConfig, stateDir string) error {
+	return reloadAfter(cfg, stateDir, "")
+}
+
+func reloadAfter(cfg manifest.BrokerConfig, stateDir, backupID string) error {
 	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
 		cfg.SocketPath = manifest.SocketPath(stateDir)
 	}
@@ -171,6 +175,9 @@ func Reload(cfg manifest.BrokerConfig, stateDir string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if backupID != "" {
+		return bc.ReloadAfterBackup(ctx)
+	}
 	return bc.Reload(ctx)
 }
 

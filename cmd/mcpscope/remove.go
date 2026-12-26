@@ -41,7 +41,7 @@ func setupRemove(fs *flag.FlagSet) action {
 		}
 		var late error
 		if !*dryRun {
-			late = reloadService(m.Broker, *state, switchTimeout)
+			late = reloadServiceAfter(m.Broker, *state, switchTimeout, rep.BackupID)
 		}
 		warning := ""
 		if late != nil {
@@ -129,6 +129,10 @@ func printRemoval(r *migrate.RemoveReport, m *manifest.Manifest) {
 // not have them. tellService is the one for a change that can wait a moment. Without a service there
 // is nobody to tell, and that is no error.
 func reloadService(cfg manifest.BrokerConfig, stateDir string, limit time.Duration) error {
+	return reloadServiceAfter(cfg, stateDir, limit, "")
+}
+
+func reloadServiceAfter(cfg manifest.BrokerConfig, stateDir string, limit time.Duration, backupID string) error {
 	bc, err := clientOf(cfg, stateDir)
 	if err != nil {
 		return err
@@ -136,7 +140,12 @@ func reloadService(cfg manifest.BrokerConfig, stateDir string, limit time.Durati
 	bc.HTTPClient.Timeout = 0 // the limit counts, which can be longer
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	if err = bc.Reload(ctx); notRunning(err) {
+	if backupID != "" {
+		err = bc.ReloadAfterBackup(ctx)
+	} else {
+		err = bc.Reload(ctx)
+	}
+	if notRunning(err) {
 		return nil
 	}
 	return cmp.Or(refusal(err), serviceError(tooSlow(bc, "the MCPScope service", err)))

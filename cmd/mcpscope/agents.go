@@ -54,7 +54,7 @@ func setupAgents(fs *flag.FlagSet) action {
 		if len(agents) == 0 {
 			err = work()
 		} else if err = manifest.WithLock(*path, work); err == nil {
-			tellService(*path, manifest.DefaultStateDir())
+			tellServiceAfter(*path, manifest.DefaultStateDir(), r.BackupID)
 		}
 		if *asJSON && (err == nil || r.Render.Refused) {
 			if e := printJSON(r); err == nil {
