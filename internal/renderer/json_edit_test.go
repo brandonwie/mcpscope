@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
@@ -311,5 +313,22 @@ func TestAByteOrderMarkStaysInItsPlace(t *testing.T) {
 	}
 	if text, err := SetCodexTrust("\ufeffmodel = \"gpt\"\n", "/web-app", "trusted"); err != nil || !strings.HasPrefix(text, "\ufeffmodel = \"gpt\"\n") || !strings.Contains(text, `[projects."/web-app"]`) {
 		t.Errorf("the settings of Codex: %q %v", text, err)
+	}
+
+	// A mark on a Codex file that MCPScope itself made stays at byte 0 without an extra blank line, and leaves with the file.
+	r2 := newSharedRepo(t)
+	r2.render(Options{})
+	r2.write(".codex/config.toml", "\ufeff"+r2.read(".codex/config.toml"))
+	r2.m = r2.changed(func(m *manifest.Manifest, repo *manifest.RepoConfig) {
+		m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", BrokerID: "linear", AuthTier: "broker"}
+		repo.Servers["linear"] = manifest.ServerToggle{Enabled: true}
+	})
+	r2.render(Options{})
+	if text := r2.read(".codex/config.toml"); !strings.HasPrefix(text, "\ufeff# mcpscope-managed-mcp-ids-v1:") || strings.Count(text, "\ufeff") != 1 {
+		t.Errorf("after render with a mark only: %q", text)
+	}
+	r2.clean()
+	if _, err := os.Stat(filepath.Join(r2.dir, ".codex/config.toml")); !os.IsNotExist(err) {
+		t.Errorf("the cleaned file stayed: %v (%q)", err, r2.read(".codex/config.toml"))
 	}
 }

@@ -13,9 +13,13 @@ import (
 // Somebody can empty .git/info/exclude, and a new `git init` makes another one. Then Git sees every config file with
 // the access token, and doctor, the audit and render --check said that all is fine.
 func TestTheLinesThatHideTheTokenAreGone(t *testing.T) {
-	const reason = "Git sees this file with the access token of MCPScope in it, because ~/web-app/.git/info/exclude has no line for it any more"
+	const reason = "Git sees this file with the access token of MCPScope in it, because no line in ~/web-app/.git/info/exclude hides it"
 	for name, lose := range map[string]func(r *sharedRepo){
 		"an empty file": func(r *sharedRepo) { r.write(".git/info/exclude", "") },
+		// For Git a blank at the begin and a tab at the end belong to the name of the file.
+		"lines that look like ours": func(r *sharedRepo) {
+			r.write(".git/info/exclude", TempLine+"\n /.opencode/opencode.json\n/.codex/config.toml\t\n\t/"+pluginDir+" \n")
+		},
 		"a new repository": func(r *sharedRepo) {
 			if err := os.Rename(filepath.Join(r.dir, ".git"), filepath.Join(r.home, "old.git")); err != nil {
 				r.t.Fatal(err)

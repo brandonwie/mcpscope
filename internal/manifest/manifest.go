@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -226,6 +227,33 @@ func DefaultManifestPath() string {
 	}
 	return filepath.Join(DefaultHomeDir(), "manifest.json")
 }
+
+var datedCopy = regexp.MustCompile(`^([0-9]{8}-[0-9]{6})(?:-([0-9]+))?$`)
+
+// DamagedCopy finds the last settings file kept by a start over. Older versions could
+// stop after moving the file away, before the new one was in place.
+func DamagedCopy(path string) string {
+	dir, base := filepath.Split(path)
+	files, _ := os.ReadDir(filepath.Dir(path))
+	var latest, copyPath string
+	var number int
+	for _, file := range files {
+		suffix, ok := strings.CutPrefix(file.Name(), base+".")
+		if !ok || !file.Type().IsRegular() {
+			continue
+		}
+		m := datedCopy.FindStringSubmatch(suffix)
+		if m == nil {
+			continue
+		}
+		n, _ := strconv.Atoi(m[2])
+		if m[1] > latest || m[1] == latest && n > number {
+			latest, number, copyPath = m[1], n, filepath.Join(dir, file.Name())
+		}
+	}
+	return copyPath
+}
+
 func LegacyManifestPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "mcpscope", "manifest.json")
@@ -281,6 +309,38 @@ func HidePrivate(state string) {
 	}
 }
 
+// KeepPrivate closes the folders of MCPScope for everybody but their owner, also those that were there before with
+// other rights. A folder behind a link belongs to the person, and so does the home folder: they stay as they are.
+func KeepPrivate(stateDir string) {
+	dir, err := filepath.Abs(stateDir)
+	if err != nil || dir == filepath.Dir(dir) {
+		return
+	}
+	home, _ := os.UserHomeDir()
+	checkDir, checkHome := dir, home
+	if real, e := filepath.EvalSymlinks(filepath.Dir(dir)); e == nil {
+		checkDir = filepath.Join(real, filepath.Base(dir))
+	}
+	if real, e := filepath.EvalSymlinks(home); e == nil {
+		checkHome = real
+	}
+	if to, e := filepath.Rel(checkDir, checkHome); checkHome != "" && e == nil && !strings.HasPrefix(to, "..") {
+		return
+	}
+	for _, path := range []string{dir, VaultDir(dir), RunDir(dir), filepath.Join(dir, "state"), BackupsDir(dir), LogsDir(dir)} {
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.IsDir() {
+			if path == dir {
+				return
+			}
+			continue
+		}
+		if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+			_ = os.Chmod(path, mode&^0o077) // it works also when this fails, as in the sandbox of an agent
+		}
+	}
+}
+
 func LocalTokenPath(stateDir string) string { return filepath.Join(RunDir(stateDir), "local.token") }
 
 func tokenPath(stateDir, explicitPath string) (string, error) {
@@ -316,6 +376,9 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 
 // EnsureLocalToken returns the local token, and makes one when there is none.
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
+	if explicitPath == "" {
+		KeepPrivate(stateDir)
+	}
 	var b [32]byte
 	rand.Read(b[:])
 	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
@@ -420,6 +483,10 @@ func WithLock(path string, fn func() error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create manifest lock dir %s: %w", dir, err)
 	}
+	if dir == filepath.Clean(DefaultHomeDir()) { // the settings can also be in a folder of the person
+		KeepPrivate(dir)
+		KeepPrivate(DefaultStateDir())
+	}
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open manifest lock: %w", err)
@@ -430,6 +497,16 @@ func WithLock(path string, fn func() error) error {
 	}
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 	return fn()
+}
+
+// Locked reports whether somebody changes the settings right now. It does not wait for them.
+func Locked(path string) bool {
+	f, err := os.Open(path + ".lock")
+	if err != nil {
+		return false
+	}
+	defer f.Close() // that also lets go of the lock
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
 // waitForLock says when it takes long. A command that stands still without a word looks broken,

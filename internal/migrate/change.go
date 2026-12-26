@@ -328,14 +328,7 @@ func (c *change) rollback() error {
 	}
 	slices.Reverse(items) // the settings go back last
 	slices.SortStableFunc(items, foldersFirst)
-	steps := []func() error{func() error { // the files that come back can have the access token
-		for _, item := range items {
-			if item.Kind == "exclude" {
-				_ = c.options().AddExcludeLines(item.OriginalPath, namesIn(item.Removed)...) // an error comes again below
-			}
-		}
-		return nil
-	}}
+	var steps []func() error
 	reasons := make([]error, len(items))
 	for i, item := range items {
 		steps = append(steps, func() error { reasons[i] = c.goBack(item); return nil })
@@ -346,16 +339,22 @@ func (c *change) rollback() error {
 	var left []string
 	again := ""
 	for i, item := range items {
-		was, met := c.first[item.OriginalPath]
-		if !met {
-			was = *item
-		}
+		was := c.asSaved(item)
 		if was.isBack(c.bundle) { // then an error in between does not matter
 			continue
 		}
 		note := renderer.Tilde(item.OriginalPath) + ": " + errOthers.Error() + ", so it stays as it is now"
-		if reason := reasons[i]; reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal) {
+		reason, hidden := reasons[i], c.stillHidden(item)
+		switch {
+		case reason != nil && !errors.Is(reason, errOthers) && !errors.Is(reason, errNoGlobal):
 			note = renderer.FileError(item.OriginalPath, reason).Error()
+		case len(hidden) == 1:
+			note = renderer.Tilde(item.OriginalPath) + " still hides temporary files from Git"
+		case len(hidden) > 1:
+			note = renderer.Tilde(item.OriginalPath) + " still hides " + inWords(hidden[1:]) + " from Git"
+		}
+		if c.keepsToken(item) {
+			note += ". The entries of MCPScope and its access token are still in it"
 		}
 		if rel := was.target().SnapshotRel; rel != "" {
 			note += ". What was there before is in " + renderer.Tilde(filepath.Join(c.bundle, rel))
@@ -370,6 +369,50 @@ func (c *change) rollback() error {
 	return fmt.Errorf("not everything is as it was before the change:\n  %s%s", strings.Join(left, "\n  "), again)
 }
 
+// asSaved returns an item as it was before somebody else worked there too.
+func (c *change) asSaved(item *BackedUpItem) *BackedUpItem {
+	if was, met := c.first[item.OriginalPath]; met {
+		return &was
+	}
+	return item
+}
+
+// keepsToken reports whether the access token of MCPScope came into a config file with the change and is still in it.
+func (c *change) keepsToken(item *BackedUpItem) bool {
+	_, saved, now, err := c.asSaved(item).around(c.bundle)
+	return err == nil && renderer.HasToken(now) && !renderer.HasToken(saved)
+}
+
+// stillHidden returns the lines of an exclude file that have to stay when the change goes back, because they hide a file
+// that did not go back. Then the first one is that for temporary files.
+func (c *change) stillHidden(exclude *BackedUpItem) (lines []string) {
+	if exclude.Kind != "exclude" {
+		return nil
+	}
+	var folders []string
+	for i := range c.Items {
+		item := &c.Items[i]
+		if item.Kind != "repo_stub" {
+			continue
+		}
+		dir := item.folder()
+		path, line, err := renderer.ExcludeFile(dir, item.Vendor)
+		if err != nil || path != exclude.OriginalPath {
+			continue
+		}
+		if !slices.Contains(folders, dir) {
+			folders = append(folders, dir)
+		}
+		if c.keepsToken(item) && !slices.Contains(lines, line) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 0 || slices.ContainsFunc(folders, renderer.NeedsTempLine) {
+		lines = append([]string{renderer.TempLine}, lines...)
+	}
+	return lines
+}
+
 // foldersFirst is the order in which things go back. Folders and links come first, because files belong
 // into them. While a link stands where a folder was, a file would go to the owner of another folder.
 func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
@@ -377,6 +420,10 @@ func foldersFirst(a, b *BackedUpItem) int { return a.rank() - b.rank() }
 func (item *BackedUpItem) rank() int {
 	_, err := os.Readlink(item.OriginalPath)
 	switch {
+	case item.Kind == "manifest":
+		return 2
+	case item.Kind == "exclude": // only after we know which files could go back
+		return 1
 	case item.EntryType == "dir":
 		return -2
 	case item.EntryType == "symlink", err == nil:
@@ -406,7 +453,18 @@ func (c *change) goBack(item *BackedUpItem) error {
 	case saved.RealDir != "" && realPath(filepath.Dir(saved.OriginalPath)) != saved.RealDir:
 		return errors.New("its folder is a link to another one now")
 	case isFile(saved) && isFile(&now):
-		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) { return item.without(c.bundle, now) })
+		if hidden := c.stillHidden(item); len(hidden) > 0 { // its files had their turn before
+			part := *item
+			part.Added = slices.DeleteFunc(slices.Clone(item.Added), func(e EntryRef) bool { return slices.Contains(hidden, e.Name) })
+			part.AfterSHA256, item = mixed, &part
+		}
+		err := c.editFile(saved.OriginalPath, os.FileMode(saved.Mode), func(now []byte) ([]byte, error) {
+			text, _, err := item.without(c.bundle, now)
+			if err == nil {
+				err = item.hide(c.options(), text)
+			}
+			return text, err
+		})
 		saved.removeFolders()
 		return err
 	case !isLeft(item.AfterSHA256, now):

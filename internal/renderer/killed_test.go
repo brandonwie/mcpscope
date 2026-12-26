@@ -222,6 +222,7 @@ func TestKilledWhenALinkIsGone(t *testing.T) {
 			"an empty folder": func(r *sharedRepo) { // it came before the file
 				r.must(os.Mkdir(filepath.Join(r.dir, tc.link), 0o755))
 			},
+			"no folder around it": func(r *sharedRepo) { runGit(r.t, r.dir, "clean", "-fdq") },
 			"the owner put the link back, and took it away again": func(r *sharedRepo) {
 				r.link(filepath.Join(r.home, "dotfiles"), tc.link)
 				if rep, err := Render(r.m, Options{EnsureExclude: true}); err != nil || r.about(rep, tc.link).Status != "refused_foreign" {

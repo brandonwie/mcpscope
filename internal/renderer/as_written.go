@@ -12,9 +12,37 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/scanner"
 )
 
 var plainToken = regexp.MustCompile(`^Bearer [\w.~+/=-]+$`)
+
+// starts reports whether an agent starts a server itself through an entry that somebody changed: the command is still the one
+// that MCPScope wrote. With another command it is a server of the owner.
+func (r *reconciler) starts(v, wt, name string, value any) bool {
+	srv, known := r.m.Servers[name]
+	if !known {
+		return false
+	}
+	both := scanner.ExtractJSONServerMap(map[string]any{"now": value, "ours": decodeEntry(encode(r.entry(wt, v, name, srv)))})
+	return len(both) == 2 && !both[0].Disabled && both[0].Command != "" && both[0].Command == both[1].Command && slices.Equal(both[0].Args, both[1].Args)
+}
+
+// stay names such entries in the report. rec keeps them in mind, so that each Render and the disconnect can say it until
+// somebody takes them out. was is what the receipt knew before.
+func (r *reconciler) stay(v, path string, names []string, rec *receipt, was map[string]string) {
+	if len(names) == 0 {
+		return
+	}
+	if rec.Servers == nil {
+		rec.Servers = map[string]string{}
+	}
+	for _, name := range names {
+		rec.Servers[name] = cmp.Or(was[name], digest(nil)) // no entry has this hash, so it still counts as changed
+	}
+	r.report.Actions = append(r.report.Actions, Action{Repo: r.slug, Vendor: v, Path: path, Status: "kept", Starts: true,
+		Detail: "kept " + entryList(names) + ", because somebody changed " + itOrThem(names) + ", and the agent still starts " + itOrThem(names) + ". Take " + itOrThem(names) + " out by hand"})
+}
 
 // asWritten reports whether an entry is to the last value what MCPScope writes for a server. One that leads to MCPScope can
 // be for another repository or another folder, have an earlier access token, or start the tool from another place. It

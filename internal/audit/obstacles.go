@@ -135,9 +135,26 @@ func (f *folder) block(reason string) {
 // cannotHide says that MCPScope may not write the lines that hide its files from Git, or "". A connected folder has them.
 func (f *folder) cannotHide(dir string) string {
 	path, line, err := renderer.ExcludeFile(dir, "claude")
+	if err != nil || f.InManifest {
+		return ""
+	}
+	if outside := renderer.LeadsOut(path); outside != "" {
+		var agents []string
+		for _, agent := range renderer.Agents {
+			if slices.Contains(f.agents(), agent) && !(agent == "claude" && f.repo.ClaudeLocalFallback) && f.shared[agent] == "" {
+				agents = append(agents, agent)
+			}
+		}
+		need := renderer.UnhiddenByGit(dir, agents)
+		if len(need) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%s leads out of the Git folder to %s, and MCPScope does not change that file. Add these lines to it or to .gitignore yourself: %s.",
+			words.Path(path), words.Path(outside), words.List(append([]string{renderer.TempLine}, need...)))
+	}
 	text, _ := os.ReadFile(path)
 	open := renderer.OpenFolder(path)
-	if err != nil || f.InManifest || open == "" || renderer.WithLines(string(text), line) == string(text) {
+	if open == "" || renderer.WithLines(string(text), line) == string(text) {
 		return ""
 	}
 	return fmt.Sprintf("MCPScope may not write into %s, where it hides its files from Git. Allow it with: `%s`.", words.Path(path), open)
@@ -223,7 +240,7 @@ func (f *folder) connectInstead() string {
 	main, inRoot := words.Path(f.MainWorktree), f.inGitRoot()
 	slug, repo := connectedAt(f.m, f.MainWorktree)
 	bare := ""
-	if f.GitRoot == "" {
+	if f.GitRoot == "" && f.borrowed() == "" {
 		bare, _ = renderer.BareRepository(f.m, f.RepoPath)
 	}
 	switch {
@@ -231,6 +248,8 @@ func (f *folder) connectInstead() string {
 		return "This folder is " + bare + "."
 	case scanner.HoldsHome(f.RepoPath):
 		return "This is your home folder. Its settings belong to all your projects."
+	case f.GitRoot == "" && f.borrowed() != "":
+		return "This folder is not a repository of its own. " + f.borrowed()
 	case f.GitRoot == "" && f.lostRepository() != "":
 		return "This folder belongs to a repository that is not in its old place any more. " + f.lostRepository()
 	case f.GitRoot == "":
@@ -252,6 +271,15 @@ func (f *folder) connectInstead() string {
 }
 
 func (f *folder) inGitRoot() bool { return f.GitRoot == f.RepoPath }
+
+// borrowed says to which repository the folder leads whose .git is not its own, and what to do, or "".
+func (f *folder) borrowed() string {
+	var other *gitrepo.Borrowed
+	if _, err := gitrepo.Locate(f.RepoPath); !errors.As(err, &other) {
+		return ""
+	}
+	return fmt.Sprintf("Its .git leads into the Git folder of %s, and MCPScope does not write into another repository. To connect this folder itself, remove its .git and run `git init` there.", words.Path(other.Folder))
+}
 
 // lostRepository says how to bring a worktree back whose repository somebody moved, or "".
 func (f *folder) lostRepository() string { return renderer.LostRepository(f.RepoPath) }

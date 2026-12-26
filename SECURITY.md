@@ -101,8 +101,9 @@ There is no telemetry, no update check and no MCPScope account.
   `.git/info/exclude`, so Git does not add them. A line there also hides
   `.mcpscope-*.tmp`, the files that are not finished yet. A file that Git tracks is left
   alone, and so is one that is also the global config of an agent.
-  Your own entries stay, unless you let MCPScope replace them. The service also updates
-  these files by itself, for example in a new worktree.
+  Your own entries stay, unless you let MCPScope replace them. Those come back when you
+  disconnect with `--clean`. The service also updates these files by itself, for example in
+  a new worktree.
 - **In your home folder:** the link `~/.local/bin/mcpscope` and, if you turn it on, the
   background service. It starts at each login, and again each time it ends. Its file is
   `~/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist`, or on Linux
@@ -123,7 +124,11 @@ Git replaces and deletes a file that it ignores without a question. A pull, a ch
 the end of a worktree is enough. So when you have servers of your own in one of these
 files, `mcpscope adopt` tells you. If Git takes them away, MCPScope puts a copy into a
 backup, `mcpscope render`, `doctor` and `audit` name them, and
-`mcpscope restore <backup-id>` puts them back.
+`mcpscope restore <backup-id>` puts them back. After a disconnect without `--clean` the
+files stay hidden from Git, so it makes that copy right away.
+
+`mcpscope backups delete --older-than 30d` leaves a backup that has the only copy of a
+server of yours. `mcpscope backups` names those too.
 
 ## What it cannot do for you
 
@@ -137,13 +142,20 @@ backup, `mcpscope render`, `doctor` and `audit` name them, and
 
 ## Remove it
 
-First quit the Mac app, and take back the changes that replaced or removed your own
-entries. Then stop the background service, disconnect each repository, and delete the
-data, the program and the view settings of the Mac app:
+First quit the Mac app. Then stop the background service and disconnect each repository.
+That puts your own servers back that a connect had replaced, and it names those that only
+a backup has, with the command that brings them back:
 
 ```sh
 mcpscope service uninstall
 mcpscope remove-repo web-app --clean
+mcpscope backups
+```
+
+The backups are in `~/.mcpscope` too. So go on when no backup has a server that you still
+need, and delete the data, the program and the view settings of the Mac app:
+
+```sh
 rm -rf ~/.mcpscope ~/.local/bin/mcpscope /Applications/MCPScope.app
 defaults delete dev.brandonwie.mcpscope
 ```

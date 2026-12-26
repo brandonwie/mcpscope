@@ -834,6 +834,24 @@ func TestSyncWithoutItsOwnFiles(t *testing.T) {
 	}
 }
 
+// A pull of the dotfiles can bring a repository into the settings, and then the service is the one that hides the files of
+// the owner from Git. No command ran that could say it, so the activity does. It says it once.
+func TestTheActivityNamesWhatGitCanReplace(t *testing.T) {
+	folder := realRepo(t)[0]
+	own := filepath.Join(folder, ".mcp.json")
+	noErr(t, os.WriteFile(own, []byte(`{"mcpServers": {"postgres-local": {"command": "postgres-mcp"}}}`), 0o600))
+	d, _ := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, watched(folder))
+	d.refreshFolders()
+	for range 2 {
+		d.syncWorktrees(map[string]*repoSync{})
+	}
+	news := syncNews(d, "web-app")
+	want := "2 attachment(s) updated. " + renderer.Tilde(folder) + ": from now on Git can replace or delete " + renderer.Tilde(own) + " without a question,"
+	if len(news) != 1 || !strings.HasPrefix(news[0].Tool, want) || news[0].Error != "" {
+		t.Errorf("%+v\nwant %q", news, want)
+	}
+}
+
 // Whoever reads a folder on a network drive that is gone waits for good. A pipe that nobody
 // writes to does the same. Everything else must go on, also the files and the changes of the
 // other repositories.

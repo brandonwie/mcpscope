@@ -65,6 +65,7 @@ type BackupRecord struct {
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
 	KeysRel       string         `json:"keys_rel,omitempty"`   // of kind remove, and of the restore of one: the keys of that server, encrypted
+	Ahead         bool           `json:"ahead,omitempty"`      // of kind lost: a disconnect made it, while the files still had these servers
 	GitFolder     string         `json:"git_folder,omitempty"` // of kind lost, and of the restore of one: the one that the folders of the repository share. Of others, the exclude file tells
 	CreatedAt     string         `json:"created_at"`
 	RepoSlug      string         `json:"repo_slug"`
@@ -162,7 +163,7 @@ func describe(path string) (item BackedUpItem, raw []byte, err error) {
 		item.SymlinkTarget, err = os.Readlink(path)
 	case fi.IsDir():
 		item.EntryType = "dir"
-		item.SHA256, err = treeDigest(path)
+		item.SHA256, err = renderer.TreeDigest(path)
 	case fi.Mode().IsRegular():
 		item.EntryType = "file"
 		raw, err = os.ReadFile(path)
@@ -472,37 +473,6 @@ func copyDirPrivate(src, dst string) error {
 	})
 }
 
-// treeDigest is the sum of a whole folder. The paths in it that are left out do not count.
-func treeDigest(root string, without ...string) (string, error) {
-	h := sha256.New()
-	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil || slices.Contains(without, rel) {
-			return err
-		}
-		var data []byte
-		switch {
-		case fi.Mode().IsRegular():
-			data, err = os.ReadFile(p)
-		case fi.Mode()&os.ModeSymlink != 0:
-			var t string
-			t, err = os.Readlink(p)
-			data = []byte(t)
-		case !fi.IsDir():
-			return fmt.Errorf("unsupported file %s", p)
-		}
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(h, "%q %d %x\n", rel, fi.Mode().Type(), sha256.Sum256(data))
-		return nil
-	})
-	return hex.EncodeToString(h.Sum(nil)), err
-}
-
 func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 	items := []BackedUpItem{}
 	for _, it := range rec.Items {
@@ -520,7 +490,7 @@ func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 func verifySnapshots(bundleDir string, items []BackedUpItem) error {
 	for _, item := range items {
 		if item.EntryType == "dir" && item.SHA256 != "" {
-			sum, err := treeDigest(filepath.Join(bundleDir, item.SnapshotRel))
+			sum, err := renderer.TreeDigest(filepath.Join(bundleDir, item.SnapshotRel))
 			if err != nil || sum != item.SHA256 {
 				return fmt.Errorf("directory snapshot checksum mismatch for %s", item.OriginalPath)
 			}

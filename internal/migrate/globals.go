@@ -42,6 +42,14 @@ type EntryRef struct {
 
 func (e EntryRef) key() string { return strings.Join(append(slices.Clone(e.Object), e.Name), "\x00") }
 
+// folder returns the folder that an entry in Claude Code's own settings is for, or "".
+func (e EntryRef) folder() string {
+	if len(e.Object) > 1 && e.Object[0] == "projects" {
+		return e.Object[1]
+	}
+	return ""
+}
+
 func (e EntryRef) is(o EntryRef) bool { return e.key() == o.key() && e.SHA256 == o.SHA256 }
 
 // takenEntries are the entries that a change took out of a config file, or put into it.
@@ -53,6 +61,12 @@ func (t takenEntries) any() bool { return len(t.removed)+len(t.added) > 0 }
 type globalEntry struct {
 	EntryRef
 	text string
+}
+
+// is reports whether a backup means this entry. Those of the preview of 0.4 have a digest that counts the order of the keys.
+func (e globalEntry) is(saved EntryRef) bool {
+	var compact bytes.Buffer
+	return e.EntryRef.is(saved) || e.key() == saved.key() && json.Compact(&compact, []byte(e.text)) == nil && digest(compact.Bytes()) == saved.SHA256
 }
 
 // globalConfig is the text of a config file, seen as groups of entries.
@@ -82,6 +96,9 @@ func (f configFile) parse(raw []byte) (g *globalConfig, err error) {
 
 func (g *globalConfig) bytes() []byte {
 	if g.doc == nil {
+		if rest, bom := strings.CutPrefix(g.toml, scanner.ByteOrderMark); bom {
+			return []byte(scanner.ByteOrderMark + g.marks + rest)
+		}
 		return []byte(g.marks + g.toml)
 	}
 	return g.doc.Bytes()
@@ -107,7 +124,7 @@ func (g *globalConfig) entries() []globalEntry {
 	add := func(doc *renderer.JSONDoc, object []string, below ...string) {
 		names, values, _ := doc.Entries(below...)
 		for _, name := range names {
-			if len(object) == 0 && slices.Contains(serverGroups, name) {
+			if len(object) == 0 && slices.Contains(serverGroups, name) || slices.Equal(object, []string{"mcp"}) && !scanner.OpenCodeServer(name) {
 				continue
 			}
 			out = append(out, globalEntry{EntryRef{object, name, entrySum(values[name])}, string(values[name])})
@@ -118,8 +135,9 @@ func (g *globalConfig) entries() []globalEntry {
 	}
 	add(g.doc, []string{"mcpServers"}, "mcpServers")
 	add(g.doc, []string{"servers"}, "servers")
-	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers") // OpenCode, in a repository
-	folders, settings, _ := g.doc.Entries("projects")        // Claude Code's own entries for a folder
+	add(g.doc, []string{"mcp"}, "mcp") // OpenCode, in a repository: see scanner.OpenCodeServer
+	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers")
+	folders, settings, _ := g.doc.Entries("projects") // Claude Code's own entries for a folder
 	for _, dir := range folders {
 		if doc, err := renderer.ParseJSON(settings[dir]); err == nil {
 			add(doc, []string{"projects", dir, "mcpServers"}, "mcpServers")
@@ -159,7 +177,7 @@ func (g *globalConfig) covers(e EntryRef) bool {
 	}
 	doc := *g.doc
 	for doc.Drop(e.Object, e.Name) {
-		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && entrySum(values[e.Name]) == e.SHA256 {
+		if _, values, _ := doc.Entries(e.Object...); values[e.Name] != nil && (globalEntry{EntryRef{e.Object, e.Name, entrySum(values[e.Name])}, string(values[e.Name])}).is(e) {
 			return true
 		}
 	}
@@ -329,10 +347,10 @@ func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte
 		there, ok := is[e.key()]
 		switch _, had := was[e.key()]; {
 		case !ok, old.covers(e): // it only looks as if it came, because the change took out the one below it
-		case there.SHA256 != e.SHA256 && g.twice(e):
+		case !there.is(e) && g.twice(e):
 			notes = append(notes, fmt.Sprintf("%s: %s.", renderer.Tilde(f.path), renderer.TwiceReason([]string{e.Name})))
-		case there.SHA256 != e.SHA256 && had: // the next loop says it
-		case there.SHA256 != e.SHA256:
+		case !there.is(e) && had: // the next loop says it
+		case !there.is(e):
 			notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(f.path)))
 		default:
 			if err := g.drop(e); err != nil {
@@ -370,7 +388,7 @@ func (f configFile) replayed(saved []byte, taken takenEntries, now map[string]gl
 		_ = g.drop(e)
 	}
 	for _, e := range taken.added {
-		if there := now[e.key()]; there.SHA256 == e.SHA256 {
+		if there := now[e.key()]; there.is(e) {
 			_ = g.put(there, nil)
 		}
 	}

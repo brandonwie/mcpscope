@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -35,6 +36,7 @@ type sharedJSON struct {
 	target    string                     // where that link of the owner leads
 	whole     bool                       // an old version wrote everything except passed
 	unknown   bool                       // MCPScope wrote into the file, and no receipt tells what
+	moves     bool                       // the entries have another place now, and there is no backup of what somebody changed in them
 	passed    map[string]json.RawMessage // see receipt.Passthrough
 	extra     map[string]json.RawMessage // entries of a plugin that this file replaces
 	effect    string                     // what else goes away, for the report
@@ -71,6 +73,16 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	// Somebody copied the file, or the receipts are gone.
 	t.unknown = rec.SHA == "" && (traced(t.vendor, t.path, old) || r.forgot(t.vendor) && r.traces)
 	plan := r.planEntries(t, rec, old, names, entries, desired, doc.Twice(t.object...))
+	if t.vendor == "opencode" {
+		for name, text := range oldForm(doc) {
+			plan.others[name] = text
+			id := strings.TrimPrefix(name, direct)
+			if _, there := entries[id]; !there && desired[id] != nil && !r.Takeover { // else OpenCode does not use this one
+				plan.foreign = append(plan.foreign, id)
+			}
+		}
+		slices.Sort(plan.foreign)
+	}
 	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
 	case b3 && !r.Takeover && !r.clean:
@@ -78,9 +90,9 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	case len(plan.twice) > 0:
 		return r.refuse(t.vendor, t.path, "refused_foreign", TwiceReason(plan.twice), "")
 	case len(plan.changed) > 0:
-		return r.refuse(t.vendor, t.path, "refused_drift", changedReason(plan.changed), r.takeoverCommand())
+		return r.refuseEntries(t.vendor, t.wt, t.path, "refused_drift", plan.changed, decodeEntry(entries[manifest.GatewayServerName]))
 	case len(plan.foreign) > 0:
-		return r.refuse(t.vendor, t.path, "refused_foreign", foreignReason(plan.foreign), r.takeoverCommand())
+		return r.refuseEntries(t.vendor, t.wt, t.path, "refused_foreign", plan.foreign, decodeEntry(entries[manifest.GatewayServerName]))
 	}
 
 	if old == nil && t.first[0] != "" {
@@ -129,12 +141,17 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	return r.applyShared(t, old, next, rec, plan, desired)
 }
 
+// settings reports whether this file is Claude Code's own settings, which hold entries for many folders.
+func (t sharedJSON) settings() bool { return t.marker == "projects.mcpServers" }
+
 func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, plan entryPlan, desired map[string]any) error {
 	rec.Marker = t.marker
-	if !t.removable { // Claude Code's own settings, with the entries of many folders
+	if t.settings() {
 		rec.Folder = t.wt
 	}
+	was := rec.Servers
 	rec.Servers = map[string]string{}
+	r.stay(t.vendor, t.path, plan.stays, &rec, was)
 	for name, value := range desired {
 		if !slices.Contains(plan.equal, name) {
 			rec.Servers[name] = entryHash(value)
@@ -161,7 +178,7 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect, r.offNote(plan.taken))); err != nil {
 		return err
 	}
-	if len(desired) == 0 && !t.removable {
+	if len(desired)+len(plan.stays) == 0 && !t.removable {
 		delete(r.files, t.key) // nothing of MCPScope is left in the settings
 	}
 	if len(plan.unsure) > 0 {
@@ -174,11 +191,15 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 }
 
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when
-// entries of MCPScope stay there.
+// entries of MCPScope stay there, unless the file still has the access token.
 func (r *reconciler) leaveText(t sharedJSON, text []byte, reason string) error {
 	if r.clean {
 		if !ownText.Match(text) {
-			return nil
+			var dir string
+			if t.settings() {
+				dir = t.wt
+			}
+			return r.tokenLeft(t.vendor, t.path, text, dir)
 		}
 		reason += ", so the entries of MCPScope stay in it"
 	}
@@ -197,6 +218,7 @@ type entryPlan struct {
 	twice     []string                   // the same, and the name is there twice
 	both      []string                   // no more needed, but the name is there twice, and MCPScope did not write the last one
 	kept      []string                   // once MCPScope's own, now somebody else's
+	stays     []string                   // MCPScope's own, but somebody changed them, and no more needed: see starts
 	taken     []string                   // the owner's, and a takeover takes them out
 	equal     []string                   // somebody else's, and just what MCPScope would write
 	unsure    []string                   // the same while cleaning, when nothing tells whose they are
@@ -217,6 +239,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			if mine = author != theirs || r.Takeover; !mine {
 				plan.equal = append(plan.equal, name)
 			}
+		case t.moves && author != ours && leadsHere(value):
+			plan.changed = append(plan.changed, name)
 		case author != ours && slices.Contains(twice, name) && (wanted || r.Takeover && served[name]):
 			plan.twice = append(plan.twice, name)
 		case author == ours, r.Takeover && served[name], r.clean && leadsHere(value):
@@ -241,6 +265,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			plan.changed = append(plan.changed, name)
 		case slices.Contains(twice, name):
 			plan.both = append(plan.both, name)
+		case r.starts(t.vendor, t.wt, name, value):
+			plan.stays = append(plan.stays, name)
 		default:
 			plan.kept = append(plan.kept, name)
 		}
@@ -277,11 +303,12 @@ const (
 
 // author tells who wrote an entry. old is the text of the file.
 func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, now fileEntry) author {
+	asWritten := func() bool { return !now.noted && r.asWritten(t.vendor, t.wt, name, now.value) }
 	if hash, known := rec.Servers[name]; known {
 		if slices.Contains(now.hashes, hash) {
 			return ours
 		}
-		if !r.asWritten(t.vendor, t.wt, name, now.value) {
+		if !asWritten() {
 			return changed
 		}
 		r.second = r.second || r.fromAnother(now.value)
@@ -302,7 +329,7 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 	switch {
 	case !here && !wrote:
 		return theirs
-	case r.asWritten(t.vendor, t.wt, name, now.value):
+	case asWritten():
 		return ours
 	case here || r.served(t.vendor)[name]:
 		return changed

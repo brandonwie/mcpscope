@@ -37,10 +37,14 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			continue
 		}
 		remove := func() error {
+			bundle := filepath.Join(backupsRoot(stateDir), id)
+			if openNote(filepath.Join(bundle, notesFile)) != nil { // without it, nobody finds what this change left: see stoppedIn
+				renderer.RemoveTemps(renderer.Options{StateDir: stateDir})
+			}
 			if err := rememberMove(stateDir, records[id]); err != nil {
 				return err
 			}
-			return deleteBundle(filepath.Join(backupsRoot(stateDir), id))
+			return deleteBundle(bundle)
 		}
 		if _, gone := os.Stat(filepath.Dir(locks[id])); gone != nil { // to lock creates the folder
 			err = remove()
@@ -53,6 +57,50 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 		deleted = append(deleted, id)
 	}
 	return deleted, nil
+}
+
+// OnlyCopies says by the ID of a backup what the owner has nowhere else: what MCPScope replaced, and what Git took. When
+// two backups have it, the newer one counts. Who deletes old backups does not know that, so it has to stay.
+func OnlyCopies(stateDir string) (only map[string][]string, err error) {
+	if stateDir == "" {
+		stateDir = manifest.DefaultStateDir()
+	}
+	list, err := ListBackups(stateDir)
+	only, seen := map[string][]string{}, map[string]bool{}
+	add := func(id, name string) {
+		if !seen[name] {
+			seen[name], only[id] = true, append(only[id], name)
+		}
+	}
+	for _, rec := range list {
+		if rec.RestoredAt != "" && rec.Finished() && !rec.Ahead {
+			continue
+		}
+		if rec.Kind == "lost" {
+			for _, f := range rec.stillLost() {
+				for _, server := range f.Servers {
+					add(rec.ID, "the server "+server+" in "+renderer.Tilde(f.Path))
+				}
+			}
+			continue
+		}
+		r, err := newRestoration(stateDir, rec.ID)
+		if err != nil {
+			continue // it is about the folders of version 0.2
+		}
+		for i := range r.rec.Items {
+			if item := &r.rec.Items[i]; item.lostSome() || !rec.Finished() {
+				took, others, _ := r.lost(item) // a restore says it when nobody can read the copy
+				if !rec.Finished() {            // it does not bring these back, and it says where they are: see nameGone
+					took = append(took, others...)
+				}
+				for _, name := range took {
+					add(rec.ID, name)
+				}
+			}
+		}
+	}
+	return only, err
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that

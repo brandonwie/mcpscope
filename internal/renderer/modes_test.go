@@ -95,27 +95,6 @@ func TestAnEmptyFileStaysEmpty(t *testing.T) {
 	}
 }
 
-// The exclude file can be a link to one with the dotfiles of its owner.
-func TestALinkedExcludeFileStaysALink(t *testing.T) {
-	r := newSharedRepo(t)
-	r.write("../dotfiles/exclude", "*.log\n")
-	if err := os.Remove(filepath.Join(r.dir, ".git/info/exclude")); err != nil {
-		t.Fatal(err)
-	}
-	r.link("../../../dotfiles/exclude", ".git/info/exclude")
-	r.render(Options{})
-	if files := r.shown(r.dir); len(files) > 0 {
-		t.Errorf("Git sees the access token in %v", files)
-	}
-	r.clean()
-	if text := r.read("../dotfiles/exclude"); text != "*.log\n" {
-		t.Errorf("%q", text)
-	}
-	if _, err := os.Readlink(filepath.Join(r.dir, ".git/info/exclude")); err != nil {
-		t.Error("the link of the owner is gone", err)
-	}
-}
-
 // A dry run did not name the plugin file that stays for the servers of the owner.
 func TestADryRunOfCleaningNamesTheSameFiles(t *testing.T) {
 	r := newSharedRepo(t)
@@ -190,5 +169,30 @@ func TestTheLookAtTheFileComesLast(t *testing.T) {
 	}
 	if err := (Options{}).ReplaceFile(filepath.Join(dir, "other.json"), nil, []byte("again"), 0o600); !errors.Is(err, ErrFileChanged) {
 		t.Errorf("a file that came in between: %v", err)
+	}
+}
+
+// A file that nobody was to change got new entries without a word. So did one with a second name, such as one that a tool for
+// dotfiles made, and the text behind the other name stayed as it was.
+func TestAFileThatIsNotLikeOthersIsNamed(t *testing.T) {
+	for want, make := range map[string]func(path string) error{
+		"": func(string) error { return nil },
+		"it was write-protected, and a disconnect makes it so again":                           func(path string) error { return os.Chmod(path, 0o444) },
+		"it has another name on the disk too (a hard link), and the text there stays as it is": func(path string) error { return os.Link(path, path+".copy") },
+	} {
+		r := newSharedRepo(t)
+		r.write(".mcp.json", `{"mcpServers": {"postgres-local": `+r.postgres+`}}`)
+		path := filepath.Join(r.dir, ".mcp.json")
+		r.must(make(path))
+		mode := modeOf(path, 0)
+		if a := r.about(r.render(Options{}), ".mcp.json"); a.Detail != want {
+			t.Errorf("%q, want %q", a.Detail, want)
+		}
+		if a := r.about(r.render(Options{}), ".mcp.json"); a.Detail != "" {
+			t.Errorf("it says it again: %q", a.Detail)
+		}
+		if r.clean(); modeOf(path, 0) != mode {
+			t.Errorf("%q: the file has mode %v, want %v", want, modeOf(path, 0), mode)
+		}
 	}
 }

@@ -113,6 +113,7 @@ type restoration struct {
 	guessed bool                // the backup does not say what the change did
 	inPlace []string            // paths that have what the backup has
 	notes   map[string]string   // sentences for the report, by path
+	tokens  []renderer.Action   // about files that the cleaning left with the access token in them
 	covered []string            // later work in a place that is a link again: only the undo has it
 	toMain  *handBack           // of a worktree whose entry goes away
 	changed map[string]string   // what somebody had changed in the entries of MCPScope, by path
@@ -233,6 +234,11 @@ func (r *restoration) run() error {
 	}
 	r.planRepos()
 	renderer.RemoveTemps(renderer.Options{StateDir: r.state}, r.folders...) // else they look like files of the owner
+	var seen []func() string
+	for _, repo := range r.repos {
+		m, slug := r.goal(repo)
+		seen = append(seen, renderer.WatchOwn(m, slug, renderer.Options{StateDir: r.state}))
+	}
 	r.planFiles()
 	if r.toMain = (&handBack{}); r.rec.RepoPath != "" && r.next != nil {
 		r.toMain = newHandBack(r.next, r.repos[0].slug, realPath(r.rec.RepoPath), r.repos[0].folders, renderer.Options{StateDir: r.state})
@@ -253,6 +259,7 @@ func (r *restoration) run() error {
 		_, err := os.Lstat(path)
 		return err == nil // the saved file took its place
 	})
+	r.nameTokens()
 	for _, path := range sortedKeys(r.notes) {
 		r.skip("%s", r.notes[path])
 	}
@@ -260,6 +267,11 @@ func (r *restoration) run() error {
 	r.nameGone()
 	r.nameLater()
 	r.nameLost()
+	for n, repo := range r.repos {
+		if note := seen[n](); note != "" && r.rec.Finished() { // else his files are as he knows them
+			r.skip("%s: %s.", renderer.Tilde(repoFolder(repo.settings.Repos[repo.slug])), note)
+		}
+	}
 	return nil
 }
 
@@ -323,6 +335,7 @@ func (r *restoration) capture(c *change) error {
 			if err := c.save(item.Kind, item.Vendor, item.OriginalPath); err != nil {
 				return err
 			}
+			c.at(item.OriginalPath).Moved = item.Moved // else a restore of this restore takes it for the settings of all work
 		}
 	}
 	for _, item := range r.files {
@@ -372,6 +385,15 @@ func (r *restoration) took(path string) []EntryRef {
 		return item.Removed
 	}
 	return nil
+}
+
+// goal returns the settings with which the files of a repository come back, and its name there. The entry of now can have
+// fewer agents.
+func (r *restoration) goal(repo restoredRepo) (m *manifest.Manifest, slug string) {
+	if repo.entry != "" {
+		return r.next, repo.entry
+	}
+	return repo.settings, repo.slug
 }
 
 // planRepos finds the repositories whose files go back. A connect, a disconnect and their undo
@@ -506,13 +528,65 @@ func withRepair(note, command string) string {
 // only the rest is missing: whether the entries of MCPScope are still in it, and the command that helps.
 func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 	const still = " The entries of MCPScope are still in it."
-	note, said := r.notes[a.Path]
-	if !said {
+	if a.TokenStays() {
+		r.tokens = append(r.tokens, a)
+		return
+	}
+	about := a.Path
+	for path := range r.globals {
+		if realPath(path) == a.Path { // the owner has a link there
+			about = path
+		}
+	}
+	note, said := r.notes[about]
+	if !said || a.Exposed { // that Git shares the access token counts more
 		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
-	} else if hasEntries && !strings.Contains(note, still) {
+	} else if hasEntries && !strings.Contains(note, still) && !strings.Contains(note, "the entries of MCPScope stay in it") {
 		note += still
 	}
-	r.notes[a.Path] = withRepair(note, a.Repair)
+	r.notes[about] = withRepair(note, a.Repair)
+}
+
+// nameTokens says which of these files still have the access token now, and in which line, when nobody writes them any
+// more. Since the cleaning they can have got other lines back.
+func (r *restoration) nameTokens() {
+	for _, a := range r.tokens {
+		token := r.accessToken()
+		text, _ := os.ReadFile(a.Path)
+		for _, dir := range r.folders {
+			part, file, about := dir, renderer.ConfigFile(dir, a.Vendor), a.Path
+			if a.Path == file || a.Path == realPath(file) { // else these are Claude Code's own settings
+				part = ""
+				if _, said := r.notes[file]; said {
+					about = file
+				}
+			} else {
+				for path := range r.globals {
+					if realPath(path) == a.Path {
+						about = path
+					}
+				}
+			}
+			left, note := renderer.TokenLeft(text, token, part), r.notes[about]
+			switch {
+			case left == "", strings.Contains(note, left), r.writer(dir, a.Vendor) != "":
+			case note == "":
+				r.notes[about] = renderer.Tilde(a.Path) + ": " + left + "."
+			default:
+				r.notes[about] = note + " But " + left + "."
+			}
+		}
+	}
+}
+
+// accessToken is the one that MCPScope writes into the config files, or "".
+func (r *restoration) accessToken() string {
+	var file string
+	if r.now != nil {
+		file = r.now.Broker.LocalTokenFile
+	}
+	token, _ := manifest.ReadLocalToken(r.state, file)
+	return token
 }
 
 // putReceiptsBack tells the renderer again what is MCPScope's own in the files that are back.
@@ -684,18 +758,41 @@ func (r *restoration) isInPlace(path string) bool {
 // access token before its line is there.
 func (r *restoration) hideFiles() error {
 	opts := r.undo.options()
-	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, _ string) error {
-		return opts.AddExcludeLines(item.OriginalPath, removed...)
-	})
-	for _, item := range r.files {
-		if saved, _ := item.content(r.bundle); err == nil && item.isConfig() && renderer.HasToken(saved) {
-			var path, line string
-			if path, line, err = renderer.ExcludeFile(item.folder(), item.Vendor); err == nil {
-				err = opts.AddExcludeLines(path, line)
+	err := r.eachExclude(func(item *BackedUpItem, removed, _ []string, dir string) error {
+		for _, repo := range r.repos {
+			if slices.Contains(repo.folders, dir) {
+				m, slug := r.goal(repo)
+				removed = renderer.LinesFor(m, slug, dir, removed)
 			}
 		}
+		return opts.AddExcludeLines(item.OriginalPath, removed...)
+	})
+	if err != nil {
+		return err
 	}
-	return err
+	for _, item := range r.files {
+		saved, err := item.content(r.bundle)
+		if err != nil {
+			return err
+		}
+		if err := item.hide(opts, saved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hide runs before a restore or a rollback puts the access token back. If the disk is full,
+// leave this file for the next restore, even when other files can go back.
+func (item *BackedUpItem) hide(opts renderer.Options, text []byte) error {
+	if !item.isConfig() || !renderer.HasToken(text) {
+		return nil
+	}
+	path, line, err := renderer.ExcludeFile(item.folder(), item.Vendor)
+	if err != nil {
+		return err
+	}
+	return opts.AddExcludeLines(path, line)
 }
 
 // showFiles takes out the lines that the change added, and those that this restore added for a while, unless something
@@ -712,8 +809,14 @@ func (r *restoration) showFiles() error {
 			return err
 		}
 		others := func(text []byte) string {
-			return strings.TrimSpace(renderer.WithoutLines(string(text), func(line string) bool { return slices.Contains(removed, line) }))
+			return strings.TrimSpace(renderer.WithoutLines(string(text), removed))
 		}
+		// Somebody can have taken those of the change out since then. One that is there now is the owner's. A change that
+		// stopped can have added lines before it noted them.
+		noted, _ := renderer.NotedLines(r.state, item.OriginalPath)
+		added = slices.DeleteFunc(added, func(line string) bool {
+			return r.rec.Finished() && line != renderer.TempLine && !slices.Contains(noted, line)
+		})
 		was := lineSet(saved)
 		for _, line := range namesIn(r.undo.at(item.OriginalPath).Added) {
 			if !slices.Contains(was, line) {
@@ -740,7 +843,7 @@ func (r *restoration) showFiles() error {
 func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []string, dir string) error) error {
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
-		if item.Kind != "exclude" {
+		if item.Kind != "exclude" || renderer.LeadsOut(item.OriginalPath) != "" {
 			continue
 		}
 		saved, err := item.content(r.bundle)
@@ -780,7 +883,7 @@ func (r *restoration) eachExclude(do func(item *BackedUpItem, removed, added []s
 func lineSet(text []byte) []string {
 	var lines []string
 	for _, line := range strings.Split(string(text), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = renderer.ExcludeRule(line); line != "" {
 			lines = append(lines, line)
 		}
 	}

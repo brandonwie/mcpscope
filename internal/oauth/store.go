@@ -69,6 +69,7 @@ type Store struct {
 // NewStore opens or initializes the encrypted token vault inside stateDir.
 func NewStore(stateDir string) (*Store, error) {
 	dir, away, there := findStore(stateDir)
+	manifest.KeepPrivate(cmp.Or(stateDir, manifest.DefaultStateDir()))
 	var err error
 	if !there { // MkdirAll calls a folder that a sandbox hides, and a link to a disk that is away, a file that exists
 		if err = manifest.PrivateDir(dir); err != nil {
