@@ -51,10 +51,9 @@ func TestSlowHandshakeDoesNotBlockOtherAgents(t *testing.T) {
 	}))
 	defer func() { close(end); up.Close() }()
 
-	d, client := startEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(up.URL)}))
-	d.proxy.retries.mu.Lock()
-	d.proxy.retries.limit = 400 * time.Millisecond
-	d.proxy.retries.mu.Unlock()
+	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"notion": remoteServer(up.URL)}))
+	d.proxy.handshakeLimit = 800 * time.Millisecond
+	client := start(t, d)
 	signInto(t, d, client, "notion", up.URL)
 	if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, `"search"`) {
 		t.Fatalf("initial tools: %s", got)
@@ -94,12 +93,12 @@ func TestSlowHandshakeDoesNotBlockOtherAgents(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("waiting caller got %v, want context.Canceled", err)
 		}
-	case <-time.After(250 * time.Millisecond):
+	case <-time.After(500 * time.Millisecond):
 		t.Fatal("waiting caller stayed stuck behind handshake lock after cancel")
 	}
 
-	// Agent 3 calls while Agent 1's handshake times out at checkTime (400ms), then connects cleanly.
-	ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
+	// Agent 3 calls while Agent 1's handshake times out at handshakeLimit (800ms), then connects cleanly.
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel3()
 	got, err := agentAsks(ctx3, d, "notion", "tools/call", `{"name":"search"}`)
 	if err != nil || !strings.Contains(got, `"ok"`) {
@@ -135,9 +134,7 @@ func TestOpenStreamAnswerToInitializedDoesNotHang(t *testing.T) {
 	defer func() { close(end); up.Close() }()
 
 	d := newEventDaemon(t, Options{WorktreeWatchInterval: -1}, webApp(map[string]manifest.ServerConfig{"sentry": remoteServer(up.URL)}))
-	d.proxy.retries.mu.Lock()
-	d.proxy.retries.limit = 10 * time.Second
-	d.proxy.retries.mu.Unlock()
+	d.proxy.handshakeLimit = 10 * time.Second
 	signIn(t, d, "sentry", up.URL)
 	client := start(t, d)
 

@@ -49,8 +49,8 @@ type proxyMemory struct {
 	whole     map[*serverState]map[place]wholeLists
 	questions map[*serverState]map[place]*toolQuestions
 	askers    sync.Map // by progressOf, see server_messages.go
-	// For tests. Zero stands for requestLimit, searchLimit, agentPatience and 2s stream pause.
-	listLimit, searchLimit, patience, streamPause time.Duration
+	// For tests. Zero stands for requestLimit, searchLimit, agentPatience, longestCheck and 2s stream pause.
+	listLimit, searchLimit, patience, handshakeLimit, streamPause time.Duration
 }
 
 func (p *proxyMemory) keep(st *serverState) { p.kept = remember(p.kept, st, true) }
@@ -657,7 +657,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 
 	defer d.asks(u)()
 	// Bound the handshake so a 5-minute tool call cannot hold everyone else behind one hung greeting.
-	initCtx, cancel := context.WithTimeout(ctx, d.checkTime())
+	initCtx, cancel := context.WithTimeout(ctx, cmp.Or(d.proxy.handshakeLimit, longestCheck))
 	defer cancel()
 	raw, sessID, err := d.postUpstreamOnce(initCtx, serverID, srv, "", "", "initialize", handshake, "")
 	var initRes struct {
