@@ -285,7 +285,7 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 		return theirs
 	}
 	whole := rec.whole(t.key)
-	if t.whole || whole && rec.SHA == digest(old) {
+	if t.whole || whole && rec.isOf(old) {
 		return ours
 	}
 	here, wrote := pointsHere(r.m, name, now.value), whole || t.unknown // MCPScope wrote into the file

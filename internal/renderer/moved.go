@@ -173,7 +173,7 @@ func (rec receipt) leftAt(path string) bool {
 	if err != nil || filepath.Base(path) == "plugin.json" { // that one is the same everywhere
 		return false
 	}
-	same, trace := digest(text) == rec.SHA, traced(rec.Vendor, path, text)
+	same, trace := rec.isOf(text), traced(rec.Vendor, path, text)
 	fits := len(rec.Servers) > 0 && len(rec.fit(path)) == len(rec.Servers)
 	return same && trace || same && fits || trace && fits
 }

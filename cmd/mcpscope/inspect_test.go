@@ -399,4 +399,9 @@ func TestVerifySpeaksToPeople(t *testing.T) {
 	if n := strings.Count(out, "did not answer in time"); n != 1 {
 		t.Errorf("it says %d times that the server did not answer:\n%s", n, out)
 	}
+	rep = &migrate.VerifyReport{Server: "linear", LiveProbe: &broker.MCPProbeResult{UpstreamToolCount: 2, Error: `MCPScope: The request to linear failed with "cursor expired"`}}
+	out, _ = capture(t, func() error { printVerdict(term.New(os.Stdout), rep); return nil })
+	if out != "  fail  test call  The request to linear failed with \"cursor expired\"\n" {
+		t.Errorf("the words of the service came as:\n%s", out)
+	}
 }
