@@ -10,7 +10,7 @@ extension MCPScopeSmoke {
         let checks: [@MainActor () async throws -> Void] = [
             checkStoppedScan, checkStoppedPlans, checkPlanFromOlderScan, checkChoiceDuringCheck, checkScanDuringChange,
             checkListFromBeforeImport, checkHealthFromBeforeTrust, checkOneLoadForMany, checkBusyService, checkStalledService, checkSetupDuringRead, checkTwoStarts,
-            checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkUndoOfReplacedServer, checkUndoAfterRemoval,
+            checkQuickModes, checkActivityRetries, checkTestBeforePauseTest, checkPauseAnswer, checkUndoOfReplacedServer, checkUndoAfterRemoval,
             checkReplacedServer, checkQuitAfterChanges, checkSlowQuit, checkQuitWithService,
             checkEndOfSession,
         ]
@@ -341,6 +341,26 @@ extension MCPScopeSmoke {
         await pause.value
         let test = store.connectionTest(of: "notion", in: "web-app")
         try expect(!test.isLoading && test.value != nil, "its result")
+    }
+
+    /// The status sees the pause while the test is running. A failure belongs to the same server, never its replacement.
+    private static func checkPauseAnswer() async throws {
+        for (replaced, fails) in [(false, true), (true, true), (true, false)] {
+            let cli = FakeBackend(), store = await store(cli)
+            cli.held = ["verify"]
+            let pause = store.testConnection(of: "notion", in: "web-app", includingPause: true)
+            try await eventually("a pause in progress") { cli.calls.contains("verify web-app notion kill-test") }
+            cli.paused = ["notion"]
+            await store.refresh().value
+            cli.paused = []
+            if replaced { cli.serverFacts["notion"] = ["url": new] }
+            if fails { cli.failures["verify"] = "the service did not answer" }
+            cli.release()
+            await pause.value
+            let answer = store.connectionTest(of: "notion", in: "web-app")
+            try expect(!answer.isLoading && answer.value == nil && answer.error == (replaced ? nil : "The service did not answer"),
+                       "the answer of a pause test, replaced: \(replaced), failed: \(fails): \(answer)")
+        }
     }
 
     // MARK: Names of something else

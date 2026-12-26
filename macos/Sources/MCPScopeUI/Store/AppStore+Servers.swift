@@ -125,16 +125,25 @@ extension AppStore {
         // It finds out everything that a test on its way would.
         cancelLoad(\.[test: key])
         self[test: key].isLoading = true
+        let place = connectionTests[key]?.state?.place
         return change(.serverInRepo(server: server, repo: repo), failure: "Could not test \(server) in \(repo)") { [self] in
             defer { (self[test: key].isLoading, self[test: key].loadedAt) = (false, Date()) }
+            let answer: Result<VerifyReport, Error>
             do {
-                let report = try await backend.verify(repo: repo, server: server, killTest: true)
-                // The status can still say that the server is paused. That is no reason to forget the result.
-                await reload().value
-                beginTest(key)
+                answer = .success(try await backend.verify(repo: repo, server: server, killTest: true))
+            } catch {
+                answer = .failure(error)
+            }
+            // A look during the pause forgets the old test. Both a result and an error belong to the state after it,
+            // unless the name now belongs to a different server or repository.
+            await reload().value
+            guard let state = testedState(of: key), state.place == place else { return }
+            connectionTests[key]?.state = state
+            switch answer {
+            case let .success(report):
                 self[test: key].value = report
                 self[test: key].error = nil
-            } catch {
+            case let .failure(error):
                 self[test: key].error = describe(error)
                 throw error
             }
