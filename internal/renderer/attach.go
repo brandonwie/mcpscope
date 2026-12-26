@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 	"unicode/utf8"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
@@ -386,13 +385,7 @@ func (r *reconciler) fallbackOne(wt, path string, wanted bool, desired map[strin
 			return r.refuse("claude", target, "refused_tracked", reason, "")
 		}
 		if !r.DryRun && !r.CheckOnly {
-			var lock string
-			if first {
-				lock = gitrepo.Settled(base, time.Second)
-			} else {
-				lock = gitrepo.WaitLock(base, time.Second)
-			}
-			if lock != "" {
+			if lock := r.waitOwnLock(base, !first); lock != "" {
 				first = false
 				if !wanted && !r.hasFallbackEntries(target, key, wt) {
 					delete(r.files, key)

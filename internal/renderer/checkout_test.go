@@ -920,3 +920,107 @@ func TestFallbackRefusesMissingSubdirTrackedOrUnignored(t *testing.T) {
 		}
 	})
 }
+
+// Render must never wait for or refuse because of an index.lock in an enclosing repository,
+// and when multiple entries share the same stale owning index.lock it waits at most once per Render.
+func TestRenderIgnoresEnclosingLockAndWaitsOnceForOwnLock(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	stateDir := t.TempDir()
+	t.Setenv("MCPSCOPE_STATE_DIR", stateDir)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enclosing repo with an old index.lock must not block or slow an inner repo + worktrees.
+	outer := filepath.Join(base, "home-outer")
+	web := filepath.Join(outer, "web-app")
+	if err := os.MkdirAll(web, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, outer)
+	if err := os.WriteFile(filepath.Join(outer, "dotfile"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, outer, "add", "dotfile")
+	runGit(t, outer, "commit", "-m", "dotfile")
+	outerLock := filepath.Join(outer, ".git", "index.lock")
+	if err := os.WriteFile(outerLock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	initGitRepo(t, web)
+	if err := os.WriteFile(filepath.Join(web, "README.md"), []byte("web\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, web, "add", "README.md")
+	runGit(t, web, "commit", "-m", "init")
+	for i := range 3 {
+		wt := filepath.Join(web, ".worktrees", fmt.Sprintf("wt-%d", i+1))
+		runGit(t, web, "worktree", "add", "-q", "-b", fmt.Sprintf("br-%d", i+1), wt)
+	}
+
+	m := openCodeManifest(web)
+	repo := m.Repos["demo"]
+	repo.Vendors = []string{"claude"}
+	m.Repos["demo"] = repo
+
+	start := time.Now()
+	rep, err := Render(m, Options{StateDir: stateDir, EnsureExclude: true})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("render under enclosing lock failed: %v", err)
+	}
+	if rep.Refused {
+		t.Fatalf("enclosing index.lock falsely refused inner render: %+v", rep)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("render waited on enclosing index.lock: elapsed=%v", elapsed)
+	}
+	if raw, err := os.ReadFile(filepath.Join(web, ".mcp.json")); err != nil || !HasToken(raw) {
+		t.Fatalf("expected token rendered in web-app/.mcp.json, err=%v", err)
+	}
+
+	// Multiple manifest repos sharing the same owning index.lock (subdirectories of one repo)
+	// must wait at most once (~1s), not once per folder.
+	shared := filepath.Join(base, "shared-repo")
+	for _, sub := range []string{"a", "b", "c", "d"} {
+		if err := os.MkdirAll(filepath.Join(shared, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initGitRepo(t, shared)
+	if err := os.WriteFile(filepath.Join(shared, "README.md"), []byte("shared\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, shared, "add", "README.md")
+	runGit(t, shared, "commit", "-m", "init")
+	sharedLock := filepath.Join(shared, ".git", "index.lock")
+	if err := os.WriteFile(sharedLock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m2 := openCodeManifest(filepath.Join(shared, "a"))
+	baseServers := m2.Repos["demo"].Servers
+	m2.Repos = map[string]manifest.RepoConfig{}
+	for _, sub := range []string{"a", "b", "c", "d"} {
+		m2.Repos["shared-"+sub] = manifest.RepoConfig{
+			Path:    filepath.Join(shared, sub),
+			Vendors: []string{"claude"},
+			Servers: baseServers,
+		}
+	}
+	start2 := time.Now()
+	rep2, err := Render(m2, Options{StateDir: stateDir, EnsureExclude: true})
+	elapsed2 := time.Since(start2)
+	if err != nil {
+		t.Fatalf("render shared-repo error: %v", err)
+	}
+	if !rep2.Refused {
+		t.Fatalf("expected refusal on own index.lock, got %+v", rep2)
+	}
+	if elapsed2 >= 2500*time.Millisecond {
+		t.Fatalf("waited more than once for same owning index.lock across 4 folders: elapsed=%v", elapsed2)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
 )
@@ -202,13 +201,7 @@ func (r *reconciler) cleanMoved(wt, v, path string) error {
 			return err
 		}
 		if !r.DryRun && !r.CheckOnly {
-			var lock string
-			if first {
-				lock = gitrepo.Settled(base, time.Second)
-			} else {
-				lock = gitrepo.WaitLock(base, time.Second)
-			}
-			if lock != "" {
+			if lock := r.waitOwnLock(base, !first); lock != "" {
 				first = false
 				return fmt.Errorf("Git is changing this folder at the moment. If no Git command runs here, delete %s", lock)
 			}
