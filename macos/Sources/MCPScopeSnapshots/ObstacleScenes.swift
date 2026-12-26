@@ -32,6 +32,7 @@ extension Scene {
         all += pictures([panel, ("window-repository", .window(.repos("api-server")))], of: "old-key", oldKey)
         all += pictures([repository], of: "old-key-in-files", oldKey)
         all += pictures([panel, overview, health, repository], of: "left-out", leftOut)
+        all += waysOut
         all += codex
         all += meanwhile
         return all
@@ -48,7 +49,7 @@ extension Scene {
     private static func missingFiles() -> ChangedSample { ChangedSample { $0.editStatus = { $0["attention"] = [unwritten] } } }
 
     /// One picture for each place that says it.
-    private static func pictures(_ places: [(String, Surface)], of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
+    static func pictures(_ places: [(String, Surface)], of trouble: String, _ sample: @escaping @MainActor () -> ChangedSample) -> [Scene] {
         places.map { place, surface in picture(place, surface, of: trouble, sample) }
     }
 
