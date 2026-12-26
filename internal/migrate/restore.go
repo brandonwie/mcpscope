@@ -118,6 +118,7 @@ type restoration struct {
 	toMain  *handBack           // of a worktree whose entry goes away
 	changed map[string]string   // what somebody had changed in the entries of MCPScope, by path
 	newKeys bool                // the key store has others now, which no backup of a restore notes
+	leftOut bool                // a file could not go back because Git tracks it or cannot be asked
 	watches map[string]gitrepo.IndexWatch
 }
 
@@ -254,7 +255,7 @@ func (r *restoration) run() error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	r.finish(id, true)
+	r.finish(id, !r.leftOut)
 	for _, where := range r.covered {
 		r.skip("%s came later. That place is a link again, so only the backup of this restore has it now. To take the restore back, run: mcpscope restore %s", where, id)
 	}

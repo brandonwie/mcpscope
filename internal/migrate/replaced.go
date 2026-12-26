@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -85,7 +87,8 @@ func inFolders(folders, agents []string) whichServers {
 }
 
 // giveBack puts such servers back into their files, as a part of a change after which MCPScope does not answer for them
-// there any more. A file that is gone, that Git shares by now or that nobody can edit stays as it is.
+// there any more. A file that is gone, that Git shares by now, whose Git state cannot be read, or that nobody can edit
+// stays as it is.
 func (c *change) giveBack(which whichServers) (back []replaced, err error) {
 	for _, s := range replacedServers(c.state, which) {
 		path := s.item.OriginalPath
@@ -101,11 +104,24 @@ func (c *change) giveBack(which whichServers) (back []replaced, err error) {
 				return back, err
 			}
 		}
-		err = c.editGlobal(path, func(now []byte) ([]byte, error) {
-			text, _, err := configFile{path: path}.takeBack(saved, now, takenEntries{removed: []EntryRef{s.EntryRef}})
-			return text, err
+		skipped := false
+		retry := false
+		err = renderer.Again(func() error {
+			ready, blocked := c.giveBackGuard(s.item, retry)
+			retry = true
+			if blocked {
+				skipped = true
+				return nil
+			}
+			return c.editFileOnce(path, 0, ready, func(now []byte) ([]byte, error) {
+				if now == nil {
+					return nil, fmt.Errorf("%w: it is gone", errNoGlobal)
+				}
+				text, _, err := configFile{path: path}.takeBack(saved, now, takenEntries{removed: []EntryRef{s.EntryRef}})
+				return text, err
+			})
 		})
-		if errors.Is(err, errNoGlobal) {
+		if skipped || errors.Is(err, errNoGlobal) {
 			continue
 		}
 		if err != nil {
@@ -114,6 +130,77 @@ func (c *change) giveBack(which whichServers) (back []replaced, err error) {
 		back = append(back, s)
 	}
 	return back, nil
+}
+
+// giveBackGuard checks Git tracking, lock state, and index watch before giveBack writes a file.
+// Any tracked file, active owning index.lock, Borrowed .git, or Git error refuses the write.
+func (c *change) giveBackGuard(item *BackedUpItem, retry bool) (ready func() error, blocked bool) {
+	if item.Kind == "repo_stub" {
+		dir, path := item.folder(), item.OriginalPath
+		if dir == "" {
+			return nil, false
+		}
+		if _, locErr := gitrepo.Locate(dir); gitrepo.IsOutside(locErr) {
+			return nil, false
+		} else if locErr != nil {
+			return nil, true
+		}
+		var lock string
+		if retry {
+			lock = gitrepo.WaitLock(dir, time.Second)
+		} else {
+			lock = gitrepo.Settled(dir, time.Second)
+		}
+		if lock != "" {
+			return nil, true
+		}
+		w := gitrepo.WatchIndex(dir)
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil, true
+		}
+		if tracked, err := renderer.GitTracked(dir, rel); err != nil || tracked {
+			return nil, true
+		}
+		return func() error {
+			if w.Changed() {
+				return renderer.ErrFileChanged
+			}
+			return nil
+		}, false
+	}
+	target, err := renderer.ResolveTarget(item.OriginalPath)
+	if err != nil {
+		return nil, true
+	}
+	base, _, err := renderer.ExistingBase(target)
+	if err != nil {
+		return nil, true
+	}
+	if _, locErr := gitrepo.Locate(base); gitrepo.IsOutside(locErr) {
+		return nil, false
+	} else if locErr != nil {
+		return nil, true
+	}
+	var lock string
+	if retry {
+		lock = gitrepo.WaitLock(base, time.Second)
+	} else {
+		lock = gitrepo.Settled(base, time.Second)
+	}
+	if lock != "" {
+		return nil, true
+	}
+	w := gitrepo.WatchIndex(base)
+	if why := renderer.WhyShared(target); why != "" && why != renderer.OpenReason {
+		return nil, true
+	}
+	return func() error {
+		if w.Changed() {
+			return renderer.ErrFileChanged
+		}
+		return nil
+	}, false
 }
 
 // whereabouts says where the servers of the owner are that repositories which leave MCPScope do not have in their files,

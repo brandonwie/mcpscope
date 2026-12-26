@@ -486,12 +486,12 @@ func TestARestoreTreatsAnOldFileLikeEveryOther(t *testing.T) {
 		"the change took it and Git shares another one": {true, func(s *sandbox, web, file string) {
 			s.write(file, mine)
 			s.git(web, "add", "-f", rel)
-		}, mine, []string{"~/web-app/" + rel + " stays as it is, because Git shares it now."}},
+		}, mine, []string{"~/web-app/" + rel + " stays as it is, because Git shares it now. The backup has a copy in "}},
 		"the change took it and Git shares another one that is gone": {true, func(s *sandbox, web, file string) {
 			s.write(file, mine)
 			s.git(web, "add", "-f", rel)
 			s.must(os.Remove(file))
-		}, "", []string{"~/web-app/" + rel + " did not come back, because Git shares it now."}},
+		}, "", []string{"~/web-app/" + rel + " did not come back, because Git shares it now. The backup has a copy in "}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
@@ -509,7 +509,18 @@ func TestARestoreTreatsAnOldFileLikeEveryOther(t *testing.T) {
 			c.later(s, web, file)
 			before := s.work()
 			rep := s.restore(id)
-			if s.read(file) != c.want || !slices.Equal(rep.Skipped, c.says) {
+			matched := len(rep.Skipped) == len(c.says)
+			for i := range c.says {
+				if !matched {
+					break
+				}
+				if strings.HasSuffix(c.says[i], "copy in ") {
+					matched = strings.HasPrefix(rep.Skipped[i], c.says[i]) && strings.Contains(rep.Skipped[i], id)
+				} else {
+					matched = rep.Skipped[i] == c.says[i]
+				}
+			}
+			if s.read(file) != c.want || !matched {
 				t.Errorf("%q\n got  %s\n want %s", rep.Skipped, s.read(file), c.want)
 			}
 			s.restore(rep.UndoBackupID)
@@ -780,4 +791,212 @@ func TestRestoreRefusesEnclosingTrackedFile(t *testing.T) {
 	if len(rep.Skipped) == 0 {
 		t.Errorf("expected refusal note in Skipped, got %+v", rep)
 	}
+}
+
+// Restoring into any file that Git tracks now (or whose .git is Borrowed) must refuse
+// whether or not the restored text holds a token or key, name both the file and backup copy,
+// and leave RestoredAt unset.
+func TestRestoreRefusesTrackedGlobalAndBorrowedGit(t *testing.T) {
+	t.Run("tracked fallback global config stays untouched and not marked restored", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers":{}}`+"\n")
+		s.git(web, "add", ".mcp.json")
+		s.git(web, "commit", "-q", "-m", "track mcp")
+
+		docs := s.newRepo("docs-site")
+		prefs := filepath.Join(docs, "prefs.json")
+		s.write(prefs, `{"numStartups":10}`+"\n")
+		s.write(filepath.Join(docs, ".gitignore"), "/prefs.json\n.mcpscope-*.tmp\n")
+		s.git(docs, "add", ".gitignore")
+		s.git(docs, "commit", "-q", "-m", "ignore prefs")
+		s.must(os.Symlink(prefs, s.at(".claude.json")))
+
+		adopt := s.connect(web, with("notion"), func(o *AdoptOptions) {
+			o.Vendors = []string{"claude"}
+			o.ClaudeLocalFallback = true
+		})
+		before := s.read(prefs)
+		if !renderer.HasToken([]byte(before)) {
+			t.Fatalf("expected fallback token in prefs.json, got %q", before)
+		}
+		s.git(docs, "add", "-f", "prefs.json")
+		s.git(docs, "commit", "-q", "-m", "track prefs")
+
+		rep := s.restore(adopt.BackupID)
+		if got := s.read(prefs); got != before {
+			t.Fatalf("restore modified tracked prefs.json:\ngot:  %q\nwant: %q", got, before)
+		}
+		joined := strings.Join(rep.Skipped, "\n")
+		if !strings.Contains(joined, "prefs.json") || !strings.Contains(joined, adopt.BackupID) {
+			t.Errorf("expected skip note naming prefs.json and backup %s, got: %q", adopt.BackupID, joined)
+		}
+		if rec := s.backup(adopt.BackupID); rec.RestoredAt != "" {
+			t.Errorf("backup was marked restored despite skipped tracked file: RestoredAt=%q", rec.RestoredAt)
+		}
+	})
+
+	t.Run("tracked pruned global config with personal key stays untouched and not marked restored", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		docs := s.newRepo("docs-site")
+		prefs := filepath.Join(docs, "prefs.json")
+		s.write(prefs, fmt.Sprintf(`{"numStartups":10,"mcpServers":{"notion":{"type":"http","url":%q,"headers":{"X-Api-Key":"user-personal-key-888"}}}}`, s.settings().Servers["notion"].URL)+"\n")
+		s.write(filepath.Join(docs, ".gitignore"), "/prefs.json\n.mcpscope-*.tmp\n")
+		s.git(docs, "add", ".gitignore")
+		s.git(docs, "commit", "-q", "-m", "ignore prefs")
+		s.must(os.Symlink(prefs, s.at(".claude.json")))
+
+		adopt := s.connect(web, with("notion"), func(o *AdoptOptions) {
+			o.Vendors = []string{"claude"}
+			o.PruneGlobal = true
+			o.Confirm = []string{"prune"}
+		})
+		clean := s.read(prefs)
+		if strings.Contains(clean, "user-personal-key-888") {
+			t.Fatalf("expected notion pruned before tracking, got %q", clean)
+		}
+		s.git(docs, "add", "-f", "prefs.json")
+		s.git(docs, "commit", "-q", "-m", "track clean prefs")
+
+		rep := s.restore(adopt.BackupID)
+		if got := s.read(prefs); got != clean || strings.Contains(got, "user-personal-key-888") {
+			t.Fatalf("restore wrote personal key into tracked prefs.json:\ngot:  %q\nwant: %q", got, clean)
+		}
+		joined := strings.Join(rep.Skipped, "\n")
+		if !strings.Contains(joined, "prefs.json") || !strings.Contains(joined, adopt.BackupID) {
+			t.Errorf("expected skip note naming prefs.json and backup %s, got: %q", adopt.BackupID, joined)
+		}
+		if rec := s.backup(adopt.BackupID); rec.RestoredAt != "" {
+			t.Errorf("backup was marked restored despite skipped tracked file: RestoredAt=%q", rec.RestoredAt)
+		}
+	})
+
+	t.Run("Borrowed .git counts as cannot be asked", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		other := s.newRepo("other-repo")
+		orig := `{"mcpServers":{}}` + "\n"
+		s.write(filepath.Join(web, ".mcp.json"), orig)
+		s.connect(web, with("notion"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+		disc := s.disconnect("web-app", true)
+
+		// Replace web/.git with a Borrowed gitdir pointer to other/.git.
+		s.must(os.RemoveAll(filepath.Join(web, ".git")))
+		s.write(filepath.Join(web, ".git"), "gitdir: "+filepath.Join(other, ".git")+"\n")
+		rep := s.restore(disc.BackupID)
+		if got := s.read(filepath.Join(web, ".mcp.json")); got != orig || renderer.HasToken([]byte(got)) {
+			t.Fatalf("restore wrote into repo with Borrowed .git: %q", got)
+		}
+		joined := strings.Join(rep.Skipped, "\n")
+		if !strings.Contains(joined, ".mcp.json") || !strings.Contains(joined, disc.BackupID) {
+			t.Errorf("expected skip note naming .mcp.json and backup %s, got: %q", disc.BackupID, joined)
+		}
+		if rec := s.backup(disc.BackupID); rec.RestoredAt != "" {
+			t.Errorf("backup was marked restored despite Borrowed .git: RestoredAt=%q", rec.RestoredAt)
+		}
+	})
+}
+
+// change.giveBack must use the same Git tracking and index-watch guard as every other writer,
+// refusing both a repo_stub staged between check and write and a pre-tracked symlinked global config.
+func TestGiveBackRefusesTrackedRepoAndGlobalFiles(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not in PATH")
+	}
+
+	t.Run("timed staging of .mcp.json during giveBack refuses write", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		origPersonal := `{"mcpServers":{"notion":{"type":"http","url":"https://personal.example/notion"},"postgres-local":{"command":"postgres-mcp"}}}` + "\n"
+		s.write(filepath.Join(web, ".mcp.json"), origPersonal)
+		s.connect(web, with("notion"), func(o *AdoptOptions) {
+			o.Vendors = []string{"claude"}
+			o.TakeoverForeign = true
+		})
+
+		// Wrap git so on the 3rd ls-files -z -- : call (giveBack's check on .mcp.json)
+		// we stage .mcp.json immediately after git returns untracked.
+		bin := t.TempDir()
+		countFile := filepath.Join(bin, "count")
+		stagedFile := filepath.Join(bin, "staged")
+		script := fmt.Sprintf(`#!/bin/sh
+tmp="%s/out.$$"
+"%s" "$@" > "$tmp"
+rc=$?
+case "$*" in
+  *"ls-files -z -- :"*)
+    n=0
+    [ -f "%s" ] && n=$(cat "%s")
+    n=$((n+1))
+    echo "$n" > "%s"
+    if [ "$n" -eq 3 ]; then
+      : > "%s"
+      "%s" -C "%s" add -f -- .mcp.json >/dev/null 2>&1
+    fi
+    ;;
+esac
+cat "$tmp"
+rm -f "$tmp"
+exit $rc
+`, bin, realGit, countFile, countFile, countFile, stagedFile, realGit, web)
+		s.write(filepath.Join(bin, "git"), script)
+		s.must(os.Chmod(filepath.Join(bin, "git"), 0o755))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		s.disconnect("web-app", true)
+		if _, err := os.Stat(stagedFile); err != nil {
+			t.Fatal("git wrapper did not hit 3rd ls-files during disconnect")
+		}
+		got := s.read(filepath.Join(web, ".mcp.json"))
+		if strings.Contains(got, "https://personal.example/notion") {
+			t.Fatalf("giveBack wrote personal notion into staged .mcp.json: %q", got)
+		}
+		if out, err := exec.Command(realGit, "-C", web, "diff", "--name-only").Output(); err != nil || len(out) != 0 {
+			t.Fatalf("staged .mcp.json was dirtied by giveBack: diff=%q err=%v", out, err)
+		}
+	})
+
+	t.Run("pre-tracked symlinked global config refuses giveBack", func(t *testing.T) {
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web := s.newRepo("web-app")
+		s.write(filepath.Join(web, ".mcp.json"), `{"mcpServers":{}}`+"\n")
+		s.git(web, "add", ".mcp.json")
+		s.git(web, "commit", "-q", "-m", "track mcp")
+
+		docs := s.newRepo("docs-site")
+		prefs := filepath.Join(docs, "prefs.json")
+		realWeb, err := filepath.EvalSymlinks(web)
+		s.must(err)
+		s.write(prefs, fmt.Sprintf(`{"numStartups":10,"projects":{%q:{"mcpServers":{"notion":{"type":"http","url":"https://personal.example/notion"}}}}}`, realWeb)+"\n")
+		s.write(filepath.Join(docs, ".gitignore"), "/prefs.json\n.mcpscope-*.tmp\n")
+		s.git(docs, "add", ".gitignore")
+		s.git(docs, "commit", "-q", "-m", "ignore prefs")
+		s.must(os.Symlink(prefs, s.at(".claude.json")))
+
+		s.connect(web, with("notion"), func(o *AdoptOptions) {
+			o.Vendors = []string{"claude"}
+			o.ClaudeLocalFallback = true
+			o.TakeoverForeign = true
+		})
+		clean := fmt.Sprintf(`{"numStartups":10,"projects":{%q:{"mcpServers":{}}}}`, realWeb) + "\n"
+		s.write(prefs, clean)
+		s.git(docs, "add", "-f", "prefs.json")
+		s.git(docs, "commit", "-q", "-m", "track clean prefs")
+
+		s.disconnect("web-app", true)
+		got := s.read(prefs)
+		if got != clean || strings.Contains(got, "https://personal.example/notion") {
+			t.Fatalf("giveBack wrote personal notion into tracked prefs.json: %q", got)
+		}
+		if out, err := exec.Command(realGit, "-C", docs, "diff", "--name-only").Output(); err != nil || len(out) != 0 {
+			t.Fatalf("tracked prefs.json was dirtied by giveBack: diff=%q err=%v", out, err)
+		}
+	})
 }

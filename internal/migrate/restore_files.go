@@ -201,33 +201,41 @@ func (r *restoration) obstacle(item *BackedUpItem, now BackedUpItem, text []byte
 		return path, item.unlikeBefore() + ", because it is a file now."
 	}
 	if lock := gitrepo.Settled(dir, time.Second); lock != "" {
-		return path, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
+		r.leftOut = true
+		return path, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.%s", renderer.Tilde(path), lock, r.backupCopyNote(item))
 	}
 	r.watchPath(path, dir)
-	tracked, err := renderer.GitTracked(dir, rel)
-	if err != nil {
-		if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
-			return path, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.", renderer.Tilde(path), err)
+	if _, locErr := gitrepo.Locate(dir); !gitrepo.IsOutside(locErr) {
+		if locErr != nil {
+			r.leftOut = true
+			return path, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(path), locErr, r.backupCopyNote(item))
 		}
-		tracked = false
-	}
-	switch {
-	case !tracked, now.EntryType == "absent" && item.EntryType == "dir" && item.AfterSHA256 == "": // version 0.3 took such a plugin away
-	case now.EntryType == "absent": // a deletion is a change too, and somebody can still take it back in Git
-		return path, item.unlikeBefore() + ", because Git shares it now."
-	default:
-		return path, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+		tracked, err := renderer.GitTracked(dir, rel)
+		if err != nil {
+			r.leftOut = true
+			return path, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(path), err, r.backupCopyNote(item))
+		}
+		if tracked {
+			r.leftOut = true
+			if now.EntryType == "absent" { // a deletion is a change too, and somebody can still take it back in Git
+				return path, item.unlikeBefore() + ", because Git shares it now." + r.backupCopyNote(item)
+			}
+			return path, fmt.Sprintf("%s stays as it is, because Git shares it now.%s", renderer.Tilde(path), r.backupCopyNote(item))
+		}
 	}
 	if item.EntryType == "file" {
 		saved, _ := item.content(r.bundle)
 		if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
-			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.", item.unlikeBefore(), why)
+			r.leftOut = true
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.%s", item.unlikeBefore(), why, r.backupCopyNote(item))
 		}
 		if why := r.hidesOther(dir, item.Vendor); why != "" && renderer.HasToken(saved) {
-			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it. %s.", item.unlikeBefore(), why)
+			r.leftOut = true
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it. %s.%s", item.unlikeBefore(), why, r.backupCopyNote(item))
 		}
 		if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil && renderer.HasToken(saved) {
-			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", item.unlikeBefore(), err)
+			r.leftOut = true
+			return path, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.%s", item.unlikeBefore(), err, r.backupCopyNote(item))
 		}
 	}
 	if item.isConfig() && now.EntryType == "file" && !slices.Contains(r.asLeft, path) {
@@ -386,6 +394,14 @@ func (r *restoration) watchPath(path, dir string) gitrepo.IndexWatch {
 	return w
 }
 
+// backupCopyNote says where the backup holds a copy of item (or the backup folder itself).
+func (r *restoration) backupCopyNote(item *BackedUpItem) string {
+	if note := r.copyOf(item); note != "" {
+		return note
+	}
+	return " The backup is in " + renderer.Tilde(r.bundle) + "."
+}
+
 // gitGuard checks that Git has not started changing or tracking item's path since plan time.
 // In the normal case (no retry and this path's own watch unchanged) it runs no Git process; on a
 // change or retry it waits a bounded time for index.lock and re-asks Git before returning a pre-rename guard.
@@ -416,24 +432,27 @@ func (r *restoration) gitGuard(item *BackedUpItem, saved []byte, retry bool) (re
 		lock = gitrepo.Settled(dir, time.Second)
 	}
 	if lock != "" {
-		return nil, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(path), lock)
+		return nil, fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.%s", renderer.Tilde(path), lock, r.backupCopyNote(item))
 	}
 	w = gitrepo.WatchIndex(dir)
 	r.watches[path] = w
 	if rel, err := filepath.Rel(dir, path); err == nil {
-		if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
+		if _, locErr := gitrepo.Locate(dir); !gitrepo.IsOutside(locErr) {
+			if locErr != nil {
+				return nil, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(path), locErr, r.backupCopyNote(item))
+			}
 			if tracked, err := renderer.GitTracked(dir, rel); err != nil {
-				return nil, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.", renderer.Tilde(path), err)
+				return nil, fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(path), err, r.backupCopyNote(item))
 			} else if tracked {
-				return nil, fmt.Sprintf("%s stays as it is, because Git shares it now.", renderer.Tilde(path))
+				return nil, fmt.Sprintf("%s stays as it is, because Git shares it now.%s", renderer.Tilde(path), r.backupCopyNote(item))
 			}
 		}
 		if item.EntryType == "file" && len(saved) > 0 && renderer.HasToken(saved) {
 			if why := renderer.Exposes(dir, item.Vendor, saved); why != "" {
-				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.", item.unlikeBefore(), why)
+				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and Git would see that: %s.%s", item.unlikeBefore(), why, r.backupCopyNote(item))
 			}
 			if _, _, err := renderer.ExcludeFile(dir, item.Vendor); err != nil {
-				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.", item.unlikeBefore(), err)
+				return nil, fmt.Sprintf("%s, because it has the access token of MCPScope in it, and MCPScope cannot hide that from Git there: %v.%s", item.unlikeBefore(), err, r.backupCopyNote(item))
 			}
 		}
 	}
@@ -479,6 +498,7 @@ func (r *restoration) putFileBack(item *BackedUpItem) (err error) {
 			retry = true
 			if gitNote != "" {
 				r.notes[path] = gitNote
+				r.leftOut = true
 				skipped = true
 				return nil
 			}
@@ -599,23 +619,42 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 	if global {
 		retry := false
 		err = renderer.Again(func() error {
-			target := realPath(path)
-			dir := filepath.Dir(target)
+			target, resErr := renderer.ResolveTarget(path)
+			if resErr != nil {
+				r.notes[path] = fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(path), resErr, r.backupCopyNote(item))
+				r.leftOut = true
+				skipped = true
+				return nil
+			}
+			base, _, baseErr := renderer.ExistingBase(target)
+			if baseErr != nil {
+				r.notes[path] = fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(target), baseErr, r.backupCopyNote(item))
+				r.leftOut = true
+				skipped = true
+				return nil
+			}
 			var ready func() error
 			var whyShared string
-			if _, locErr := gitrepo.Locate(dir); !errors.Is(locErr, gitrepo.ErrNotGit) {
-				var lock string
-				if retry {
-					lock = gitrepo.WaitLock(dir, time.Second)
-				} else {
-					lock = gitrepo.Settled(dir, time.Second)
-				}
-				if lock != "" && renderer.HasToken(saved) {
-					r.notes[path] = fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.", renderer.Tilde(target), lock)
+			if _, locErr := gitrepo.Locate(base); !gitrepo.IsOutside(locErr) {
+				if locErr != nil {
+					r.notes[path] = fmt.Sprintf("%s stays as it is, because Git gave no answer: %v.%s", renderer.Tilde(target), locErr, r.backupCopyNote(item))
+					r.leftOut = true
 					skipped = true
 					return nil
 				}
-				w := gitrepo.WatchIndex(dir)
+				var lock string
+				if retry {
+					lock = gitrepo.WaitLock(base, time.Second)
+				} else {
+					lock = gitrepo.Settled(base, time.Second)
+				}
+				if lock != "" {
+					r.notes[path] = fmt.Sprintf("%s stays as it is, because Git is changing this folder at the moment. If no Git command runs here, delete %s.%s", renderer.Tilde(target), lock, r.backupCopyNote(item))
+					r.leftOut = true
+					skipped = true
+					return nil
+				}
+				w := gitrepo.WatchIndex(base)
 				whyShared = renderer.WhyShared(target)
 				ready = func() error {
 					if w.Changed() {
@@ -627,10 +666,13 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 			retry = true
 			return r.undo.editFileOnce(path, mode, ready, func(now []byte) (_ []byte, err error) {
 				text, notes, err = r.textBack(item, taken, saved, now)
-				if err == nil && whyShared != "" && renderer.HasToken(text) && !sameText(text, now) {
-					r.notes[path] = fmt.Sprintf("%s stays as it is: %s.", renderer.Tilde(target), whyShared)
-					skipped = true
-					return now, nil
+				if err == nil && !sameText(text, now) {
+					if (whyShared != "" && whyShared != renderer.OpenReason) || (whyShared == renderer.OpenReason && renderer.HasToken(text)) {
+						r.notes[path] = fmt.Sprintf("%s stays as it is: %s.%s", renderer.Tilde(target), whyShared, r.backupCopyNote(item))
+						r.leftOut = true
+						skipped = true
+						return now, nil
+					}
 				}
 				changed = changed || err == nil && !sameText(text, now)
 				return text, err
@@ -643,6 +685,7 @@ func (r *restoration) putEntriesBack(item *BackedUpItem, taken takenEntries) err
 			retry = true
 			if gitNote != "" {
 				r.notes[path] = gitNote
+				r.leftOut = true
 				skipped = true
 				return nil
 			}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
 	"github.com/brandonwie/mcpscope/internal/gitrepo"
@@ -123,7 +124,7 @@ func (r *restoration) restoreServers(look ...func(all []BackupRecord) error) err
 		if err != nil {
 			return fmt.Errorf("the restore failed: %w", err)
 		}
-		r.finish(id, len(r.files) == len(r.rec.Items)) // else the rest is still lost
+		r.finish(id, len(r.files) == len(r.rec.Items) && !r.leftOut) // else the rest is still lost
 		if slug := connectedAt(r.now, r.rec.RepoPath); slug != "" {
 			// The receipts have to know these servers too, because Git can take them away again.
 			opts := renderer.Options{RepoFilter: slug, EnsureExclude: true, StateDir: r.state}
@@ -176,9 +177,19 @@ func (r *restoration) inTheWay(item *BackedUpItem) string {
 			return "there is something else in its place"
 		}
 	}
-	r.watchPath(path, dir)
-	if _, err := gitrepo.Locate(dir); !errors.Is(err, gitrepo.ErrNotGit) && renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
-		return "Git shares that file"
+	if _, err := gitrepo.Locate(dir); !gitrepo.IsOutside(err) {
+		if err != nil {
+			return fmt.Sprintf("Git gave no answer (%v)", err)
+		}
+		if lock := gitrepo.Settled(dir, time.Second); lock != "" {
+			return fmt.Sprintf("Git is changing this folder at the moment (%s)", lock)
+		}
+		r.watchPath(path, dir)
+		if tracked, gerr := renderer.GitTracked(dir, strings.TrimPrefix(path, dir+"/")); gerr != nil {
+			return fmt.Sprintf("Git gave no answer (%v)", gerr)
+		} else if tracked {
+			return "Git shares that file"
+		}
 	}
 	return ""
 }
@@ -221,6 +232,7 @@ func (r *restoration) changeServers(c *change) error {
 			retry = true
 			if gitNote != "" {
 				r.rep.Skipped = append(r.rep.Skipped, gitNote)
+				r.leftOut = true
 				skipped = true
 				return nil
 			}

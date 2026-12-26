@@ -288,8 +288,10 @@ func TestARestoreNamesLostServers(t *testing.T) {
 			lost = append(lost, s.lostIn(rec.ID))
 		}
 	}
-	if want := append([]string{"~/web-app/.mcp.json stays as it is, because Git shares it now."}, lost...); len(lost) != 1 || !slices.Equal(rep.Skipped, want) || s.read(file) != theirs {
-		t.Errorf("%q, want %q", rep.Skipped, want)
+	if len(lost) != 1 || len(rep.Skipped) != 2 ||
+		!strings.HasPrefix(rep.Skipped[0], "~/web-app/.mcp.json stays as it is, because Git shares it now. The backup has a copy in ~/.mcpscope/backups/"+id+"/") ||
+		rep.Skipped[1] != lost[0] || s.read(file) != theirs {
+		t.Errorf("%q, want tracked-file copy note + %q", rep.Skipped, lost)
 	}
 
 	s = newSandbox(t)
