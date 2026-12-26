@@ -279,7 +279,25 @@ func (r *reconciler) isOwn(f ownFile) bool {
 		return true
 	}
 	// A marker belongs to the file, not to every entry the owner added later.
-	entries, _ := scanner.Entries(f.agent, text)
+	if f.agent == "claude" || f.agent == "opencode" {
+		doc, err := ParseJSON(text)
+		if err != nil {
+			return true
+		}
+		group := "mcpServers"
+		if f.agent == "opencode" {
+			group = "mcp"
+		}
+		for _, member := range doc.members(doc.root().at) {
+			if member.key != "_comment" && member.key != "$schema" && member.key != group {
+				return true
+			}
+		}
+	}
+	entries, err := scanner.Entries(f.agent, text)
+	if err != nil {
+		return true
+	}
 	for _, entry := range entries {
 		if !leadsHere(entry) {
 			return true
