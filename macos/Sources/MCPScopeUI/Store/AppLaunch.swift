@@ -19,8 +19,8 @@ package struct AppLaunch {
         let link = link.flatMap { Route(link: $0) == nil ? nil : $0 }
         guard link != nil || !background else { return nil }
         let event = NSAppleEventDescriptor(
-            eventClass: AEEventClass(link == nil ? kCoreEventClass : kInternetEventClass),
-            eventID: AEEventID(link == nil ? kAEReopenApplication : kAEGetURL),
+            eventClass: link == nil ? kCoreEventClass : AEEventClass(kInternetEventClass),
+            eventID: link == nil ? kAEReopenApplication : AEEventID(kAEGetURL),
             targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
         )
