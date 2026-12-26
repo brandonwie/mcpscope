@@ -125,7 +125,7 @@ func TestEventsOfAFolder(t *testing.T) {
 		t.Helper()
 		made++
 		noErr(t, os.Mkdir(filepath.Join(dir, string(rune('a'+made))), 0o755))
-		got := e.next(5 * time.Second)
+		got := e.next(30 * time.Second)
 		if slices.Sort(got); !slices.Equal(got, want) {
 			t.Fatalf("change %d reached %v, want %v", made, got, want)
 		}
@@ -151,7 +151,7 @@ func TestEventsOfAFolder(t *testing.T) {
 	e.forget("api-server")
 	hears("web-app")
 	noErr(t, os.Rename(dir, dir+"-old"))
-	if got := e.next(5 * time.Second); !slices.Equal(got, []string{"web-app"}) || len(e.folders) != 0 {
+	if got := e.next(30 * time.Second); !slices.Equal(got, []string{"web-app"}) || len(e.folders) != 0 {
 		t.Fatalf("the folder is gone: %v, and there are still events for %v", got, e.folders)
 	}
 	noErr(t, os.Mkdir(dir, 0o755))

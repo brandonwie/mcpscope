@@ -814,6 +814,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			}
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+			note = sentence(note, unusualNote(p))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
 	}
