@@ -28,7 +28,8 @@ private struct KeyForm: View {
     var body: some View {
         let hasSeveral = entries.headers.count > 1
         FormSheet(title: question.title, explanation: question.explanation, button: question.button,
-                  item: .server(server), news: news, missing: store.keyObstacle ?? entries.missing, submit: save) {
+                  item: .server(server), news: news, missing: store.keyObstacle ?? entries.missing,
+                  fieldLimit: hasSeveral ? 300 : nil, submit: save) {
             Section {
                 // A key is only for this address.
                 if let address = seen.address {
