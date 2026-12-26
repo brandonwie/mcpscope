@@ -698,7 +698,7 @@ func (s serviceStatus) print(p *term.Printer) {
 		obstacle = nil
 	}
 	switch {
-	case s.Unresponsive && obstacle == nil && (!s.CanInstall || !here && !s.Loaded):
+	case s.Unresponsive && obstacle == nil && (s.Reason == otherSetup || !s.CanInstall || !here && !s.Loaded):
 		p.Printf("%s\n", sentence(hungByHand))
 	case obstacle != nil && !s.SocketAlive:
 		p.Printf("The service is %s. %s\n", p.Red("not running"), sentence(obstacle.Error()))
