@@ -69,14 +69,18 @@ extension AppStore {
     func report(_ error: any Error, as failure: String, about item: PendingItem) {
         guard !(error is CancellationError) else { return }
         let text = describe(error), review = text.contains("mcpscope adopt ") ? connectedRepo(of: item) : nil
-        post(.error, failure + ".", detail: review == nil ? text : withoutRepairs(text), about: item, review: review)
+        post(.error, failure + ".", detail: singleFile(review == nil ? text : withoutRepairs(text)), about: item, review: review)
     }
 
-    /// Review does what the command behind a file or in the last line says. A single file needs no line of its own then.
+    /// Review does what the command behind a file or in the last line says.
     private func withoutRepairs(_ text: String) -> String {
         text.replacing(#/ Repair it with: mcpscope adopt [^\n]+/#, with: "")
             .replacing(#/\nTo (let|use) [^\n]+: mcpscope adopt [^\n]+/#, with: "")
-            .replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
+    }
+
+    /// A single file needs no line of its own.
+    private func singleFile(_ text: String) -> String {
+        text.replacing("MCPScope may not change this file:\n  ", with: "MCPScope may not change this file: ")
             .replacing(#/^MCPScope may not change these config files, so nothing changed:\n  ([^\n]+)$/#) {
                 "MCPScope may not change this config file, so nothing changed: \($0.1)"
             }

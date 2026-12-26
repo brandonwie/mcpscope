@@ -108,6 +108,9 @@ extension MCPScopeSmoke {
             + "  \(second) Repair it with: mcpscope adopt /tmp/web-app --takeover-foreign")
         try expect(notice?.detail == "MCPScope may not change these 2 files:\n  \(first)\n  \(second)" && notice?.review == "web-app",
                    "a line for each file: \(store.notices)")
+        let twice = "/tmp/web-app/.mcp.json: the file has the entry notion twice, and MCPScope does not know which one counts for you. Delete the other one."
+        notice = await refused("MCPScope may not change this file:\n  \(twice)")
+        try expect(notice?.detail == "MCPScope may not change this file: \(twice)" && notice?.review == nil, "nothing that Review can do: \(store.notices)")
         notice = await refused("MCPScope may not read /tmp/web-app/.mcp.json. Repair it with: chmod u+rw /tmp/web-app/.mcp.json")
         try expect(notice?.detail?.hasSuffix("chmod u+rw /tmp/web-app/.mcp.json") == true && notice?.review == nil,
                    "a command that no button has: \(store.notices)")
