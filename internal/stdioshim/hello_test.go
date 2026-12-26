@@ -161,3 +161,21 @@ func TestTheServerIsTurnedOffBeforeItAnswers(t *testing.T) {
 		t.Errorf("tools %s", got)
 	}
 }
+
+// The process can finish a write and exit in the middle of its reply.
+func TestShimLosesTheAnswerToACall(t *testing.T) {
+	send, next, _ := shimFor(t, `
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}'
+read -r initialized
+read -r call
+printf '{"jsonrpc":"2.0","id":2,"result":'
+exit 3
+`)
+	send(initialize)
+	next()
+	send(`{"jsonrpc":"2.0","id":"write","method":"tools/call","params":{"name":"publish"}}`)
+	if got := next(); string(got.ID) != `"write"` || !strings.Contains(string(got.Error), "may have worked") {
+		t.Errorf("the agent gets %+v", got)
+	}
+}

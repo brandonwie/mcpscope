@@ -11,7 +11,12 @@ import (
 // each of them, also while its server still starts. The zero value is ready.
 type Calls struct {
 	mu   sync.Mutex
-	open map[string]*context.CancelCauseFunc
+	open map[string]*pendingCall
+}
+
+type pendingCall struct {
+	cancel context.CancelCauseFunc
+	done   chan struct{}
 }
 
 // cancelled is why the context of a request ended that the agent cancelled. It has the params of the notification.
@@ -24,15 +29,16 @@ func (*cancelled) Unwrap() error { return context.Canceled }
 // Begin returns the context of request id, which ends when the agent cancels the request. done forgets the request.
 func (c *Calls) Begin(ctx context.Context, id json.RawMessage) (_ context.Context, done func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	key, call := string(bytes.TrimSpace(id)), &cancel
+	key, call := string(bytes.TrimSpace(id)), &pendingCall{cancel, make(chan struct{})}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.open == nil {
-		c.open = map[string]*context.CancelCauseFunc{}
+		c.open = map[string]*pendingCall{}
 	}
 	c.open[key] = call
 	return ctx, func() {
 		cancel(nil)
+		close(call.done)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.open[key] == call { // else the agent used the ID once more
@@ -41,17 +47,19 @@ func (c *Calls) Begin(ctx context.Context, id json.RawMessage) (_ context.Contex
 	}
 }
 
-// Cancel ends the request that the params of a notifications/cancelled name. One that has its answer is not there any
-// more, and then nothing happens.
-func (c *Calls) Cancel(params json.RawMessage) {
+// Cancel asks the named call to stop. The channel closes when it has finished handling the cancellation.
+// For a call that is already gone, Cancel returns nil.
+func (c *Calls) Cancel(params json.RawMessage) <-chan struct{} {
 	var why cancelled
 	if json.Unmarshal(params, &why.params) != nil {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	call := c.open[string(bytes.TrimSpace(why.params["requestId"]))]
 	c.mu.Unlock()
-	if call != nil {
-		(*call)(&why)
+	if call == nil {
+		return nil
 	}
+	call.cancel(&why)
+	return call.done
 }

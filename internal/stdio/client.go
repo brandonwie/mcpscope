@@ -270,6 +270,16 @@ func (c *Client) Hello(limit time.Duration) json.RawMessage {
 	}
 }
 
+// Started reports whether the command answered to "initialize", so that it gets the requests.
+func (c *Client) Started() bool {
+	select {
+	case <-c.ready:
+		return c.initErr == nil
+	default:
+		return false
+	}
+}
+
 // StartError waits for the first answer of the command. It says why there was none, also when no
 // request waited for it.
 func (c *Client) StartError() error {
@@ -363,6 +373,10 @@ func (c *Client) call(ctx context.Context, msg Message) (Message, error) {
 	case res := <-ch:
 		if res.err != nil {
 			return Message{}, res.err
+		}
+		// An ID alone does not say that the command finished the request.
+		if len(res.msg.Result) == 0 && len(res.msg.Error) == 0 {
+			return Message{}, errors.New("missing JSON-RPC result from the command")
 		}
 		res.msg.ID = original
 		return res.msg, nil

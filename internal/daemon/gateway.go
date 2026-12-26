@@ -292,8 +292,7 @@ func (d *Daemon) gatewayCall(ctx context.Context, w http.ResponseWriter, slug, w
 type gatewayTool struct {
 	Name, Description string
 	InputSchema       json.RawMessage
-	Annotations       struct{ ReadOnlyHint bool }
-	Execution         any // of any form, because a list must not fail for it
+	Annotations       struct{ ReadOnlyHint, DestructiveHint bool }
 }
 
 // gatewayTools lists the tools of one server behind the gateway. It can return some of them together
@@ -381,10 +380,7 @@ func (d *Daemon) gatewaySearch(ctx context.Context, slug, worktree string, serve
 		matches := []map[string]any{}
 		for _, t := range from.tools {
 			name, place := strings.ToLower(t.Name), len(matches)
-			execution, _ := t.Execution.(map[string]any)
 			switch {
-			case execution["taskSupport"] == "required": // mcpscope_call_tool cannot start a task
-				continue
 			case name == query:
 				place = 0
 			case !strings.Contains(name, query) && !strings.Contains(strings.ToLower(t.Description), query):
