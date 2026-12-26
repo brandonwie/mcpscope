@@ -99,7 +99,7 @@ func TestAddRepoOfAFolderThatHasServers(t *testing.T) {
 	}
 	before := texts(t, "work/web-app")
 	refuses(t, "add-repo work/web-app", "linear, notion", "mcpscope adopt ~/work/web-app")
-	refuses(t, "add-repo work/web-app --servers notion --no-render", ": linear.", "mcpscope adopt ~/work/web-app")
+	refuses(t, "add-repo work/web-app --slug shop --vendors claude --servers notion --no-render", ": linear.", "mcpscope adopt ~/work/web-app --slug shop --vendors claude")
 	refuses(t, "add-repo docs-site", ": linear.", "mcpscope adopt ~/docs-site")
 	refuses(t, "add-repo docs-site-fix --confirm worktree", ": linear.", "mcpscope adopt ~/docs-site-fix --confirm worktree")
 	if !maps.Equal(texts(t, "work/web-app"), before) {
