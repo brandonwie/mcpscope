@@ -3,11 +3,13 @@ package migrate
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/brandonwie/mcpscope/internal/audit"
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
@@ -451,5 +453,58 @@ func TestAPartOfTheLostServersComesBack(t *testing.T) {
 	s.git(web, "rm", "-q", "--cached", ".codex/config.toml")
 	if back(); !strings.Contains(s.read(codex), "playwright-mcp") || len(s.lostNow()) != 0 || s.backup(id).RestoredAt == "" {
 		t.Errorf("%q: %s", s.lostNow(), s.read(codex))
+	}
+}
+
+// A new repository got the servers of another one that had the same name, and that its owner had disconnected and deleted.
+func TestLostServersOfAnotherRepositoryWithThisName(t *testing.T) {
+	for _, version := range []string{"0.4", "0.3"} {
+		t.Run(version, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			one := s.newRepo("one/web-app")
+			s.write(filepath.Join(one, ".mcp.json"), `{"mcpServers": {`+figmaEntry+`}}`)
+			if version == "0.4" {
+				fix := s.worktree(one, "one/web-app-fix")
+				s.write(filepath.Join(fix, ".mcp.json"), `{"mcpServers": {`+postgresEntry+`}}`)
+			}
+			s.connect(one, with("notion"))
+			s.disconnect("web-app", false)
+			if version == "0.3" {
+				file := filepath.Join(manifest.ReceiptsDir(s.state), "web-app.json")
+				s.write(file, regexp.MustCompile(`\s*"git": "[^"]*",`).ReplaceAllString(s.read(file), ""))
+			}
+			s.must(os.RemoveAll(s.at("one")))
+			rep := s.connect(s.newRepo("two/web-app"), with("notion"))
+			if rep.Slug != "web-app" {
+				t.Fatalf("the name is %s", rep.Slug)
+			}
+			if got := about(rep.Notes, "gone"); len(got) != 0 {
+				t.Errorf("%q", got)
+			}
+			if got := Lost(s.settings(), s.state); len(got) != 0 {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+// The repository can have moved in the meantime. Then a worktree that is gone still is one of its own.
+func TestLostServersOfAWorktreeAfterAMove(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	fix := s.worktree(web, "web-app-fix")
+	s.write(filepath.Join(fix, ".mcp.json"), `{"mcpServers": {`+figmaEntry+`}}`)
+	s.connect(web, with("notion"))
+	s.git(web, "worktree", "remove", "--force", fix)
+	s.must(os.Rename(web, s.at("docs-site")))
+	m := s.settings()
+	repo := m.Repos["web-app"]
+	repo.Path = s.at("docs-site")
+	m.Repos["web-app"] = repo
+	s.save(m)
+	if got := Lost(s.settings(), s.state); len(got) != 1 || !strings.Contains(got[0].Note, "figma in ~/web-app-fix/.mcp.json") {
+		t.Errorf("%+v", got)
 	}
 }

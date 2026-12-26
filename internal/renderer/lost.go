@@ -133,21 +133,35 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 // removedFolders returns the worktrees that only the receipts know. One that Git still knows can come back. A worktree
 // that is connected on its own can be the folder of the repository.
 func (r *reconciler) removedFolders() (dirs []string) {
+	common := r.gitFolder()
 	for _, key := range sortedKeys(r.files) {
 		rec := r.files[key]
-		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) && !r.handedOver(key) {
+		if _, err := os.Stat(rec.folder(key)); len(rec.Passthrough) > 0 && errors.Is(err, os.ErrNotExist) && !r.handedOver(key) && !r.another(key, common) {
 			dirs = append(dirs, rec.folder(key))
 		}
 	}
 	if len(dirs) == 0 {
 		return nil
 	}
-	common := r.gitFolder()
 	if _, err := os.Stat(common); r.root == "" && err != nil { // with the whole repository, all its files are gone
 		return nil
 	}
 	away := finder(awayWorktrees(common))
 	return slices.DeleteFunc(dirs, func(dir string) bool { return away(dir) != "" })
+}
+
+// another reports whether a folder that is gone belonged to another repository, which had this name before. common is the
+// Git folder of the one that has it now.
+func (r *reconciler) another(key, common string) bool {
+	rec := r.files[key]
+	git := rec.Git
+	if git == "" { // up to version 0.3 only the lines for Git told that, and only of a main folder
+		git = filepath.Join(rec.folder(key), ".git")
+		if _, known := r.files[filepath.Join(git, "info", "exclude")]; !known {
+			return false
+		}
+	}
+	return !SameFolder(git, common)
 }
 
 // gitFolder returns the Git folder of the repository. When its own folder is gone, only the receipts know that.

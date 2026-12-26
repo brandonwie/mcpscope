@@ -32,6 +32,7 @@ import (
 type receipt struct {
 	Path     string            `json:"path"`
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
+	Git      string            `json:"git,omitempty"`    // the Git folder that its folder belongs to: see another
 	Vendor   string            `json:"vendor"`
 	SHA      string            `json:"sha256"`
 	Marker   string            `json:"managed_marker"`
@@ -813,6 +814,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
+		rec.Git = commonDir(rec.folder(key))
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
