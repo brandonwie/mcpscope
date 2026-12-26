@@ -169,8 +169,30 @@ func (r *reconciler) leave(v, wt, path, status, reason, repair string) error {
 			return nil
 		}
 		reason, repair = reason+", so the entries of MCPScope stay in it", ""
+		if shared := r.sharedToken(v, wt); shared != "" {
+			err := r.refuse(v, path, status, shared, "")
+			r.report.Actions[len(r.report.Actions)-1].Exposed = true
+			return err
+		}
 	}
 	return r.refuse(v, path, status, reason, repair)
+}
+
+// sharedToken says that a commit takes the access token along with a file that cleaning leaves alone, or "". When the
+// last commit has the file, other people have it too, so it must not go out of Git.
+func (r *reconciler) sharedToken(v, wt string) string {
+	if r.lock != "" { // Git is just about to replace the file
+		return ""
+	}
+	e := r.exposures(wt)[v]
+	if len(e.added) == 0 {
+		return ""
+	}
+	said := e.reason() + ", so the entries of MCPScope stay in it. Take them out before the next commit"
+	if !e.committed && !e.unwatched {
+		said += ", or take the file out of Git with: git -C " + ShellPath(wt) + " rm --cached -f " + strings.Join(e.added, " ")
+	}
+	return said
 }
 
 // attachClaude writes to the one of two places where Claude Code can have the servers, and then it empties the other

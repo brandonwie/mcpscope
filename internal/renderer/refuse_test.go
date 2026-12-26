@@ -246,7 +246,8 @@ func TestCleanSaysWhatItMustLeave(t *testing.T) {
 		t.Fatalf("%+v %v", rep, err)
 	}
 	err = rep.RefusedError()
-	for _, want := range []string{"Git tracks this file, so MCPScope does not change it, so the entries of MCPScope stay in it.", "opencode.json: it is not plain JSON"} {
+	for _, want := range []string{"Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it, so the entries of MCPScope stay in it. " +
+		"Take them out before the next commit, or take the file out of Git with: git -C ~/web-app rm --cached -f .mcp.json.", "opencode.json: it is not plain JSON"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q is missing in: %v", want, err)
 		}

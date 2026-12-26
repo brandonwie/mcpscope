@@ -121,6 +121,13 @@ func (r *reconciler) tellExposed(wt string, first int) error {
 	return r.hideAgain(wt, first)
 }
 
+// toldExposed reports whether tellExposed says more about a file with the access token. It does so for a repository that
+// stays connected.
+func (r *reconciler) toldExposed(v, key string) bool {
+	_, seen := r.exposures(receipt{Vendor: v}.folder(key))[v]
+	return seen && r.agents == nil
+}
+
 // hideAgain brings back a line of MCPScope in .git/info/exclude that is gone while the file still has the access
 // token. Somebody can empty the file with the lines, and a new `git init` makes another one. Git tells it, because a
 // line can also look like ours and hide something else. A check only says so.

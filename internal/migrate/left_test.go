@@ -54,7 +54,7 @@ func TestARemovalNamesEveryEntryThatStays(t *testing.T) {
 				_, _, err := s.setAgents("web-app", "codex")
 				s.must(err)
 			},
-			map[string]string{"web-app/.mcp.json": "Git tracks this file, so MCPScope does not change it"},
+			map[string]string{"web-app/.mcp.json": "Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it"},
 		},
 		"an entry that somebody changed, after the server left the list": {
 			manifest.RepoConfig{Vendors: all, Servers: on("notion", "linear")},
@@ -124,7 +124,7 @@ func TestARemovalNamesEveryEntryThatStays(t *testing.T) {
 					s.Fatal("Claude Code's own settings do not have the server")
 				}
 			},
-			map[string]string{"web-app/.mcp.json": "Git tracks this file, so MCPScope does not change it"},
+			map[string]string{"web-app/.mcp.json": "Git tracks this file with the access token of MCPScope in it, so MCPScope does not change it"},
 		},
 		"a server of the user with the same name": {
 			manifest.RepoConfig{Vendors: []string{"claude"}, Servers: on("notion")},

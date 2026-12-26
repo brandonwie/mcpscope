@@ -832,7 +832,7 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
 	token, _ := manifest.ReadLocalToken(r.StateDir, r.m.Broker.LocalTokenFile)
 	before, _, there := bytes.Cut(text, []byte(token))
-	if _, _, settings := rec.split(key); token == "" || !there || settings {
+	if _, _, settings := rec.split(key); token == "" || !there || settings || r.toldExposed(v, key) {
 		return nil
 	}
 	return r.action(v, p, "kept", fmt.Sprintf("line %d still has the access token of MCPScope. It stays, because the text around it can be yours. Delete the token there", 1+bytes.Count(before, []byte("\n"))))

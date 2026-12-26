@@ -447,9 +447,9 @@ func withRepair(note, command string) string {
 func (r *restoration) refused(a renderer.Action, hasEntries bool) {
 	const still = " The entries of MCPScope are still in it."
 	note, said := r.notes[a.Path]
-	if !said {
+	if !said || a.Exposed { // that Git shares the access token counts more
 		note = renderer.Tilde(a.Path) + ": " + a.Detail + "."
-	} else if hasEntries && !strings.Contains(note, still) {
+	} else if hasEntries && !strings.Contains(note, still) && !strings.Contains(note, "the entries of MCPScope stay in it") {
 		note += still
 	}
 	r.notes[a.Path] = withRepair(note, a.Repair)
