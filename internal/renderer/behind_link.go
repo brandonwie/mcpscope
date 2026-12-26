@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +32,7 @@ func (r *reconciler) moved(wt, v string) string {
 	if path == ConfigFile(realFile(wt), v) || filepath.Ext(path) != filepath.Ext(key) || r.oldFile(key, path) {
 		return ""
 	}
-	if whyShared(path) != "" {
+	if why := whyShared(path); why != "" && why != openReason { // nothing holds an entry in a file that Git only sees
 		return ""
 	}
 	for _, slug := range sortedKeys(r.m.Repos) {
@@ -61,7 +62,26 @@ func whyShared(path string) string {
 	case tracked:
 		return trackedReason
 	}
+	// The file may not be there yet, so ask about its name. The answer 1 means that Git would see it.
+	var exit *exec.ExitError
+	if err = gitrepo.Command(dir, "check-ignore", "-q", "--", filepath.Base(path)).Run(); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return openReason
+	} else if err != nil {
+		return fmt.Sprintf(unknownReason, err)
+	}
 	return ""
+}
+
+var openReason = seenReason("nothing hides it there")
+
+// hideCommand returns the command that hides some files below a folder from Git, and from everybody else who reads the
+// rules in file.
+func hideCommand(dir, file string, names ...string) string {
+	command := "printf '%s\\n'"
+	for _, name := range names {
+		command += " " + ShellPath("/"+asPattern.Replace(name))
+	}
+	return command + " >> " + ShellPath(filepath.Join(dir, file))
 }
 
 // hasOwn reports whether a config file of the repository has entries of MCPScope. An entry that is a plain
