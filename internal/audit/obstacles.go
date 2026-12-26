@@ -209,7 +209,13 @@ func (f *folder) unusable(path, agent string) string {
 func (f *folder) connectInstead() string {
 	main, inRoot := words.Path(f.MainWorktree), f.inGitRoot()
 	slug, repo := connectedAt(f.m, f.MainWorktree)
+	bare := ""
+	if f.GitRoot == "" {
+		bare, _ = renderer.BareRepository(f.m, f.RepoPath)
+	}
 	switch {
+	case bare != "":
+		return "This folder is " + bare + "."
 	case scanner.HoldsHome(f.RepoPath):
 		return "This is your home folder. Its settings belong to all your projects."
 	case f.GitRoot == "" && f.lostRepository() != "":
@@ -235,13 +241,7 @@ func (f *folder) connectInstead() string {
 func (f *folder) inGitRoot() bool { return f.GitRoot == f.RepoPath }
 
 // lostRepository says how to bring a worktree back whose repository somebody moved, or "".
-func (f *folder) lostRepository() string {
-	gitDir := gitrepo.ReadPath(filepath.Join(f.RepoPath, ".git"), "gitdir:")
-	if gitDir == "" {
-		return ""
-	}
-	return fmt.Sprintf("Git looks for it at %s. Run this in the folder where the repository is now: `git worktree repair %s`.", words.Path(gitDir), words.ShellPath(f.RepoPath))
-}
+func (f *folder) lostRepository() string { return renderer.LostRepository(f.RepoPath) }
 
 // canOnlyLook reports whether a folder outside Git has servers that a read-only connect would show.
 // Below a home folder that is in Git, a connect takes the folder for a part of that one.

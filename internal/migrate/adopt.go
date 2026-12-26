@@ -52,7 +52,7 @@ type AdoptReport struct {
 	Mode                 string           `json:"mode"` // "dry_run" | "track_only" | "adopted"
 	Slug                 string           `json:"slug"`
 	RepoPath             string           `json:"repo_path"`
-	UsePath              string           `json:"use_path"` // the folder to connect instead, for a linked worktree or a part of a repository
+	UsePath              string           `json:"use_path"` // the folder to connect instead, for a linked worktree, a part of a repository or a bare one
 	PlanSHA256           string           `json:"plan_sha256"`
 	BackupID             string           `json:"backup_id"`
 	Agents               []string         `json:"agents"`         // MCPScope writes config files for them

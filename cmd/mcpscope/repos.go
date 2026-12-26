@@ -463,7 +463,7 @@ func (r *newRepo) check(m *manifest.Manifest) (f migrate.Folder, err error) {
 	f, err = migrate.CheckFolder(m, manifest.DefaultStateDir(), r.dir, r.slug, false)
 	here := shellPath(r.dir)
 	switch {
-	case errors.Is(err, migrate.ErrWrongFolder) && f.Use == "": // it is not in Git, and --shadow is not a flag of this command
+	case errors.Is(err, migrate.ErrWrongFolder) && strings.HasSuffix(err.Error(), "--shadow"): // that is not a flag of this command
 		return f, fmt.Errorf("%w: mcpscope adopt %s --shadow", err, here)
 	case err != nil:
 		return f, err
