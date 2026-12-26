@@ -113,7 +113,8 @@ func TestEachRequestGetsItsOwnRecord(t *testing.T) {
 // Agents write the same request in different ways, and share one answer.
 func TestSameRequestsHaveOneKey(t *testing.T) {
 	for want, others := range map[string][]string{
-		`{}`: {``, ` null `, `{}`, `{"cursor":null}`, "{ \"cursor\" : null,\n\"_meta\":null }"},
+		`{}`:                          {``, ` null `, `{}`, `{"cursor":null}`, "{ \"cursor\" : null,\n\"_meta\":null }", `{"_meta":{"progressToken":7}}`},
+		`{"_meta":{"workspace":"a"}}`: {`{"_meta":{"workspace":"a","progressToken":7}}`},
 		`{"arguments":{"a":1,"b":["\u003cé\u003e",null]},"name":"search"}`: {`{"name":"search","arguments":{"b":["<é>",null],"a":1}}`, `{"arguments": {"a":1, "b":["\u003c\u00e9>", null]}, "_meta":null, "name":"search"}`},
 	} {
 		for _, params := range others {

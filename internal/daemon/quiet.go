@@ -77,7 +77,7 @@ func (d *Daemon) connect(ctx context.Context, u upstream) error {
 		return nil
 	}
 	limit := d.agentLimit()
-	return d.share(ctx, u, false, limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
+	return d.share(ctx, u, "", limit-limit/6, d.checkTime(), func(ctx context.Context) reply {
 		return reply{err: d.ensureUpstreamSession(ctx, u)}
 	}).err
 }
@@ -104,7 +104,7 @@ func (d *Daemon) answerList(ctx context.Context, w http.ResponseWriter, u upstre
 	case cached:
 		got = u.g.inTime(ctx, wait, requestLimit, ask)
 	case tools:
-		got = d.share(ctx, u, true, wait, requestLimit, ask)
+		got = d.share(ctx, u, string(canonicalJSON(req.Params)), wait, requestLimit, ask)
 	default:
 		got = d.prompts(ctx, u, session, wait, ask)
 	}

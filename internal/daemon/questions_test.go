@@ -274,7 +274,7 @@ func TestOneAnswerIsForAllAgentsThatWait(t *testing.T) {
 			ctx, server, got := &waiting{Context: t.Context()}, make(chan reply), make(chan reply, 10)
 			for _, u := range tenAgents(d) {
 				go func() {
-					got <- d.share(ctx, u, true, time.Hour, time.Hour, func(context.Context) reply { return <-server })
+					got <- d.share(ctx, u, "{}", time.Hour, time.Hour, func(context.Context) reply { return <-server })
 				}()
 			}
 			waits := 0
@@ -745,6 +745,26 @@ func TestAServerThatHangsAndTheCache(t *testing.T) {
 	now.Store(&answers{"tools/list": httpAnswer(http.StatusServiceUnavailable)})
 	if got := asAgent(t, d, "notion", "tools/list", "{}"); !strings.Contains(got, "HTTP 503") {
 		t.Errorf("a command that checks the server gets %s", got)
+	}
+}
+
+// Two agents can want something else in the same list, and then the answer to one is not for the other.
+func TestAgentsThatAskForDifferentLists(t *testing.T) {
+	url, now, _ := scriptedServer(t, answers{})
+	hang, requests := hold(t)
+	d, _ := startQuiet(t, time.Hour, twoRepos(keyServer(url)))
+	now.Store(&answers{"tools/list": hang})
+	ask := func(repo, params string) (answer chan string, request held) {
+		c, answer := openChat(t, d, repo, "notion"), make(chan string, 1)
+		go func() { answer <- c.list(t.Context(), "tools/list", params) }()
+		return answer, only(t, requests)
+	}
+	first, question := ask("web-app", `{"_meta":{"workspace":"a"}}`)
+	second, other := ask("api-server", `{"_meta":{"workspace":"b"}}`)
+	other <- rpcAnswer("%s", page("", "of_b"))
+	question <- rpcAnswer("%s", page("", "of_a"))
+	if a, b := <-first, <-second; a != "of_a" || b != "of_b" {
+		t.Errorf("the agents get %q and %q", a, b)
 	}
 }
 

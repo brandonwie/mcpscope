@@ -1168,6 +1168,12 @@ func canonicalJSON(raw json.RawMessage) []byte {
 				delete(obj, k)
 			}
 		}
+		// Some agents number their requests here. It is only for news of the progress, which the service does not pass on.
+		if meta, ok := obj["_meta"].(map[string]any); ok {
+			if delete(meta, "progressToken"); len(meta) == 0 {
+				delete(obj, "_meta")
+			}
+		}
 	}
 	out, err := json.Marshal(v) // Go's encoding/json deterministically sorts map keys!
 	// Go reads each half of a character as the same U+FFFD. Then only the text itself is exact.

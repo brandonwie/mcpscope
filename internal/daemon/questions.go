@@ -17,7 +17,7 @@ const moment = 750 * time.Millisecond
 // toolQuestion is a question for the tools of a server that has no answer yet.
 type toolQuestion struct {
 	since time.Time
-	list  bool          // its answer is a list for the agents, and not only a connection or a check
+	list  string        // the params when its answer is a list for the agents, or empty for only a connection or a check
 	late  bool          // an agent did not get it in time, so the status says that there is no answer
 	over  chan struct{} // closed at its end
 	got   *reply        // for the agents that waited until then, or nil when it does not help them
@@ -40,10 +40,10 @@ func (q *toolQuestions) hangs(limit time.Duration) bool {
 
 // begin makes the caller ask the server, unless somebody does it already. An agent that needs the list
 // goes on with a question that does not bring it.
-func (q *toolQuestions) begin(list bool) (now *toolQuestion, mine bool) {
+func (q *toolQuestions) begin(list string) (now *toolQuestion, mine bool) {
 	if q.now == nil {
 		q.now = &toolQuestion{since: time.Now(), over: make(chan struct{})}
-	} else if q.now.list || !list {
+	} else if q.now.list != "" || list == "" {
 		return q.now, false
 	}
 	q.now.list = list
@@ -97,16 +97,16 @@ func (d *Daemon) askedLocked(u upstream) (*wholeList, *toolQuestions) {
 func (d *Daemon) asks(u upstream) (done func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	q, mine := d.proxy.questionsTo(u).begin(false)
+	q, mine := d.proxy.questionsTo(u).begin("")
 	return func() {
 		if mine { // else it is a part of another one
-			d.endQuestion(u, q, false, nil)
+			d.endQuestion(u, q, "", nil)
 		}
 	}
 }
 
 // endQuestion ends q, unless an agent went on with it.
-func (d *Daemon) endQuestion(u upstream, q *toolQuestion, list bool, got *reply) {
+func (d *Daemon) endQuestion(u upstream, q *toolQuestion, list string, got *reply) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	asked := d.proxy.questionsTo(u)
@@ -171,8 +171,8 @@ func (d *Daemon) prompts(ctx context.Context, u upstream, session string, wait t
 }
 
 // share is inTime for the question that every agent has at the start of a chat. The server gets it only
-// once at a time, and its answer is for all agents that wait.
-func (d *Daemon) share(ctx context.Context, u upstream, list bool, wait, limit time.Duration, ask func(context.Context) reply) reply {
+// once at a time, and its answer is for all agents that wait. list has the params of a question for the tools.
+func (d *Daemon) share(ctx context.Context, u upstream, list string, wait, limit time.Duration, ask func(context.Context) reply) reply {
 	late := time.Now().Add(wait)
 	for {
 		q, mine, until, quiet := d.nextTurn(u, list, late)
@@ -205,7 +205,7 @@ func (d *Daemon) share(ctx context.Context, u upstream, list bool, wait, limit t
 // server, and else it waits for the answer to q. From until on it gets the last tools, and quiet is for the
 // activity. When the service knows them, nobody waits long for the answer to another agent, and nobody
 // waits at all for a server that hangs.
-func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *toolQuestion, mine bool, until time.Time, quiet reply) {
+func (d *Daemon) nextTurn(u upstream, list string, late time.Time) (q *toolQuestion, mine bool, until time.Time, quiet reply) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	last, asked := d.askedLocked(u)
@@ -217,6 +217,8 @@ func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *toolQuestio
 		if until = time.Now(); !asked.hangs(d.agentLimit()) { // The last answer was only slow.
 			quiet = reply{status: "COALESCED"}
 		}
+	case list != "" && !mine && q.list != list: // the answer is for an agent that asks for something else
+		q, mine = new(toolQuestion), true
 	case last != nil && before != nil: // nobody knows yet whether the server hangs
 		until, quiet = before.since.Add(moment), reply{status: "COALESCED"}
 	}
