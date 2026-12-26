@@ -35,8 +35,9 @@ public struct ServerDraft: Equatable, Sendable {
             if address.trimmed.isEmpty { return "Enter the web address of the server." }
             guard address.contains("://") else { return "The address must start with https://." }
             guard let url = URL(string: address.trimmed), let host = url.host(), !host.isEmpty else { return "This is not a web address." }
-            let isLocal = ["localhost", "127.0.0.1", "::1"].contains(host)
-            guard url.scheme == "https" || (url.scheme == "http" && isLocal) else { return "The address must start with https://." }
+            let isLocal = ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())
+            let scheme = url.scheme?.lowercased()
+            guard scheme == "https" || (scheme == "http" && isLocal) else { return "The address must start with https://." }
             if usesKey, let problem = HeaderName.problem(keyHeader) { return problem }
             if usesKey, key.trimmed.isEmpty { return "Enter the key." }
         case .local:

@@ -73,6 +73,7 @@ extension MCPScopeSmoke {
         draft.name = "wiki"
         let addresses: [(String, String?)] = [
             ("https://mcp.example.com", nil), ("http://localhost:3000/mcp", nil),
+            ("HTTPS://notion.example.org/Mcp?Page=One", nil), ("http://LOCALHOST:40001/mcp", nil),
             ("http://mcp.example.com/mcp", "The address must start with https://."),
             ("mcp.example.com/mcp", "The address must start with https://."),
             ("https://", "This is not a web address."),
