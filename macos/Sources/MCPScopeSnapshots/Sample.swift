@@ -610,7 +610,7 @@ final class Sample: PartialBackend {
             "mode": shadowOnly ? "track_only" : "adopted", "slug": folder.slug ?? name, "repo_path": repoPath, "plan_sha256": "plan",
             // To look at a new repository changes nothing, so there is no backup.
             "backup_id": dryRun || shadowOnly && !isConnected ? "" : "backup-0",
-            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept, "notes": folder.notes,
+            "adopted_servers": isConnected ? [] : folder.adopted, "preserved_direct": folder.kept, "notes": isConnected ? [] : folder.notes,
             "risks": pruneGlobal && confirm.isEmpty ? [["code": "prune", "message": "This removes linear and notion from ~/.claude.json and "
                 + "notion from ~/.codex/config.toml. Repositories that are not connected lose them too."]] : [],
         ] as [String: Any])

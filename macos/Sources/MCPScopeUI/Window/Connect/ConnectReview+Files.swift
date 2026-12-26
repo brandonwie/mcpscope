@@ -135,8 +135,7 @@ extension ConnectReview {
 
     /// What else connecting it does, and the files that do not go back when an agent leaves.
     private var planNotes: [String] {
-        let folder = (repo.root as NSString).abbreviatingWithTildeInPath + "/"
-        return (repo.plan?.notes ?? []).map { $0.replacing(folder, with: "").withoutBackticks } + (repo.plan?.leftFiles ?? []).map(line)
+        (repo.plan?.notes ?? []).map { withoutFolder($0).withoutBackticks } + (repo.plan?.leftFiles ?? []).map(line)
     }
 
     /// The files that MCPScope could not read, unless the text is about them already.
@@ -199,10 +198,16 @@ extension ConnectReview {
         case "git_tracked_team_config": return "\(file(of: conflict)) is shared in Git. MCPScope never changes it."
         case "codex_missing_trust_row":
             return "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept."
-        case "blocked_file": // The message starts with the whole path.
-            return conflict.message.replacingOccurrences(of: (repo.root as NSString).abbreviatingWithTildeInPath + "/", with: "")
-        default: return Self.inApp(conflict.message)
+        case "blocked_file": return withoutFolder(conflict.message)
+        default: return Self.inApp(withoutFolder(conflict.message))
         }
+    }
+
+    /// The tool names the folder of the repo, in front of a sentence and in each path. On this page it is clear.
+    private func withoutFolder(_ words: String) -> String {
+        let folder = (repo.root as NSString).abbreviatingWithTildeInPath
+        let sentence = words.hasPrefix(folder + ": ") ? String(words.dropFirst(folder.count + 2)).withCapital : words
+        return sentence.replacing(folder + "/", with: "")
     }
 
     /// "here", "in web-app-login", or both.

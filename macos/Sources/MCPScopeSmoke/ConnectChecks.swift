@@ -368,7 +368,7 @@ extension MCPScopeSmoke {
             FolderBackend.conflict(global, "claude", server: "notion"), FolderBackend.conflict(global, "codex", server: "notion"),
             FolderBackend.conflict(global, "vscode", server: "linear"), FolderBackend.conflict(global, "cursor", server: "linear"),
             FolderBackend.conflict(global, "claude", server: "sentry"),
-            FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "A new kind of conflict."),
+            FolderBackend.conflict("codex_missing_trust_row", "codex"), FolderBackend.conflict("something_new", "codex", message: "/tmp/dev/web-app: a new kind of conflict in /tmp/dev/web-app/.mcp.json."),
         ]]
         cli.plans["web-app"] = ["slug": "web-app-2", "adopted_servers": ["notion", "linear"],
                                 "preserved_direct": ["github", "github (catalog URL mismatch)", "postgres-local", "slack",
@@ -388,7 +388,7 @@ extension MCPScopeSmoke {
         try expect(review.notes == [
             "MCPScope calls it web-app-2, because another repository has the name web-app.",
             "Codex does not trust this folder yet, so it ignores its settings. Open the folder once in Codex and accept.",
-            "A new kind of conflict.",
+            "A new kind of conflict in .mcp.json.",
         ], "what else the user should know")
         try expect(review.effect(dataFolder: "~/.mcpscope").contains(" for Claude Code, Codex, Antigravity and OpenCode in this repository"), "the agents that get files")
         review = try await choose(store) { $0.removesGlobalEntries = true }
@@ -396,10 +396,12 @@ extension MCPScopeSmoke {
         review = try await choose(store) { $0.readOnly = true }
         try expect(review.button == "Connect Read Only", "no question without a change")
 
-        cli.plans["web-app"] = ["notes": ["MCPScope does not keep timeout of linear in /tmp/dev/web-app/.mcp.json.", "linear was not open to Codex. Now it is."],
+        cli.plans["web-app"] = ["notes": ["/tmp/dev/web-app: from now on Git can delete /tmp/dev/web-app/.mcp.json without a question.",
+                                          "MCPScope does not keep timeout of linear in /tmp/dev/web-app/.mcp.json.", "linear was not open to Codex. Now it is."],
                                 "left_files": [["agent": "opencode", "path": FolderBackend.path("web-app/.opencode/opencode.json"), "reason": "it is a link"]]]
-        try expect(try await self.review("web-app", store).notes.suffix(3) == ["MCPScope does not keep timeout of linear in .mcp.json.",
-            "linear was not open to Codex. Now it is.", ".opencode/opencode.json: it is a link."], "what else connecting does")
+        try expect(try await self.review("web-app", store).notes.suffix(4) == ["From now on Git can delete .mcp.json without a question.",
+            "MCPScope does not keep timeout of linear in .mcp.json.", "linear was not open to Codex. Now it is.",
+            ".opencode/opencode.json: it is a link."], "what else connecting does")
     }
 
     /// MCPScope writes into every worktree. What only a worktree has stays there.

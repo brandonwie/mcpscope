@@ -54,7 +54,9 @@ struct SampleFolder {
             state: "shadowed",
             conflicts: [global("notion", "claude", ".claude.json"), global("notion", "codex", ".codex/config.toml"),
                         global("linear", "claude", ".claude.json")],
-            adopted: ["linear", "notion"], kept: ["github", "postgres-local"]),
+            adopted: ["linear", "notion"], kept: ["github", "postgres-local"],
+            notes: ["~/dev/admin-panel: from now on Git can replace or delete ~/dev/admin-panel/.mcp.json and ~/dev/admin-panel/.codex/config.toml "
+                + "without a question, because MCPScope hides these files from it. Your servers in them would go into a backup."]),
         "admin-panel-login": SampleFolder(state: "unmanaged_direct", main: "admin-panel", isWorktree: true),
         "api-gateway": SampleFolder(),
         "clients/storefront": SampleFolder(
