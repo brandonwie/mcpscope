@@ -380,7 +380,7 @@ extension MCPScopeSmoke {
         await store.refresh().value
         let (next, _, _) = await makePanel(cli)
         try expect(next.handle(.enter), "Return signs in")
-        try await eventually("the sign-in") { cli.calls.contains("login notion-id") }
+        try await eventually("the sign-in") { cli.calls.contains("login notion") }
     }
 
     static func checkHeldKeys() async throws {

@@ -130,7 +130,7 @@ func loginOverSSH(host, server string, noBrowser, asJSON bool, poll time.Duratio
 		SignIn      string               `json:"sign_in,omitempty"`
 		RefusedCall *failure.RefusedCall `json:"refused_call,omitempty"`
 	}
-	if err := remote("broker login "+id+" --no-browser", &login); err != nil {
+	if err := remote("broker login "+there.word+" --no-browser", &login); err != nil {
 		return err
 	}
 	if login.SignIn == "not_needed" {
@@ -246,12 +246,16 @@ type serverThere struct {
 	ID     string   `json:"broker_id"`
 	Paused bool     `json:"killed"`
 	UsedBy []string `json:"used_by"`
+
+	word string // that `broker login` there takes for it
 }
 
 // remoteStatus asks another computer for a server, and for the names of all its servers.
-// An old version there may not answer that. Then the name has to be the ID.
+// An old version there may not answer that. Then the name has to be the ID. Version 0.3 signs in only by the ID.
+// Since version 0.4 a name comes first, and the ID can be the name of another server.
 func remoteStatus(server string, remote func(command string, out any) error) (there serverThere, names []string) {
 	var st struct {
+		Version string        `json:"cli_version"` // since version 0.4
 		Catalog []serverThere `json:"catalog"`
 	}
 	if remote("status", &st) == nil {
@@ -262,5 +266,8 @@ func remoteStatus(server string, remote func(command string, out any) error) (th
 		}
 	}
 	there.ID = cmp.Or(there.ID, server)
+	if there.word = there.ID; st.Version != "" {
+		there.word = server
+	}
 	return there, names
 }

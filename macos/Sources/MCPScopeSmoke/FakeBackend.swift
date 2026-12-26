@@ -49,6 +49,10 @@ final class FakeBackend: PartialBackend {
     var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
     /// What else it says, and the files of a worktree that could not get the servers of its repo.
     var notes: [String] = [], blocked: [[String: Any]] = []
+    /// Nil as before 0.4.
+    var cliVersion: String? = "0.4.0"
+    /// Why a config file does not have the next change, and why a command can still run.
+    var outdated: String?, stillRuns: String?
     /// The repo that the next one that leaves is a worktree of.
     var worktreeOf = ""
 
@@ -139,7 +143,7 @@ final class FakeBackend: PartialBackend {
             attention += ignoredByCodex.map(rowAboutCodex)
         }
         return try answer([
-            "version": "0.4.0", "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
+            "version": "0.4.0", "cli_version": cliVersion ?? NSNull(), "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
             "broker_reachable": isRunning, "broker_transport": "unix", "broker_url": "http://127.0.0.1:1",
             "instance_id": isRunning ? instance : "", "revision": isRunning ? revision : 0,
             "socket_path": "/tmp/state/run/mcpscope.sock",
@@ -196,7 +200,15 @@ final class FakeBackend: PartialBackend {
         if exposure == "gateway" { gateway.insert("\(repo)/\(server)") }
         revision += 1
         let isLive = gateway.contains("\(repo)/\(server)")
-        return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions"] as [String: Any])
+        return try answer(["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions",
+                           "outdated": outdated ?? NSNull()] as [String: Any])
+    }
+
+    func takeOff(server: String, repo: String) async throws -> ToggleResult {
+        try await run("take off \(repo) \(server)")
+        on[repo]?[server] = nil
+        revision += 1
+        return try answer(["repo": repo, "server": server, "enabled": false, "applies_to": "live", "outdated": outdated ?? NSNull()] as [String: Any])
     }
 
     func setKill(server: String, killed: Bool) async throws -> KillResult {
@@ -208,13 +220,19 @@ final class FakeBackend: PartialBackend {
 
     func loginBroker(server: String) async throws -> LoginStart {
         try await run("login \(server)")
-        if open.contains(where: { "\($0)-id" == server }) {
+        if open.contains(server) {
             return try answer((refusedCall.map { ["refused_call": $0] } ?? [:]).merging(["sign_in": "not_needed"]) { $1 } as [String: Any])
         }
         return LoginStart(authURL: signInPage, browserOpened: false)
     }
 
     func logoutBroker(server: String) async throws { try await run("logout \(server)") }
+
+    func clearCache(server: String?) async throws -> ClearCacheResult {
+        try await run("clear \(server ?? "")")
+        return try answer(["cleared": 1])
+    }
+
     func removeKeys(of server: String) async throws { try await run("no-key \(server)") }
 
     func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
@@ -316,7 +334,8 @@ final class FakeBackend: PartialBackend {
     /// Without `notes`, as in the versions that do not have them.
     func disallow(server: String) async throws -> DisallowResult {
         try await run("disallow \(server)")
-        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left] as [String: Any])
+        return try answer(["server": server, "allowed": false, "changed_repos": on.keys.filter { on[$0]?[server] == true }.sorted(), "left": left,
+                           "outdated": outdated ?? NSNull(), "still_runs": stillRuns ?? NSNull()] as [String: Any])
     }
 
     func removeServer(name: String) async throws -> RemoveServerResult {

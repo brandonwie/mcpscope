@@ -26,7 +26,7 @@ public struct RequestRow: Identifiable, Equatable, Sendable {
         let gateway = "gateway:"
         if event.server.hasPrefix(gateway) {
             (server, repo) = ("Gateway", event.repo ?? String(event.server.dropFirst(gateway.count)))
-        } else if event.method == "worktree/sync" {
+        } else if event.isFileUpdate {
             // Older services put the repository into the place of the server.
             (server, repo) = ("MCPScope", event.repo ?? event.server)
         } else {
@@ -105,6 +105,11 @@ public final class RequestRows {
     }
 }
 
+extension ActivityEvent {
+    /// MCPScope itself has updated the config files of a worktree. No agent has asked for anything.
+    var isFileUpdate: Bool { method == "worktree/sync" }
+}
+
 extension AppStore {
     /// The names of the servers by the ID that a request has.
     var namesByBrokerID: [String: String] {
@@ -112,9 +117,10 @@ extension AppStore {
     }
 
     /// The requests to one server. Servers with the same account have the same requests, because the service sees only
-    /// the account.
+    /// the account. An update of files is no request, and it has a repository in the place of the server, which can have the
+    /// name of one.
     public func requests(_ events: [ActivityEvent], to server: String) -> [ActivityEvent] {
         let id = self.server(server)?.brokerKey ?? server
-        return events.filter { $0.server == id }
+        return events.filter { $0.server == id && !$0.isFileUpdate }
     }
 }

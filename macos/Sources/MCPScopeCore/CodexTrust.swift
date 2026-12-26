@@ -31,6 +31,6 @@ public struct TrustResult: Codable, Equatable, Sendable {
 extension CLIRunner {
     /// Lets Codex use all settings in this folder. The command line tool changes nothing when no connected repository has it.
     public func trustCodex(repoPath: String) async throws -> TrustResult {
-        try decode(await change(["trust", repoPath, "--yes", "--json"] + manifestArgs()))
+        try decode(await change(["trust", "--yes", "--json"] + manifestArgs() + ["--", repoPath]))
     }
 }

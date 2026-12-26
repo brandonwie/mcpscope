@@ -596,6 +596,11 @@ extension MCPScopeSmoke {
             + "MCPScope does not write the OpenCode settings of web-app. \(rule).",
                    "a sentence for each reason: \(store.notices.last?.detail ?? "")")
 
+        // MCPScope may write the file of Codex, so a Review of the other one is not all that helps.
+        cli.files = [file("web-app", "claude", "refused_drift"), file("web-app", "codex", "drift")]
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.detail == "could not write 1 file", "why a file is still out of date: \(store.notices.last?.detail ?? "")")
+
         // Another error is no refusal, and new files end one.
         cli.files = []
         await store.rewriteConfigFiles(of: "web-app").value

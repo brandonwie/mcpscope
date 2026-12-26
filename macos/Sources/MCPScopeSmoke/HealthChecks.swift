@@ -248,6 +248,16 @@ extension MCPScopeSmoke {
             store.healthSummary.findings.map(\.title) == ["A config file of web-app was changed by hand"]
         }
 
+        // Something else than a refusal can stop it, such as a folder where nobody may write. That is no good news.
+        (cli.rewrite, cli.stopped) = ([cli.rewrite[2]], "docs-site: cannot change /tmp/docs-site/.mcp.json: permission denied")
+        await store.rewriteConfigFiles().value
+        let stopped = try value(of: store.notices.last)
+        try expect(stopped.kind == .error && stopped.text == "Could not rewrite the config files."
+            && stopped.detail == "docs-site: cannot change /tmp/docs-site/.mcp.json: permission denied\n/tmp/web-app/.mcp.json was changed by hand.",
+                   "what stopped it, and the file that stays: \(stopped)")
+        cli.stopped = nil
+        cli.rewrite = [("docs-site", "claude", ".mcp.json", "updated", ""), ("docs-site", "codex", ".codex/config.toml", "updated", ""), cli.rewrite[0]]
+
         // A command that breaks off has written some files too.
         cli.rewrite[2].status = "unchanged"
         cli.broken = ["render"]

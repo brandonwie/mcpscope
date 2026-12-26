@@ -141,7 +141,7 @@ extension AppStore {
     @discardableResult
     public func clearCache(of server: String? = nil) -> Task<Void, Never> {
         change(.global(.cache), failure: "Could not clear the cache") { [self] in
-            let count = try await backend.clearCache(server: server.map { self.server($0)?.brokerKey ?? $0 }).cleared
+            let count = try await backend.clearCache(server: server.map(wordForTool)).cleared
             post(.success, "Cleared \(count) cached \(count == 1 ? "answer" : "answers").", about: .global(.cache))
         }
     }

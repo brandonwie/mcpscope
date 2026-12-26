@@ -13,7 +13,7 @@ enum RequestWords {
     }
 
     static func request(of event: ActivityEvent) -> String {
-        if let tool = event.tool, !tool.isEmpty, event.method != "worktree/sync" { return tool }
+        if let tool = event.tool, !tool.isEmpty, !event.isFileUpdate { return tool }
         switch event.method {
         case "initialize": return "Start of a session"
         case "tools/list": return "List of tools"

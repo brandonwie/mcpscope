@@ -36,7 +36,8 @@ type switchResult struct {
 	Applies  string           `json:"applies_to,omitempty"` // "live" or "new_sessions"
 	Exposure string           `json:"exposure"`
 	Render   *renderer.Report `json:"render"`
-	Removed  bool             `json:"removed,omitempty"` // the server is off the list, with `off --remove`
+	Removed  bool             `json:"removed,omitempty"`  // the server is off the list, with `off --remove`
+	Outdated string           `json:"outdated,omitempty"` // why a config file does not have the switch yet, although the settings do
 
 	agents   []string // that can use the server in this repository
 	trust    string   // whether Codex uses its config files there, in the words of audit.CodexTrust.Of
@@ -226,7 +227,8 @@ func (r *switchResult) noticed() string {
 }
 
 // apply saves the switch and tells the running service. The result is not nil after an
-// error when the renderer refused, so that the caller can show why.
+// error when the renderer refused, so that the caller can show why, and when only a config file
+// does not have the switch.
 func (s serverSwitch) apply() (*switchResult, error) {
 	res := &switchResult{Repo: s.repo, Server: s.server, Enabled: s.enabled}
 	var (
@@ -234,6 +236,7 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		wasNative bool
 		rewrite   bool             // the config files change, and only a new session reads them
 		looked    *renderer.Report // at all files, before the settings changed
+		late      error            // the settings changed, and a config file did not
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
 		if m, err = loadManifest(s.manifestPath); err != nil {
@@ -297,10 +300,9 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		res.Removed = s.remove
 		if rewrite {
 			if res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true}); err != nil {
-				return outdated(err)
-			}
-			if refusedSince(looked, res.Render) {
-				return fmt.Errorf("the settings changed, but %w", res.Render.RefusedError())
+				late = outdated(err)
+			} else if refusedSince(looked, res.Render) {
+				late = fmt.Errorf("the settings changed, but %w", res.Render.RefusedError())
 			}
 		}
 		return nil
@@ -332,7 +334,10 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	if res.stale != nil {
 		res.stale = fmt.Errorf("The service blocks it, but %w", res.stale)
 	}
-	return res, nil
+	if late != nil {
+		res.Outdated = late.Error()
+	}
+	return res, late
 }
 
 // stopsCodex refuses a switch after which Codex does not start in the repository, because its own
@@ -406,13 +411,6 @@ func (s serverSwitch) change(m *manifest.Manifest) error {
 	case "native":
 		toggle.Exposure = s.exposure
 	case "gateway":
-		if srv.Transport == "stdio" && !srv.AllowDaemonStdio {
-			if !s.approveStdio {
-				return fmt.Errorf("the service would run the command of %s. Allow that with --approve-stdio", s.server)
-			}
-			srv.AllowDaemonStdio = true
-			m.Servers[s.server] = srv
-		}
 		if !throughService(srv) || !repo.GatewayEnabled() {
 			return errors.New("only a server that goes through MCPScope works through the gateway, in a repository whose gateway is on")
 		}
@@ -420,6 +418,14 @@ func (s serverSwitch) change(m *manifest.Manifest) error {
 			if !srv.AllowsVendor(agent) {
 				return fmt.Errorf("%s is closed for %s, and the gateway serves every agent of the repository", s.server, agentName(agent))
 			}
+		}
+		// Last, so that nobody allows a command for a switch that cannot work.
+		if srv.Transport == "stdio" && !srv.AllowDaemonStdio {
+			if !s.approveStdio {
+				return fmt.Errorf("the service would run the command of %s. Allow that with --approve-stdio", s.server)
+			}
+			srv.AllowDaemonStdio = true
+			m.Servers[s.server] = srv
 		}
 		toggle.Exposure = s.exposure
 	default:

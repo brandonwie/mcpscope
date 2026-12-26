@@ -29,9 +29,10 @@ extension AppStore {
         return setServer(server, in: repo, on: on, exposure: exposure, since: seen, isApproved: false)
     }
 
-    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it.
+    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it, and when the
+    /// server cannot run live: then the tool says why.
     private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
-        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true else { return false }
+        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true, canRunLive(server, in: repo) else { return false }
         let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
         ask("Let MCPScope run \(server)?",
             "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
@@ -73,6 +74,7 @@ extension AppStore {
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
                                                       approveStdio: isApproved)
+                if let reason = result.outdated { warn(undo.text, outdated: reason, about: item) }
                 guard result.appliesTo != "live" else { return }
                 outcome.isForNewSessions = true
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
@@ -92,7 +94,8 @@ extension AppStore {
     /// Whether this server can reach sessions of this repo that already run (`Exposure.gateway`).
     public func canRunLive(_ server: String, in repo: String) -> Bool {
         guard let row = repoServer(server, in: repo), let repo = self.repo(repo) else { return false }
-        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied)
+        // The gateway serves every agent of the repo.
+        return (repo.isGatewayEnabled || row.isGateway) && (!row.isRemote || row.isDaemonProxied) && repo.agents(without: row).isEmpty
     }
 
     /// The row of the repo, or the row that the server would get there.
@@ -284,7 +287,7 @@ extension AppStore {
             try checkKeyStore()
             let start: LoginStart
             do {
-                start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+                start = try await backend.loginBroker(server: wordForTool(server))
             } catch {
                 // The service ends an older sign-in before it registers a new one, so that page can be dead by now. When it is not, the
                 // status still tells that the user has signed in.
@@ -350,7 +353,7 @@ extension AppStore {
                     guard self.server(server)?.authTier == "broker" else { return post(.warning, news, about: .server(server)) }
                     return askToSignOut(of: server, after: news)
                 }
-                try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                try await backend.logoutBroker(server: wordForTool(server))
                 stopWaiting(for: server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }

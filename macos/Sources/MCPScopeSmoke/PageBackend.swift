@@ -12,6 +12,8 @@ final class PageBackend: PartialBackend {
     var files: [File] = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
+    /// Why `render` stopped after the files that it names.
+    var stopped: String?
     /// The commands that do not work: `status`, `doctor`, `check` for the look at the config files, `render` and `backups`.
     var broken: Set<String> = []
     /// The one problem that the status names instead of its own.
@@ -84,13 +86,15 @@ final class PageBackend: PartialBackend {
             return file
         }
         try run("render")
-        return try report(rewrite)
+        return try report(rewrite, stopped: stopped)
     }
 
-    func report(_ files: [File]) throws -> ConfigFilesReport {
-        try answer(["actions": files.map {
+    func report(_ files: [File], stopped: String? = nil) throws -> ConfigFilesReport {
+        var report: [String: Any] = ["actions": files.map {
             ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\($0.repo)/\($0.path)", "status": $0.status, "detail": $0.detail]
-        }])
+        }]
+        report["error"] = stopped
+        return try answer(report)
     }
 
     func audit(repoPath: String?) async throws -> AuditReport {

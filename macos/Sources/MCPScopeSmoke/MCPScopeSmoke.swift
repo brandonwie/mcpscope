@@ -243,6 +243,7 @@ struct MCPScopeSmoke {
         try await checkRoutes()
         try await checkRunner()
         try await checkCancellation()
+        try await checkLinkToTool()
         try await checkEventStream()
         try await checkPanel()
         try await checkStore()

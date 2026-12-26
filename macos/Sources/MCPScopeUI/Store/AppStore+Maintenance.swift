@@ -37,7 +37,8 @@ extension AppStore {
             defer { recheckConfigFiles() }
             let rewrite = Rewrite(try await backend.renderAll())
             refusedFiles = Dictionary(grouping: rewrite.left, by: \.repo)
-            post(rewrite.left.isEmpty ? .success : .warning, rewrite.title, detail: rewrite.detail, about: .global(.configFiles))
+            post(rewrite.error != nil ? .error : rewrite.left.isEmpty ? .success : .warning, rewrite.title, detail: rewrite.detail,
+                 about: .global(.configFiles))
         }
     }
 
