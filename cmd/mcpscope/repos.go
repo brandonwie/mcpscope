@@ -350,7 +350,7 @@ func (r *newRepo) print() {
 	}
 	switch {
 	case !r.render:
-		say("No config file was written. Do that with: mcpscope render --repo %s\n", r.slug)
+		say("This command wrote no config files. A running service may write them shortly. To write them now: mcpscope render --repo %s\n", r.slug)
 	case len(served) == 0:
 		say("No server goes through MCPScope yet. Turn one on with: mcpscope on <server> --repo %s\n", r.slug)
 	default:
