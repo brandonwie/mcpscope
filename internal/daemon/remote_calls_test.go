@@ -107,7 +107,10 @@ func (s *wireServer) says(event string) {
 	s.mu.Lock()
 	newest := fmt.Sprint("session-", s.sessions)
 	s.mu.Unlock()
-	s.stream(newest) <- event
+	select {
+	case s.stream(newest) <- event:
+	case <-time.After(10 * time.Second): // nobody listens, so the news does not arrive
+	}
 }
 
 // asks sends a ping on the stream for news, and waits for its answer.
