@@ -16,7 +16,8 @@ import (
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
 	var clashes []Action
 	path, was := opts.forAllWork("codex"), codexForms(before, slug)
-	for _, c := range codexServers(path).against(codexForms(after, slug)) {
+	own, _ := codexServers(path)
+	for _, c := range own.against(codexForms(after, slug)) {
 		if was[c.Server] == c.Ours {
 			continue
 		}
@@ -27,15 +28,6 @@ func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) [
 		})
 	}
 	return clashes
-}
-
-// codexServers returns the servers in the settings that Codex has for every folder.
-func (o Options) codexServers() (map[string]any, error) {
-	raw, err := readFile(o.forAllWork("codex"))
-	if err != nil {
-		return nil, err
-	}
-	return CodexServerTables(string(raw))
 }
 
 // codexForms tells what the tables have that MCPScope writes for Codex in a repository.

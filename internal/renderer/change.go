@@ -22,7 +22,7 @@ func RenderChange(before, after *manifest.Manifest, slug string, opts Options) (
 	}
 	rep := &Report{Actions: []Action{}}
 	var changed, left []string
-	codex := codexServers(opts.forAllWork("codex"))
+	codex, _ := codexServers(opts.forAllWork("codex"))
 	for _, v := range repo.Vendors {
 		if wanted(before, slug, v) != wanted(after, slug, v) || v == "codex" && codex.comesOn(before, after, slug) {
 			changed = append(changed, v)

@@ -23,10 +23,13 @@ func CodexServersIn(doc map[string]any) CodexServers {
 
 // codexServers returns the servers in a config file of Codex. It has none when it is missing, or when nobody
 // can read it.
-func codexServers(path string) CodexServers {
-	raw, _ := os.ReadFile(path)
-	doc, _ := toml.Parse(string(raw))
-	return CodexServersIn(doc)
+func codexServers(path string) (CodexServers, error) {
+	raw, err := readFile(path)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := toml.Parse(string(raw))
+	return CodexServersIn(doc), err
 }
 
 // CodexClash is a server that has a command in one of two files of Codex, and an address in the other one.
@@ -82,7 +85,7 @@ func (s CodexServers) Clashes(m *manifest.Manifest, slug, dir string) []CodexCla
 	if len(clashes) == 0 {
 		return nil
 	}
-	there := codexServers(file)
+	there, _ := codexServers(file)
 	return slices.DeleteFunc(clashes, func(c CodexClash) bool { return codexForm(there[c.Server]) != c.Ours })
 }
 
@@ -91,8 +94,9 @@ func (s CodexServers) Clashes(m *manifest.Manifest, slug, dir string) []CodexCla
 func leftInCodex(m *manifest.Manifest, file string) map[string]string {
 	raw, _ := os.ReadFile(file)
 	doc, _ := parseCodex(string(raw))
+	tables, _ := codexServers(file)
 	forms := map[string]string{}
-	for name, table := range codexServers(file) {
+	for name, table := range tables {
 		if doc.owned[name] || pointsHere(m, name, table) {
 			forms[name] = codexForm(table)
 		}
@@ -120,7 +124,7 @@ func (s CodexServers) inFolder(m *manifest.Manifest, slug, dir string, own func(
 	if len(names) == 0 {
 		return nil
 	}
-	tables := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
+	tables, _ := codexServers(filepath.Join(dir, agentFiles["codex"][0]))
 	return slices.DeleteFunc(names, func(name string) bool {
 		table, _ := tables[name].(map[string]any)
 		form, own := codexForm(table), codexForm(s[name])

@@ -19,7 +19,7 @@ func TestAFileThatStayedCanStopCodex(t *testing.T) {
 	r.ownCodex("[mcp_servers.notion]\ncommand = \"notion\"\n")
 	written := r.read(codexFile)
 	want := []CodexClash{{"notion", "a command", "an address"}}
-	stops := func() []CodexClash { return codexServers(r.opts.forAllWork("codex")).Clashes(r.m, "web-app", r.dir) }
+	stops := func() []CodexClash { return r.inCodex().Clashes(r.m, "web-app", r.dir) }
 
 	for name, agents := range map[string][]string{"without Codex": {"claude"}, "read only": {}} {
 		r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.Vendors = agents })

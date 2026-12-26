@@ -121,7 +121,7 @@ func Render(m *manifest.Manifest, opts Options) (*Report, error) {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
-	codex := codexServers(opts.forAllWork("codex"))
+	codex, _ := codexServers(opts.forAllWork("codex"))
 
 	for _, slug := range slugs {
 		repo := m.Repos[slug]

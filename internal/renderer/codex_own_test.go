@@ -31,6 +31,16 @@ func (r *sharedRepo) ownCodex(text string) {
 	}
 }
 
+// inCodex returns the servers in these settings.
+func (r *sharedRepo) inCodex() CodexServers {
+	r.t.Helper()
+	servers, err := codexServers(r.opts.forAllWork("codex"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return servers
+}
+
 // settled checks that MCPScope finds nothing to do in any file, and that it writes none.
 func (r *sharedRepo) settled(when string) {
 	r.t.Helper()
@@ -273,7 +283,7 @@ url = "http://127.0.0.1:5432/mcp"
 [mcp_servers.playwright]
 url = "http://127.0.0.1:8931/mcp"
 `)
-	clashes := func() []CodexClash { return codexServers(r.opts.forAllWork("codex")).Clashes(r.m, "web-app", r.dir) }
+	clashes := func() []CodexClash { return r.inCodex().Clashes(r.m, "web-app", r.dir) }
 	if got := clashes(); len(got) != 0 {
 		t.Errorf("there is no file in the folder yet: %+v", got)
 	}
@@ -308,7 +318,7 @@ url = "http://127.0.0.1:8931/mcp"
 func TestLeftOutUntilTheFileSaysIt(t *testing.T) {
 	r := newSharedRepo(t)
 	r.withServers()
-	left := func() []string { return codexServers(r.opts.forAllWork("codex")).LeftOut(r.m, "web-app", r.dir) }
+	left := func() []string { return r.inCodex().LeftOut(r.m, "web-app", r.dir) }
 	r.ownCodex(notionOff + "[mcp_servers.mcpscope]\nenabled = false\n")
 	if got := left(); len(got) != 0 {
 		t.Errorf("there is no file in the folder yet: %v", got)

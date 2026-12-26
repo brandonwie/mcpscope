@@ -31,7 +31,7 @@ func TestAServerWithAnOwnKey(t *testing.T) {
 			r.withServers()
 			r.render(Options{})
 			r.ownCodex(entry + off + tc.own)
-			own := codexServers(r.opts.forAllWork("codex"))
+			own := r.inCodex()
 			var keys, left []string
 			if tc.key {
 				keys = []string{"notion"}
@@ -58,7 +58,7 @@ func TestAnOwnKeyWithoutUse(t *testing.T) {
 	r := newSharedRepo(t)
 	r.withServers()
 	r.ownCodex("[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\nbearer_token_env_var = \"NOTION_KEY\"\n")
-	keys := func() []string { return codexServers(r.opts.forAllWork("codex")).WithOwnKey(r.m, "web-app", r.dir) }
+	keys := func() []string { return r.inCodex().WithOwnKey(r.m, "web-app", r.dir) }
 	if got := keys(); len(got) != 0 {
 		t.Errorf("there is no file in the folder yet: %v", got)
 	}
