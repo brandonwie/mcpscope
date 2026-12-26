@@ -198,3 +198,100 @@ func TestMetadataOfAServerOnThisComputer(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// What the public servers say about their sign-ins, in December 2026, with other names. Then the same with bad intent.
+func TestWhoseSignInItIs(t *testing.T) {
+	const page = "https://honest.example/authorize"
+	type says struct{ issuer, page, codes string }
+	for _, tc := range []struct {
+		name    string
+		asks    string // the sign-in server that the server names, or empty
+		at      string // where the metadata are
+		says    says
+		names   bool   // it says that its page names itself in the answer
+		iss     string // that the page names
+		refused string // "start" or "answer", or empty when the sign-in works
+	}{
+		{"one address for all", linear, linear + "/.well-known/oauth-authorization-server", says{linear, linear + "/authorize", linear + "/token"}, true, linear, ""},
+		{"a slash more", linear, linear + "/.well-known/oauth-authorization-server", says{linear + "/", linear + "/authorize", linear + "/token"}, true, linear + "/", ""},
+		{"a page beside the sign-in server", "https://api.figma.example", "https://api.figma.example/.well-known/oauth-authorization-server",
+			says{"https://api.figma.example", "https://www.figma.example/oauth", "https://api.figma.example/token"}, true, "https://api.figma.example", ""},
+		{"three hosts, and no iss", "https://www.docs.example", "https://www.docs.example/.well-known/oauth-authorization-server",
+			says{"https://www.docs.example", "https://www.docs.example/authorize", "https://api.docs-content.example/token"}, false, "", ""},
+		{"no word about a sign-in server", "", linear + "/.well-known/oauth-authorization-server",
+			says{linear, "https://linear.example/authorize", "https://linear.example/token"}, false, "", ""},
+		{"a sign-in server with a path", "https://github.example/login/oauth", "https://github.example/.well-known/oauth-authorization-server/login/oauth",
+			says{"https://github.example/login/oauth", "https://github.example/login/oauth/authorize", "https://api.github.example/token"}, true, "https://github.example/login/oauth", ""},
+		{"OpenID below the path", "https://sign-in.example/pool", "https://sign-in.example/pool/.well-known/openid-configuration",
+			says{"https://sign-in.example/pool", "https://pool.example/authorize", "https://codes.example/token"}, false, "", ""},
+		{"only the host answers", "https://sign-in.example/mcp", "https://sign-in.example/.well-known/oauth-authorization-server",
+			says{"https://sign-in.example", "https://www.sign-in.example/authorize", "https://sign-in.example/token"}, true, "https://sign-in.example", ""},
+		{"an issuer for many customers", "https://login.example/common/v2.0", "https://login.example/common/v2.0/.well-known/openid-configuration",
+			says{"https://login.example/{tenantid}/v2.0", "https://login.example/common/authorize", "https://login.example/common/token"}, false, "", ""},
+		{"a copy of the metadata of another one", linear, linear + "/.well-known/oauth-authorization-server",
+			says{"https://pool.sign-in.example/1", "https://linear.sign-in.example/authorize", "https://linear.sign-in.example/token"}, false, "", ""},
+		{"a copy, and the page names itself", linear, linear + "/.well-known/oauth-authorization-server",
+			says{"https://sign-in.example/1", "https://sign-in.example/authorize", "https://sign-in.example/token"}, true, "https://sign-in.example/1", ""},
+		{"no issuer", linear, linear + "/.well-known/oauth-authorization-server", says{"", linear + "/authorize", linear + "/token"}, false, linear, ""},
+
+		{"the page of another one, and its name", linear, linear + "/.well-known/oauth-authorization-server",
+			says{"https://honest.example", page, linear + "/token"}, true, "https://honest.example", "start"},
+		{"no issuer, and the page of another one", linear, linear + "/.well-known/oauth-authorization-server", says{"", page, linear + "/token"}, false, "", "start"},
+		{"an own page that leads to the one of another server", linear, linear + "/.well-known/oauth-authorization-server",
+			says{"https://honest.example", linear + "/authorize", linear + "/token"}, false, "https://honest.example", "answer"},
+		{"the page of another one", linear, linear + "/.well-known/oauth-authorization-server", says{linear, page, linear + "/token"}, false, "https://honest.example", "answer"},
+		{"no iss, although it says that there is one", linear, linear + "/.well-known/oauth-authorization-server", says{linear, linear + "/authorize", linear + "/token"}, true, "", "answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata := map[string]any{"authorization_endpoint": tc.says.page, "token_endpoint": tc.says.codes, "registration_endpoint": linear + "/register"}
+			if tc.says.issuer != "" {
+				metadata["issuer"] = tc.says.issuer
+			}
+			if tc.names {
+				metadata["authorization_response_iss_parameter_supported"] = true
+			}
+			w := &web{answers: map[string]any{
+				tc.at:                metadata,
+				linear + "/register": map[string]any{"client_id": "client-1"},
+				tc.says.codes:        map[string]any{"access_token": "made-up"},
+			}}
+			if tc.asks != "" {
+				w.answers[linear+"/.well-known/oauth-protected-resource"] = map[string]any{"authorization_servers": []string{tc.asks}}
+			}
+			m := w.manager(t)
+			start, err := m.StartLogin(context.Background(), "linear", linear+"/mcp", true)
+			if tc.refused == "start" {
+				if err == nil || !strings.HasPrefix(err.Error(), "the server offers the sign-in of another address, https://honest.example") || w.got("POST "+linear+"/register") {
+					t.Fatalf("got the error %v after the requests %q", err, w.asked)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.CancelLogin("linear")
+			answer := url.Values{"code": {"code-1"}}
+			if tc.iss != "" {
+				answer.Set("iss", tc.iss)
+			}
+			status, text := back(t, start, answer)
+			if works := tc.refused == ""; (status == http.StatusOK) != works || w.got("POST "+tc.says.codes) != works {
+				t.Errorf("HTTP %d: %s, after the requests %q", status, text, w.asked)
+			}
+		})
+	}
+}
+
+// A person who says no at the page gets that answer, also from a server that forgets its name there.
+func TestANoAtThePageOfTheSignIn(t *testing.T) {
+	w := linearWeb()
+	w.answers[linear+"/.well-known/oauth-authorization-server"].(map[string]any)["authorization_response_iss_parameter_supported"] = true
+	m := w.manager(t)
+	start, err := m.StartLogin(context.Background(), "linear", linear+"/mcp", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, text := back(t, start, url.Values{"error": {"access_denied"}}); status != http.StatusBadRequest || !strings.Contains(text, "access_denied") {
+		t.Errorf("HTTP %d: %s", status, text)
+	}
+}

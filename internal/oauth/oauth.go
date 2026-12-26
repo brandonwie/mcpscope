@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -40,8 +41,10 @@ type ASMetadata struct {
 	RegistrationEndpoint    string   `json:"registration_endpoint,omitempty"`
 	ScopesSupported         []string `json:"scopes_supported,omitempty"`
 	CodeChallengeMethods    []string `json:"code_challenge_methods_supported,omitempty"`
+	NamesIssuer             bool     `json:"authorization_response_iss_parameter_supported,omitempty"`
 	Resource                string   `json:"-"`
 	ResourceScopesSupported []string `json:"-"`
+	asked                   string   // the address that the issuer has to be, see fits
 }
 
 // LoginStartResult is returned immediately when a browser PKCE OAuth login is initiated.
@@ -179,6 +182,15 @@ func (m *Manager) Discover(ctx context.Context, upstreamURL string) (*ASMetadata
 					return nil, err
 				}
 			}
+			if meta.asked = authServerBase; sameIssuer(meta.Issuer, asOrigin) { // only the host has an answer
+				meta.asked = asOrigin
+			}
+			// These metadata are of another server (RFC 8414, 3.3). Some servers hand out such a copy, and then the code goes
+			// back to the host of the page that gives it.
+			page, err := url.Parse(meta.AuthorizationEndpoint)
+			if err != nil || !sameIssuer(meta.Issuer, meta.asked) && !sameHost(meta.TokenEndpoint, page) {
+				return nil, fmt.Errorf("the server offers the sign-in of another address, %s", cmp.Or(meta.Issuer, meta.AuthorizationEndpoint))
+			}
 			meta.Resource = resourceVal
 			meta.ResourceScopesSupported = prmScopes
 			return &meta, nil
@@ -209,6 +221,20 @@ func isHere(u *url.URL) bool {
 	name := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	ip := net.ParseIP(name)
 	return name == "localhost" || strings.HasSuffix(name, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+// sameIssuer compares two names of a sign-in server. Some have a slash at the end in one place only.
+func sameIssuer(a, b string) bool { return strings.TrimRight(a, "/") == strings.TrimRight(b, "/") }
+
+// fits tells whether the page that answers with this iss is the one of this sign-in (RFC 9207). A hostile server can
+// name the page of another one, or lead on to it, and would get the code here that opens the account there. So iss is
+// the address that MCPScope asked. In a copy of the metadata of another server it is that one, and it gets the code.
+func (meta *ASMetadata) fits(iss string) bool {
+	if iss == "" {
+		return !meta.NamesIssuer
+	}
+	owner, err := url.Parse(iss)
+	return sameIssuer(iss, meta.asked) || err == nil && sameIssuer(iss, meta.Issuer) && sameHost(meta.TokenEndpoint, owner)
 }
 
 // sameHost tells whether an address belongs to the host of the server. localhost has more names than one.
@@ -425,16 +451,18 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 			http.Error(w, "Invalid OAuth state parameter.", http.StatusBadRequest)
 			return
 		}
-		// The page says who it is (RFC 9207). A hostile server can name the sign-in page of another one,
-		// and would get the code here that opens the account there.
-		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
-			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
-			login.end(nil)
-			return
-		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
 			desc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
+			login.end(nil)
+			return
+		}
+		if iss := r.URL.Query().Get("iss"); !meta.fits(iss) {
+			why := "This sign-in page belongs to another server"
+			if iss == "" {
+				why = "This sign-in page does not say which server it belongs to, although its server promised that"
+			}
+			http.Error(w, why+", so MCPScope did not finish the sign-in.", http.StatusBadRequest)
 			login.end(nil)
 			return
 		}
