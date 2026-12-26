@@ -32,6 +32,7 @@ type sharedJSON struct {
 	target    string                     // where that link of the owner leads
 	whole     bool                       // an old version wrote everything except passed
 	unknown   bool                       // MCPScope wrote into the file, and no receipt tells what
+	moves     bool                       // the entries have another place now, and there is no backup of what somebody changed in them
 	passed    map[string]json.RawMessage // see receipt.Passthrough
 	extra     map[string]json.RawMessage // entries of a plugin that this file replaces
 	effect    string                     // what else goes away, for the report
@@ -210,6 +211,8 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			if mine = author != theirs || r.Takeover; !mine {
 				plan.equal = append(plan.equal, name)
 			}
+		case t.moves && author != ours && leadsHere(value):
+			plan.changed = append(plan.changed, name)
 		case author != ours && slices.Contains(twice, name) && (wanted || r.Takeover && served[name]):
 			plan.twice = append(plan.twice, name)
 		case author == ours, r.Takeover && served[name], r.clean && leadsHere(value):

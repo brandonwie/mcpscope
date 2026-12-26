@@ -222,6 +222,7 @@ func (r *reconciler) projectFile(wt string, at place, settings bool) error {
 		t.target, t.effect = linkNote(path)
 	}
 	if settings { // Git sees this file too, so nothing of MCPScope may be in it any more
+		t.moves = !r.Takeover
 		out := *r
 		out.clean, out.Takeover = true, false
 		return out.reconcileShared(t, nil)

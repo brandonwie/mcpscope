@@ -244,6 +244,56 @@ func TestTheOldPlaceKeepsItsServersUntilTheNewOneHasThem(t *testing.T) {
 	}
 }
 
+// Git sees .mcp.json now, and the servers cannot leave it: a server of the owner is in the way in the settings, or he changed
+// an entry in the file. The report was about the settings only, so nobody knew that the access token is still in the other
+// file. And a changed entry went away without a word.
+func TestTheTokenIsNamedWhenTheServersCannotMove(t *testing.T) {
+	const command = "mcpscope adopt ~/web-app --takeover-foreign"
+	shown := "Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !.mcp.json in line 1"
+	for name, tt := range map[string]struct {
+		settings bool   // the owner has a server there
+		file     string // what the report says about .mcp.json
+	}{
+		"a server in the settings":    {true, shown},
+		"a changed entry in the file": {false, shown + "; somebody changed the entry mcpscope after MCPScope wrote it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true })
+			r.render(r.opts)
+			r.write(".gitignore", "!.mcp.json\n")
+			if tt.settings {
+				r.write("../.claude.json", `{"projects": {"`+r.dir+`": {"mcpServers": {"notion": {"command": "my-notion"}}}}}`)
+			} else {
+				r.write(".mcp.json", strings.Replace(r.read(".mcp.json"), `"type": "http"`, `"type": "http", "timeout": 60000`, 1))
+			}
+			file := r.read(".mcp.json")
+			for how, opts := range map[string]Options{"doctor": {CheckOnly: true}, "the audit": {DryRun: true}, "the service": r.opts} {
+				rep, err := Render(r.m, opts)
+				if err != nil || !rep.Refused {
+					t.Fatalf("%s: %+v %v", how, rep, err)
+				}
+				a := r.about(rep, ".mcp.json")
+				if a.Detail != tt.file || !a.Exposed || a.Repair != command || a.Effect != "The command replaces entries that MCPScope did not write, after a backup." {
+					t.Errorf("%s: %+v", how, a)
+				}
+				if a := r.about(rep, filepath.Join(r.home, ".claude.json")); tt.settings && (a.Detail != foreignReason([]string{"notion"}) || a.Exposed || a.Repair != command) {
+					t.Errorf("%s: %+v", how, a)
+				}
+			}
+			if now := r.read(".mcp.json"); now != file {
+				t.Errorf("the file changed: %s", now)
+			}
+			opts := r.opts
+			opts.Takeover = true // the command does this after a backup
+			r.render(opts)
+			if files := r.shown(r.dir); len(files) > 0 || !strings.Contains(r.read("../.claude.json"), "/mcp/r/web-app/s/notion") {
+				t.Errorf("Git sees the access token in %v, and the settings have %s", files, r.read("../.claude.json"))
+			}
+		})
+	}
+}
+
 // Some people keep the settings of Claude Code in a repository, with a link to them in the home folder, or the home folder
 // is a repository. MCPScope asked Git only about the files in the folders that it connects, so its access token came into a
 // file that Git shares.
