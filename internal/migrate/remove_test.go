@@ -1006,6 +1006,29 @@ func TestRestoreOfARemovalBesideAServerWithItsID(t *testing.T) {
 	}
 }
 
+// The repository can have fewer agents than when the server left, while a file of the others still has its entries. The
+// backup of the restore did not have that file, and the restore ended with a crash in the middle.
+func TestRestoreOfARemovalAfterItsAgentLeft(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(web, with("notion", "linear"))
+	id := s.remove("linear").BackupID
+	own := s.connect(login, with("notion"), func(o *AdoptOptions) { o.Confirm, o.Vendors = []string{"worktree"}, []string{"claude"} }).BackupID
+	if _, _, err := s.setAgents("web-app", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	s.takeBack(own)
+	before := s.files()
+	undo := s.takeBack(id).UndoBackupID
+	if text := s.read(filepath.Join(login, ".codex/config.toml")); !strings.Contains(text, "/mcp/r/web-app/s/linear") {
+		t.Errorf("linear is not back: %s", text)
+	}
+	s.takeBack(undo)
+	s.same("after the undo", s.files(), before)
+}
+
 // The other kinds of backups take the way that they had before.
 func TestRestoreBackupTakesEveryKind(t *testing.T) {
 	s := newSandbox(t)

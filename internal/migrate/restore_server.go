@@ -258,7 +258,7 @@ func (r serverRestore) capture(c *change) error {
 			return err
 		}
 	}
-	return nil
+	return r.captureFiles(c)
 }
 
 // changeKeys brings the keys of the server back, or deletes them when the server goes away again. This is

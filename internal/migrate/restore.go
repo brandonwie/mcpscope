@@ -301,14 +301,8 @@ func (r *restoration) capture(c *change) error {
 			}
 		}
 	}
-	for _, item := range r.files {
-		kind := item.Kind
-		if kind == "referent" {
-			kind = "legacy"
-		}
-		if err := c.save(kind, item.Vendor, item.OriginalPath); err != nil {
-			return err
-		}
+	if err := r.captureFiles(c); err != nil {
+		return err
 	}
 	for _, repo := range r.repos {
 		if err := c.savePlaces(repo.settings, repo.slug, renderer.Agents, renderer.Options{StateDir: r.state}); err != nil {
@@ -321,6 +315,20 @@ func (r *restoration) capture(c *change) error {
 		}
 	}
 	r.toMain.save(c)
+	return nil
+}
+
+// captureFiles saves the files that go back. A repository can have fewer agents by now, so its places are not enough.
+func (r *restoration) captureFiles(c *change) error {
+	for _, item := range r.files {
+		kind := item.Kind
+		if kind == "referent" {
+			kind = "legacy"
+		}
+		if err := c.save(kind, item.Vendor, item.OriginalPath); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
