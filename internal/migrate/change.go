@@ -36,11 +36,13 @@ type change struct {
 // sign-in, so it comes when nothing else can fail. The caller holds the locks. The id of the
 // backup is empty when the change was not made.
 func withBackup(stateDir string, rec BackupRecord, capture, do func(*change) error, last ...func() error) (id string, err error) {
+	_, _ = dropLeftovers(stateDir) // one that stays harms nobody, and `mcpscope backups delete` names it
 	rec.SchemaVersion, rec.ID, rec.CreatedAt = 1, newBackupID(rec.idName()), nextBackupTime(stateDir)
 	c := &change{BackupRecord: &rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), wrote: map[string]string{}, first: map[string]BackedUpItem{}}
 	if err := os.MkdirAll(c.bundle, 0o700); err != nil {
 		return "", fmt.Errorf("create backup bundle: %w", err)
 	}
+	defer holdBundle(c.bundle)()
 	err = capture(c)
 	if err == nil {
 		err = c.prepare()

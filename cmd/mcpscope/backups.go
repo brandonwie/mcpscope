@@ -100,7 +100,7 @@ func deleteBackups(stateDir string, ids []string, age string, asJSON bool) error
 		}
 	}
 	for _, id := range ids {
-		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) {
+		if !slices.ContainsFunc(list, func(b migrate.BackupRecord) bool { return b.ID == id }) && !migrate.IsLeftover(stateDir, id) {
 			return unknownBackup(list, id)
 		}
 	}

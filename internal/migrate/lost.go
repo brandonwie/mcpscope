@@ -50,6 +50,10 @@ func keepLost(stateDir, slug, folder string, files []renderer.LostFile) (id stri
 		}
 	}
 	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		return "", err
+	}
+	defer holdBundle(bundle)()
 	for i, f := range files {
 		err = errors.Join(err, writePrivateFile(filepath.Join(bundle, rec.Items[i].SnapshotRel), f.Text, 0o600))
 	}
