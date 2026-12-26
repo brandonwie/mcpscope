@@ -507,7 +507,8 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 	if now == nil && r.wentAway(item) {
 		return nil, nil, nil // see nameGone
 	}
-	gone := r.undo.at(item.OriginalPath).target().EntryType == "absent" // else only entries of MCPScope were in it
+	// It was gone, or MCPScope made it again after that, or nobody noted what version 0.3 left. Else its owner took his part out.
+	gone := r.undo.at(item.OriginalPath).target().EntryType == "absent" || item.AfterSHA256 == "" || r.rec.Finished() && r.cameAgain(item.OriginalPath)
 	if now == nil && (!global && gone || item.AfterSHA256 == "absent") {
 		return saved, nil, nil // so it comes back as a whole
 	}
@@ -535,6 +536,20 @@ func (r *restoration) textBack(item *BackedUpItem, taken takenEntries, saved, no
 		notes = append(notes, fmt.Sprintf("%s in %s came later, so it stays.", name, renderer.Tilde(f.path)))
 	}
 	return text, notes, nil
+}
+
+// cameAgain reports whether MCPScope made a config file again since the change, because somebody had deleted it.
+func (r *restoration) cameAgain(path string) bool {
+	times := func(c *change) (n int) {
+		for i := range c.Items {
+			if item := &c.Items[i]; item.Kind == "receipt" {
+				text, _ := item.content(c.bundle) // what nobody can read counts nothing
+				n += renderer.MadeAgain(text, path)
+			}
+		}
+		return n
+	}
+	return times(r.undo) > times(&change{BackupRecord: r.rec, bundle: r.bundle})
 }
 
 // wentAway reports whether a file was gone already when this restore began, after a change that was stopped and that

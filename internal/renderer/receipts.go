@@ -43,6 +43,7 @@ type receipt struct {
 	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
+	Again    int               `json:"made_again,omitempty"`    // how often MCPScope made the file again, because it was gone
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
 
 	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
@@ -462,6 +463,13 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
+// MadeAgain returns how often MCPScope made a config file again, because it was gone, as the text of saved receipts says.
+func MadeAgain(receipts []byte, path string) int {
+	var files map[string]receipt
+	_ = json.Unmarshal(receipts, &files)
+	return files[path].Again
+}
+
 // Written returns the servers that are in a config file just as MCPScope wrote them last, as its receipts say, and whether
 // the whole file is as MCPScope left it.
 func Written(stateDir, path string) (servers []string, whole bool) {
@@ -801,7 +809,9 @@ func marked(v, p string, raw []byte) bool {
 func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool, note string) error {
 	if !r.clean {
 		if old == nil {
-			rec.Preimage = ""
+			if rec.Preimage = ""; next != nil && rec.SHA != "" && rec.SHA != digest(nil) {
+				rec.Again++
+			}
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}

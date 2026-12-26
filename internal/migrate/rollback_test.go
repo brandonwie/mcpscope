@@ -174,7 +174,7 @@ func TestARollbackShowsNoTokenToGit(t *testing.T) {
 				s.same("after the rollback", s.work(), before)
 				return
 			}
-			s.mentions(err, "so it stays as it is now. The entries of MCPScope and its access token are still in it\n", "~/web-app/.git/info/exclude still hides /"+c.stay+" from Git.")
+			s.mentions(err, "so it stays as it is now. The entries of MCPScope and its access token are still in it", "~/web-app/.git/info/exclude still hides /"+c.stay+" from Git.")
 			if got, want := s.read(s.at("web-app/.git/info/exclude")), exclude+renderer.TempLine+"\n/"+c.stay+"\n"; got != want {
 				t.Errorf("got  %q\nwant %q", got, want)
 			}

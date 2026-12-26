@@ -409,6 +409,7 @@ func TestTheLastServerThatItsOwnerRemoved(t *testing.T) {
 			}
 			s.restore(with.UndoBackupID)
 			s.edit(rel, `"figma": {"command": "figma"}, `, "")
+			s.update() // now the receipts say that the file is as MCPScope left it
 			before := s.work()
 			rep := s.restore(undo)
 			if text, err := readFile(s.at(rel)); err != nil || text != nil {
