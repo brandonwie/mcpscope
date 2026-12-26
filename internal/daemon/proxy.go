@@ -263,7 +263,7 @@ func (d *Daemon) initializeMCP(w http.ResponseWriter, key scope, req rpcRequest,
 		ClientInfo      struct{ Name string }
 	}
 	_ = json.Unmarshal(req.Params, &initParams)
-	proto := negotiateProtocol(initParams.ProtocolVersion)
+	proto := stdio.NegotiateProtocol(initParams.ProtocolVersion)
 
 	info := map[string]string{"name": manifest.GatewayServerName, "version": version.Version}
 	// An older `mcpscope verify`, which calls itself mcpscope-verify, knows no other name.
@@ -1310,15 +1310,6 @@ func canonicalJSON(raw json.RawMessage) []byte {
 		return trimmed
 	}
 	return out
-}
-
-func negotiateProtocol(clientVer string) string {
-	switch clientVer {
-	case "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05":
-		return clientVer
-	default:
-		return "2025-11-25"
-	}
 }
 
 func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result json.RawMessage) {

@@ -25,7 +25,6 @@ func TestTheNameOfAServerForAnAgent(t *testing.T) {
 	for _, tc := range []struct{ path, agent, protocol, name, title string }{
 		{"s/linear-id", "codex-mcp-client", "2025-11-25", "linear (MCPScope)", "linear (MCPScope)"},
 		{"s/linear-id", "claude-code", "2025-06-18", "linear (MCPScope)", "linear (MCPScope)"},
-		{"s/linear-id", "claude-code", "2025-03-26", "linear (MCPScope)", ""},
 		{"s/linear-id", "claude-code", "2024-11-05", "linear (MCPScope)", ""},
 		{"gateway", "claude-code", "2025-11-25", "mcpscope", ""},
 		// `mcpscope verify` of an older version knows only this name.

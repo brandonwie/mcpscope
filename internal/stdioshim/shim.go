@@ -118,9 +118,7 @@ func (o Options) disabled(req stdio.Message) stdio.Message {
 func (o Options) initialize(req stdio.Message) stdio.Message {
 	var p struct{ ProtocolVersion string }
 	_ = json.Unmarshal(req.Params, &p)
-	if p.ProtocolVersion == "" {
-		p.ProtocolVersion = "2025-11-25"
-	}
+	p.ProtocolVersion = stdio.NegotiateProtocol(p.ProtocolVersion)
 	result, _ := json.Marshal(map[string]any{
 		"protocolVersion": p.ProtocolVersion,
 		"capabilities": map[string]any{
