@@ -12,19 +12,28 @@ extension MCPScopeSmoke {
         cli.state.signedOut = []
         cli.state.revision += 1
         await store.refresh().value
-        for name in ["render.lost", "render.left", "render.published", "render.two_writers", "codex.servers", "codex.start", "a.new_check"] {
+        for name in ["render.lost", "render.left", "render.published", "render.two_writers", "change.stopped", "codex.servers", "codex.start", "a.new_check"] {
             let check: DoctorCheck = try decode(#"{"name": "\#(name)", "status": "odd", "detail": "x"}"#)
             try expect(check.result == .warning && !check.title.contains(name) && check.title.first?.isUppercase == true, "a title for \(name): \(check.title)")
         }
+        let stopped: DoctorCheck = try decode(#"{"name": "change.stopped", "status": "warn", "detail": "a change was stopped in the middle"}"#)
+        try expect(stopped.title == "Interrupted change", "a title for change.stopped: \(stopped.title)")
         cli.checks = [("a.new_check", "warn", "one", "The first reason: one.", "Do this."), ("a.new_check", "warn", "two", "The second reason: two.", ""),
+                      ("change.stopped", "warn", "a change was stopped in the middle", "The last change of ~/web-app was stopped in the middle.",
+                       "Take it back with: mcpscope restore b-web"),
+                      ("change.stopped", "warn", "a change was stopped in the middle", "The last change of ~/docs-site was stopped in the middle.",
+                       "Take it back with: mcpscope restore b-docs"),
                       ("codex.servers", "fail", "one", "Codex does not start in web-app.", "Repair it with: codex mcp remove linear"),
                       ("codex.servers", "fail", "two", "Codex does not start in docs-site.", "Repair it with: codex mcp remove notion"),
                       ("render.drift", "warn", "x", "x", "x")]
         cli.files = [("web-app", "all", ".codex/.mcpscope-1.tmp", "drift", "a command that was stopped left this"), ("web-app", "new_agent", "x", "odd", "")]
         var found = try await findings(store)
-        try expect(found.map(\.title) == ["The first reason", "The second reason", "Codex does not start in web-app", "Codex does not start in docs-site",
-                                          "1 config file is out of date"] && found[0].detail == "one\nDo this."
-            && found[3].command == "codex mcp remove notion", "each check, also with the name of another one: \(found)")
+        try expect(found.map(\.title) == ["The first reason", "The second reason", "The last change of ~/web-app was stopped in the middle",
+                                          "The last change of ~/docs-site was stopped in the middle", "Codex does not start in web-app",
+                                          "Codex does not start in docs-site", "1 config file is out of date"]
+            && found[0].detail == "one\nDo this."
+            && found[2].command == "mcpscope restore b-web" && found[3].command == "mcpscope restore b-docs"
+            && found[5].command == "codex mcp remove notion", "each check, also with the name of another one: \(found)")
         try expect(Agent.name(of: "new_agent") == "New Agent", "an agent of a newer tool: \(Agent.name(of: "new_agent"))")
 
         // The tool leaves this file alone because of the token in it, and no agent needs it any more.

@@ -736,7 +736,8 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case ok, warning, failure
     }
 
-    public var id: String { name + ":" + detail }
+    /// Stable identity across refreshes, also when several checks share a name and detail (such as `change.stopped`).
+    public var id: String { [name, detail, message ?? "", remediation ?? ""].joined(separator: "\n") }
     public let name: String
     public let status: String
     /// What the check found, and often the command that repairs it.
@@ -767,6 +768,7 @@ public struct DoctorCheck: Codable, Equatable, Identifiable, Sendable {
         case "render.left": return "Config files of folders that are not connected"
         case "render.published": return "Config files in npm packages"
         case "render.two_writers": return "Another MCPScope"
+        case "change.stopped": return "Interrupted change"
         case "codex.trust": return "Codex trusts the repositories"
         case "codex.servers": return "Servers in the settings of Codex"
         case "codex.start": return "Start of Codex"
