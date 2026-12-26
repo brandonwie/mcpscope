@@ -13,12 +13,14 @@ import (
 // gets each server that was open for all agents so far. One that leaves loses the entries that
 // MCPScope wrote, and nothing else.
 //
-// The command for the opposite takes that back, with two exceptions: it writes plain entries where
-// somebody had changed them, and it does not close a server that opened for an agent. It is refused when a server of
-// the owner came back for an agent that left. Only then SetAgents keeps its backup and returns the ID.
+// The command for the opposite takes that back, with two exceptions: it writes everything as MCPScope does, also where
+// somebody had changed it or Codex had saved an answer, and it does not close a server that opened for an agent. It
+// is refused when a server of the owner came back for an agent that left. Only then SetAgents keeps its backup and returns
+// the ID.
 //
 // The caller holds the lock of the settings. After an error everything is as it was. When the files
-// of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them.
+// of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them. There is no
+// report when one of them came into the way only after the change had begun.
 func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents []string) (rep *renderer.Report, backupID string, err error) {
 	next := cloneManifest(m)
 	repo := next.Repos[slug]
@@ -44,17 +46,14 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	if err != nil {
 		return plan[slug], "", err
 	}
-	changed, err := renderer.ChangedEntries(m, slug, had, renderer.Options{StateDir: stateDir})
-	if err != nil {
-		return nil, "", err
-	}
 	gone, err := GoneSinceStop(stateDir, manifestPath, repoFolder(repo))
 	if err != nil {
 		return nil, "", err
 	}
+	leave := slices.DeleteFunc(slices.Clone(had), func(agent string) bool { return slices.Contains(repo.Vendors, agent) })
+	changed := map[string]map[string]string{} // by the name of the repository and the path
 	done, back := plan, []replaced{}
-	left := slices.DeleteFunc(slices.Clone(had), func(agent string) bool { return slices.Contains(repo.Vendors, agent) })
-	theirs := inFolders(renderer.Folders(m, slug), left)
+	theirs := inFolders(renderer.Folders(m, slug), leave)
 	rec := BackupRecord{Kind: "agents", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
 	id, err := withBackup(stateDir, rec, func(c *change) error {
 		if err := c.save("manifest", "", manifestPath); err != nil {
@@ -66,7 +65,7 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		for _, name := range sortedKeys(plan) {
 			agents := changedAgents(plan[name])
 			if name == slug {
-				agents = append(agents, left...) // the lines for Git go away also when somebody deleted the file
+				agents = append(agents, leave...) // the lines for Git go away also when somebody deleted the file
 			}
 			if len(agents) == 0 {
 				continue
@@ -78,8 +77,11 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		return nil
 	}, func(c *change) error {
 		return inOrder(
-			func() (err error) {
-				if done, err = render(c.options()); err == nil {
+			func() (err error) { // the last look comes right before the files change
+				if changed[slug], err = renderer.ChangedEntries(m, slug, leave, renderer.Options{StateDir: stateDir}); err == nil {
+					done, err = render(c.options())
+				}
+				if err == nil {
 					back, err = c.giveBack(theirs)
 				}
 				return err
@@ -90,7 +92,11 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	if err != nil {
 		return nil, "", err
 	}
-	if lost := nameLostChanges(done[slug], changed); lost || len(back) > 0 || !sameJSON(next.Servers, m.Servers) {
+	lost := len(back) > 0 || !sameJSON(next.Servers, m.Servers)
+	for name, rep := range done {
+		lost = nameLostChanges(rep, changed[name]) || lost
+	}
+	if lost {
 		backupID = id
 	} else {
 		_ = deleteBundle(filepath.Join(backupsRoot(stateDir), id)) // one that stays does no harm
@@ -114,19 +120,19 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	return rep, backupID, nil
 }
 
-// nameLostChanges says in the report of a change which entries went away although somebody had changed
-// them. changed has the reason for each file, from before the change.
+// nameLostChanges says in the report of a change what went away although MCPScope had not written it like that.
+// changed has the reason for each file, from before the change.
 func nameLostChanges(rep *renderer.Report, changed map[string]string) (lost bool) {
 	for i := range rep.Actions {
 		a := &rep.Actions[i]
 		reason := changed[a.Path]
-		if reason == "" || a.Status != "removed" && a.Status != "updated" {
+		if reason == "" && !a.Loses() || a.Status != "removed" && a.Status != "updated" {
 			continue
 		}
-		if a.Detail != "" {
-			reason = a.Detail + ". Also, " + reason
+		if reason != "" && a.Detail != "" {
+			reason = ". Also, " + reason
 		}
-		a.Detail, lost = reason+". Only the backup has that now", true
+		a.Detail, lost = a.Detail+reason+". Only the backup has that now", true
 	}
 	return lost
 }

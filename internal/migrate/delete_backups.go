@@ -30,9 +30,7 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			return deleted, err
 		}
 		records[id] = rec
-		if m := rec.item("manifest"); m != nil {
-			locks[id] = m.OriginalPath
-		}
+		locks[id] = rec.lock()
 	}
 	for _, id := range ids {
 		if slices.Contains(deleted, id) { // named twice
@@ -44,7 +42,7 @@ func DeleteBackups(stateDir string, ids []string) (deleted []string, err error) 
 			}
 			return deleteBundle(filepath.Join(backupsRoot(stateDir), id))
 		}
-		if _, gone := os.Stat(filepath.Dir(locks[id])); locks[id] == "" || gone != nil { // to lock creates the folder
+		if _, gone := os.Stat(filepath.Dir(locks[id])); gone != nil { // to lock creates the folder
 			err = remove()
 		} else { // so that no restore reads the backup now
 			err = manifest.WithLock(locks[id], remove)

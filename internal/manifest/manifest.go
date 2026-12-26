@@ -294,12 +294,17 @@ func ReadLocalToken(stateDir, explicitPath string) (string, error) {
 func EnsureLocalToken(stateDir, explicitPath string) (string, error) {
 	var b [32]byte
 	rand.Read(b[:])
-	return KeepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]))
+	return keepLocalToken(stateDir, explicitPath, hex.EncodeToString(b[:]), true)
 }
 
 // KeepLocalToken publishes this token as a fully written file when there is none. It never replaces
-// the token of somebody else, and returns the one that counts.
+// the token of somebody else, and returns the one that counts. It does not make the folder again: somebody
+// can remove that at any moment, and it must not come back by itself.
 func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
+	return keepLocalToken(stateDir, explicitPath, token, false)
+}
+
+func keepLocalToken(stateDir, explicitPath, token string, makeFolder bool) (string, error) {
 	path, err := tokenPath(stateDir, explicitPath)
 	if err != nil {
 		return "", err
@@ -317,8 +322,10 @@ func KeepLocalToken(stateDir, explicitPath, token string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	if makeFolder {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".local-token-*")
 	if err != nil {

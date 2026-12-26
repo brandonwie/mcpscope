@@ -120,6 +120,9 @@ func (c *connection) pickServers() error {
 	}
 	var kept []keptServer
 	for _, src := range sources {
+		if src.ParseError != "" && !c.writes(src) { // checkFiles refuses the others
+			c.rep.Notes = append(c.rep.Notes, fmt.Sprintf("%s: MCPScope cannot read this file (%s), so the servers in it stay as they are.", renderer.Tilde(src.ConfigPath), src.ParseError))
+		}
 		for _, s := range src.Servers {
 			if s.Disabled || s.Overridden || s.RoutesThroughSelf {
 				continue
@@ -155,8 +158,26 @@ func (c *connection) pickServers() error {
 		openServersToVendors(c.m, c.repo, had, foundIn)
 		c.noteOpened()
 	}
+	c.noteTurnedOn(sources)
 	c.reportServers(adopted, kept)
 	return nil
+}
+
+// writes reports whether a config file is the one that MCPScope writes for its agent.
+func (c *connection) writes(src audit.ScopeSource) bool {
+	return slices.Contains(c.repo.Vendors, src.Vendor) && src.ConfigPath == renderer.ConfigFile(c.folder.Path, src.Vendor)
+}
+
+// noteTurnedOn names the servers that were turned off in the file of one agent. MCPScope writes its own entry there, and
+// that one is on.
+func (c *connection) noteTurnedOn(sources []audit.ScopeSource) {
+	for _, src := range sources {
+		for _, s := range src.Servers {
+			if s.Disabled && !s.RoutesThroughSelf && c.writes(src) && c.repo.Servers[s.Name].Enabled && c.serves(s.Name) && c.m.Servers[s.Name].AllowsVendor(src.Vendor) {
+				c.rep.Notes = append(c.rep.Notes, fmt.Sprintf("%s: %s is turned off in this file, but %s gets it through MCPScope. The backup keeps your own entry.", renderer.Tilde(src.ConfigPath), s.Name, agentNames[src.Vendor]))
+			}
+		}
+	}
 }
 
 // sources returns the config files of the folder, or the one that the user chose.

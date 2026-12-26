@@ -62,6 +62,12 @@ func keptNote(names []string) string {
 	return "kept " + entryList(names) + ", because somebody changed " + itOrThem(names) + " and MCPScope is no longer behind " + itOrThem(names)
 }
 
+// loses begins every note about something that no other command writes again.
+const loses = "it loses "
+
+// Loses reports whether there is such a note. Then only a backup has it.
+func (a Action) Loses() bool { return strings.Contains(a.Detail, loses) }
+
 // lostNote names the entries of MCPScope that a file loses because it has no such servers. Nobody would
 // look for them in the backup otherwise.
 func (r *reconciler) lostNote(names []string) string {
@@ -72,7 +78,20 @@ func (r *reconciler) lostNote(names []string) string {
 	if len(names) == 0 || r.clean {
 		return ""
 	}
-	return "it loses " + entryList(names) + ", because MCPScope has no server with such a name"
+	return loses + entryList(names) + ", because MCPScope has no server with such a name"
+}
+
+// offNote names the entries of the owner that a takeover takes out although their servers are off here. No agent has
+// them then, and the list of servers that MCPScope answers for does not show them.
+func (r *reconciler) offNote(names []string) string {
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return r.repo.Servers[name].Enabled || name == manifest.GatewayServerName })
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "it loses your own entry " + names[0] + ", because " + names[0] + " is off here. The backup keeps it"
+	}
+	return "it loses your own entries " + inWords(names) + ", because these servers are off here. The backup keeps them"
 }
 
 // linkNote says where a link leads that MCPScope replaces, and what the folder loses with it. known are

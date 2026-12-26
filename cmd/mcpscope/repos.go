@@ -547,7 +547,9 @@ func (r *newRepo) importServers(m *manifest.Manifest, repo manifest.RepoConfig) 
 	for _, s := range cfg.Servers {
 		known, exists := m.Servers[s.Name]
 		switch {
-		case s.Disabled || s.AlreadyBrokered:
+		case s.AlreadyBrokered:
+		case s.Disabled:
+			r.notes = append(r.notes, fmt.Sprintf("%s is turned off in %s, so it was left out.", s.Name, tilde(file)))
 		case s.HasInlineSecrets:
 			r.secret = append(r.secret, s.Name)
 		case exists && !sameServer(known, catalogEntry(s)):
