@@ -255,9 +255,28 @@ func setupOnboard(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(r)
 		}
-		printImport(term.New(os.Stdout), r)
+		printImport(term.New(os.Stdout), r, o)
 		return nil
 	}
+}
+
+// pathOption keeps a copied command on the same files, even in another folder.
+func pathOption(flag, path, usual string) string {
+	if path == "" || path == usual {
+		return ""
+	}
+	if full, err := filepath.Abs(path); err == nil {
+		path = full
+	}
+	return " " + flag + " " + shellPath(path)
+}
+
+func stateOption(dir string) string {
+	return pathOption("--state-dir", dir, manifest.DefaultStateDir())
+}
+
+func importPaths(o onboard.ApplyOptions) string {
+	return pathOption("--manifest", o.ManifestPath, manifest.DefaultManifestPath()) + stateOption(o.StateDir)
 }
 
 // printPlan ends with the command for the import that the flags ask for.
@@ -302,10 +321,10 @@ func printPlan(p *term.Printer, plan *onboard.Plan, o onboard.ApplyOptions) {
 	if o.PruneGlobal {
 		chosen += " --prune-global"
 	}
-	p.Printf("Import %s with: mcpscope onboard --apply --plan-sha %s%s\n", count(ready, "server", "servers"), plan.PlanSHA256, chosen)
+	p.Printf("Import %s with: mcpscope onboard --apply --plan-sha %s%s\n", count(ready, "server", "servers"), plan.PlanSHA256, chosen+importPaths(o))
 }
 
-func printImport(p *term.Printer, r *onboard.ApplyResult) {
+func printImport(p *term.Printer, r *onboard.ApplyResult, o onboard.ApplyOptions) {
 	verb := "Imported"
 	if r.DryRun {
 		verb = "Preview only. No files changed. Would import"
@@ -326,6 +345,6 @@ func printImport(p *term.Printer, r *onboard.ApplyResult) {
 		p.Printf("%s\n", p.Yellow(w))
 	}
 	if r.BackupID != "" {
-		p.Printf("Next, connect a repository: mcpscope adopt <folder>\nUndo the import with: mcpscope restore %s\n", r.BackupID)
+		p.Printf("Next, connect a repository: mcpscope adopt <folder>%s\nUndo the import with: mcpscope restore %s%s\n", importPaths(o), r.BackupID, stateOption(o.StateDir))
 	}
 }

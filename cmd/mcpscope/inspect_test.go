@@ -426,3 +426,27 @@ func TestVerifySpeaksToPeople(t *testing.T) {
 		t.Errorf("the words of the service came as:\n%s", out)
 	}
 }
+
+func TestImportCommandsKeepTheSelectedFolders(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	dir := filepath.Join(home, "Other store")
+	path := filepath.Join(dir, "sample.json")
+	writeFile(t, path, readFile(t, manifest.DefaultManifestPath()))
+	writeFile(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"figma":{"url":"https://figma.example.org/mcp"}}}`)
+	flags := []string{"--manifest", path, "--state-dir", dir}
+	chosen := " --manifest " + shellPath(path) + " --state-dir " + shellPath(dir)
+	out, err := captureRun(t, append([]string{"onboard"}, flags...)...)
+	if err != nil || !strings.Contains(out, chosen) {
+		t.Errorf("plan: %v, %s", err, out)
+	}
+	out, err = captureRun(t, append([]string{"onboard", "--apply", "--prune-global"}, flags...)...)
+	if err != nil || !strings.Contains(out, "mcpscope adopt <folder>"+chosen) || !strings.Contains(out, " --state-dir "+shellPath(dir)+"\n") {
+		t.Fatalf("apply: %v, %s", err, out)
+	}
+	id := strings.Fields(strings.Split(out, "mcpscope restore ")[1])[0]
+	out, err = captureRun(t, "restore", id, "--state-dir", dir)
+	if err != nil || !strings.Contains(out, " --state-dir "+shellPath(dir)) {
+		t.Errorf("undo: %v, %s", err, out)
+	}
+}

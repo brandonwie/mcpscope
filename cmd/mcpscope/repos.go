@@ -172,7 +172,7 @@ func printAdoption(p *term.Printer, o migrate.AdoptOptions, rep *migrate.AdoptRe
 		sayTrust(rep.Slug, rep.CodexTrust)
 	}
 	if rep.BackupID != "" {
-		p.Printf("Undo with: mcpscope restore %s\n", rep.BackupID)
+		p.Printf("Undo with: mcpscope restore %s%s\n", rep.BackupID, stateOption(o.StateDir))
 	}
 	return nil
 }

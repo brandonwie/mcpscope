@@ -31,7 +31,7 @@ func setupRestore(fs *flag.FlagSet) action {
 				err = unknownBackup(backups, args[0])
 			}
 			if err == nil {
-				err = nothingToRestore(rec, backups)
+				err = nothingToRestore(rec, backups, *stateDir)
 			}
 			return rec, err
 		}
@@ -63,7 +63,7 @@ func setupRestore(fs *flag.FlagSet) action {
 		if *asJSON {
 			return printJSON(rep)
 		}
-		printRestore(rep, rec, backups)
+		printRestore(rep, rec, backups, *stateDir)
 		if m, _ := loadManifest(path); m != nil {
 			sayStopped(m, rec.RepoSlug)
 			sayUnfinished(*stateDir, path, rec.RepoPath) // one that this restore did not put behind it
@@ -77,6 +77,7 @@ func setupRestore(fs *flag.FlagSet) action {
 // lost servers does not count: there is no change of MCPScope behind it, and the service can make one. When nobody can
 // tell which one is the last, it takes none: another one would take work away that the person wants to keep.
 func lastChange(stateDir string, backups []migrate.BackupRecord) (last migrate.BackupRecord, err error) {
+	store := stateOption(stateDir)
 	changes := slices.DeleteFunc(slices.Clone(backups), func(b migrate.BackupRecord) bool { return b.Kind == "restore" || b.Kind == "lost" })
 	if len(changes) > 0 {
 		last = changes[0]
@@ -89,7 +90,7 @@ func lastChange(stateDir string, backups []migrate.BackupRecord) (last migrate.B
 		for i, dir := range damaged {
 			damaged[i] = tilde(dir)
 		}
-		return last, fmt.Errorf("nothing was restored, because MCPScope cannot read %s: %s. Take back another change with mcpscope restore <backup-id>. List them with: mcpscope backups", oneOrMany(damaged, "a backup that can be the newest one", "some backups that can be the newest one"), inWords(damaged))
+		return last, fmt.Errorf("nothing was restored, because MCPScope cannot read %s: %s. Take back another change with mcpscope restore <backup-id>%s. List them with: mcpscope backups%s", oneOrMany(damaged, "a backup that can be the newest one", "some backups that can be the newest one"), inWords(damaged), store, store)
 	case len(changes) == 0:
 		return last, errors.New("there is no backup to restore. " + strings.TrimSuffix(backupMakers, "."))
 	}
@@ -101,24 +102,24 @@ func lastChange(stateDir string, backups []migrate.BackupRecord) (last migrate.B
 	if len(same) > 1 {
 		var list []string
 		for _, b := range same {
-			list = append(list, fmt.Sprintf("%s (mcpscope restore %s)", changeOf(b, backups), b.ID))
+			list = append(list, fmt.Sprintf("%s (mcpscope restore %s)", changeOf(b, backups), b.ID+store))
 		}
 		return last, fmt.Errorf("nothing was restored, because MCPScope cannot tell which change was the last one. These began in the same second (%s): %s. Take back the one that you mean with its command", localTime(last.CreatedAt), inWords(list))
 	}
 	if last.RestoredAt != "" {
-		return last, fmt.Errorf("the last change is taken back already (%s: %s). Take back an older one with mcpscope restore <backup-id>. List them with: mcpscope backups", localTime(last.CreatedAt), changeOf(last, backups))
+		return last, fmt.Errorf("the last change is taken back already (%s: %s). Take back an older one with mcpscope restore <backup-id>%s. List them with: mcpscope backups%s", localTime(last.CreatedAt), changeOf(last, backups), store, store)
 	}
 	return last, nil
 }
 
 // nothingToRestore refuses a change that never finished when a restore of it can only do harm.
-func nothingToRestore(rec migrate.BackupRecord, backups []migrate.BackupRecord) error {
+func nothingToRestore(rec migrate.BackupRecord, backups []migrate.BackupRecord, stateDir string) error {
 	why, later := whyNotRestored(rec, backups)
 	if why == "" {
 		return nil
 	}
 	if later != nil {
-		why += ". Take that one back with: mcpscope restore " + later.ID
+		why += ". Take that one back with: mcpscope restore " + later.ID + stateOption(stateDir)
 	}
 	return fmt.Errorf("there is nothing to restore. This change did not finish (%s: %s), and %s", localTime(rec.CreatedAt), changeOf(rec, backups), why)
 }
@@ -135,7 +136,7 @@ func whyNotRestored(rec migrate.BackupRecord, backups []migrate.BackupRecord) (w
 	return fmt.Sprintf("a later one worked (%s: %s)", localTime(later.CreatedAt), changeOf(*later, backups)), later
 }
 
-func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups []migrate.BackupRecord) {
+func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups []migrate.BackupRecord, stateDir string) {
 	when, change := localTime(rec.CreatedAt), changeOf(rec, backups)
 	same := len(rep.RestoredItems)+len(rep.RemovedPaths) == 0
 	switch {
@@ -160,6 +161,6 @@ func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups 
 		say("  %s\n", note)
 	}
 	if !same {
-		say("Undo with: mcpscope restore %s\n", rep.UndoBackupID)
+		say("Undo with: mcpscope restore %s%s\n", rep.UndoBackupID, stateOption(stateDir))
 	}
 }
