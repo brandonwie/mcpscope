@@ -231,7 +231,8 @@ func TestStoppedChangesThatDoNotCount(t *testing.T) {
 // Of two changes that are over, the one that nobody took back since then tells how things are.
 func TestLater(t *testing.T) {
 	change := func(id, at string, edit func(*BackupRecord)) BackupRecord {
-		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at}
+		rec := BackupRecord{ID: id, Kind: "connect", RepoPath: "/web-app", CreatedAt: at, CompletedAt: at,
+			Items: []BackedUpItem{{Kind: "config", OriginalPath: "/web-app/.mcp.json", EntryType: "absent", AfterSHA256: "new"}}}
 		if edit != nil {
 			edit(&rec)
 		}
@@ -243,6 +244,17 @@ func TestLater(t *testing.T) {
 	stopped := change("stopped", "2026-01-02", func(rec *BackupRecord) {
 		rec.CompletedAt, rec.Items = "", []BackedUpItem{{Kind: "receipt"}}
 	})
+	importOf := func(servers ...string) func(*BackupRecord) {
+		return func(rec *BackupRecord) {
+			item := BackedUpItem{Kind: "global_config", OriginalPath: "/.claude.json", EntryType: "file", SHA256: "before", AfterSHA256: "after"}
+			for _, name := range servers {
+				item.Removed = append(item.Removed, EntryRef{Object: []string{"mcpServers"}, Name: name})
+			}
+			rec.Kind, rec.RepoPath, rec.Items = "import", "", []BackedUpItem{{Kind: "manifest", AfterRel: "objects/after"}, {Kind: "vault"}, item}
+		}
+	}
+	stoppedImport := change("stopped", "2026-01-02", importOf("notion", "linear"))
+	stoppedImport.CompletedAt = ""
 	for name, c := range map[string]struct {
 		others []BackupRecord
 		want   string
@@ -255,7 +267,18 @@ func TestLater(t *testing.T) {
 		"one before it is back now":  {[]BackupRecord{change("old", "2026-01-01", nil), change("undo", "2026-01-03", undoOf("old"))}, "undo"},
 		"servers were lost after it": {[]BackupRecord{change("lost", "2026-01-03", func(rec *BackupRecord) { rec.Kind = "lost" })}, ""},
 		"that restore was the first": {[]BackupRecord{change("undo", "2026-01-03", undoOf("stopped"))}, "undo"},
+		"one with nothing to do": {[]BackupRecord{change("same", "2026-01-03", func(rec *BackupRecord) {
+			rec.Items = []BackedUpItem{{Kind: "manifest", EntryType: "file", SHA256: "a", AfterRel: "objects/a"}, {Kind: "vault", EntryType: "absent"},
+				{Kind: "receipt", EntryType: "absent"}, {Kind: "repo_stub", EntryType: "file", SHA256: "b", AfterSHA256: "b"}}
+		}), change("new", "2026-01-04", nil)}, "new"},
+		"an import of other servers":    {[]BackupRecord{change("other", "2026-01-03", importOf("figma"))}, ""},
+		"an import of one of them":      {[]BackupRecord{change("again", "2026-01-03", importOf("figma", "linear"))}, "again"},
+		"an import that took no server": {[]BackupRecord{change("other", "2026-01-03", importOf())}, ""},
 	} {
+		stopped := stopped
+		if strings.HasPrefix(name, "an import") {
+			stopped = stoppedImport
+		}
 		later, id := stopped.Later(append(c.others, stopped)), ""
 		if later != nil {
 			id = later.ID

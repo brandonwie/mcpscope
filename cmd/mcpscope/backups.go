@@ -16,7 +16,8 @@ import (
 // listedBackup adds what only the list needs.
 type listedBackup struct {
 	migrate.BackupRecord
-	SizeBytes int64 `json:"size_bytes"`
+	SizeBytes int64  `json:"size_bytes"`
+	Later     string `json:"later,omitempty"` // of a change that did not finish: the backup to restore before this one
 }
 
 func setupBackups(fs *flag.FlagSet) action {
@@ -40,7 +41,10 @@ func setupBackups(fs *flag.FlagSet) action {
 		if *asJSON {
 			sized := make([]listedBackup, len(list))
 			for i, b := range list {
-				sized[i] = listedBackup{b, migrate.BackupSize(*stateDir, b.ID)}
+				sized[i] = listedBackup{BackupRecord: b, SizeBytes: migrate.BackupSize(*stateDir, b.ID)}
+				if later := b.Later(list); later != nil {
+					sized[i].Later = later.ID
+				}
 			}
 			return printJSON(sized)
 		}
