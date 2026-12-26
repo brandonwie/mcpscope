@@ -50,8 +50,8 @@ type switchResult struct {
 
 func setupToggle(fs *flag.FlagSet) action {
 	path := manifestFlag(fs)
-	approveStdio := fs.Bool("approve-stdio", false, "allow the service to run the command of this local server")
-	exposure := fs.String("exposure", "", "how agents get the server: `native|gateway`")
+	approveStdio := fs.Bool("approve-stdio", false, "with --exposure gateway: allow the service to run the command of this local server")
+	exposure := fs.String("exposure", "", "how agents get the server: `native|gateway` (default: no change, or native for a server that is new there)")
 	noRender := fs.Bool("no-render", false, "change only the manifest, and write no config files")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {

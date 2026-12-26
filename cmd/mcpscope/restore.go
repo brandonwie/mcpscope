@@ -13,12 +13,12 @@ import (
 
 func setupRestore(fs *flag.FlagSet) action {
 	stateDir := stateDirFlag(fs)
-	last := fs.Bool("last", false, "restore the newest backup, without its ID")
+	last := fs.Bool("last", false, "take back the newest change that has a backup")
 	asJSON := jsonFlag(fs)
 	return func(args []string) error {
 		switch {
 		case len(args) == 0 && !*last:
-			return usagef("missing <backup-id>, or --last for the newest one")
+			return usagef("missing <backup-id>, or --last for the newest change that has a backup")
 		case len(args) > 0 && *last:
 			return usagef("name a backup or use --last, but not both")
 		}
