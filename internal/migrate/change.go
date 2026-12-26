@@ -95,7 +95,7 @@ func nextBackupTime(stateDir string) string {
 	now := time.Now().UTC().Truncate(time.Second)
 	if list, err := ListBackups(stateDir); err == nil && len(list) > 0 {
 		last, err := time.Parse(time.RFC3339, list[0].CreatedAt)
-		if err == nil && !last.Before(now) && last.Sub(now) < time.Minute {
+		if err == nil && !last.Before(now) {
 			now = last.Add(time.Second)
 		}
 	}

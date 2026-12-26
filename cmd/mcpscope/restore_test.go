@@ -181,3 +181,20 @@ func TestRestoreLastDoesNotGuess(t *testing.T) {
 	succeeds(t, "restore --last", "This took back: connected mobile-app.")
 	connected("api-server")
 }
+
+// A burst of changes can put the last receipt a minute ahead of the wall clock.
+func TestRestoreLastAfterABurst(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	first := restoreID(t, succeeds(t, "adopt api-server --servers notion"))
+	file := filepath.Join(home, "backups", first, "receipt.json")
+	text := readFile(t, file)
+	when := decode[migrate.BackupRecord](t, text).CreatedAt
+	writeFile(t, file, strings.Replace(text, when, time.Now().UTC().Add(time.Hour).Format(time.RFC3339), 1))
+	last := restoreID(t, succeeds(t, "adopt mobile-app --servers notion"))
+	if got := backupIDs(t)[0]; got != last {
+		t.Errorf("the last backup is %s, not %s", last, got)
+	}
+	succeeds(t, "restore --last", "This took back: connected mobile-app.")
+}
