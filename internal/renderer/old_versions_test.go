@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -156,6 +157,31 @@ command = "figma"
 	}
 	if strings.Contains(text, "tool_timeout_sec") || strings.Contains(text, "sentry") || !strings.Contains(text, "/mcp/r/web-app/s/notion") {
 		t.Errorf("the tables are still those of version 0.2:\n%s", text)
+	}
+}
+
+// In version 0.3 a worktree with an entry of its own also wrote into the main folder, and turned off there what it did
+// not have itself. MCPScope took that for a change of the owner, so Codex stayed without the server until somebody acted.
+func TestWhatVersion03TurnedOffInTheMainFolder(t *testing.T) {
+	const file = ".codex/config.toml"
+	for _, by := range []string{"version 0.3", "the owner"} {
+		r := newSharedRepo(t)
+		r.m.Repos["web-app-fix"] = manifest.RepoConfig{Path: "$HOME/web-app-fix", Vendors: []string{"codex"}}
+		r.render(Options{RepoFilter: "web-app"})
+		off := regexp.MustCompile(`(?s)(\[mcp_servers.notion\]\n).*`).ReplaceAllString(r.read(file), "${1}enabled = false\n")
+		r.write(file, off)
+		path := filepath.Join(r.dir, file)
+		r.receipts(func(files map[string]any) { delete(files[path].(map[string]any), "joined") })
+		if by == "version 0.3" {
+			doc, err := parseCodex(off)
+			r.must(err)
+			worktree := encode(map[string]receipt03{path: {Path: path, Vendor: "codex", SHA: digest([]byte(off)), Servers: doc.serverHashes(nil)}})
+			r.must(os.WriteFile(filepath.Join(manifest.ReceiptsDir(manifest.DefaultStateDir()), "web-app-fix.json"), worktree, 0o600))
+		}
+		_, err := Render(r.m, Options{RepoFilter: "web-app", EnsureExclude: true})
+		if r.must(err); (r.read(file) == off) != (by == "the owner") {
+			t.Errorf("%s turned it off, and now the file is\n%s", by, r.read(file))
+		}
 	}
 }
 

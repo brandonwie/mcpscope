@@ -564,3 +564,20 @@ func TestAFileThatTheServiceWroteAgain(t *testing.T) {
 		}
 	}
 }
+
+// Version 0.3 did not note what it took out of the global settings. After a stop of it, nobody said that a server is gone
+// there, and an undo of the next connect does not bring it back.
+func TestAStopOfVersion03NamesTheGlobalServers(t *testing.T) {
+	s, web, connect := ownWork(t)
+	before := s.work()
+	first := connect().BackupID
+	s.asVersion03(first)
+	s.editBackup(first, unfinished)
+	rep := connect(func(o *AdoptOptions) { o.Servers = nil })
+	want := "The last change of this folder was stopped in the middle, and it can have taken this away: the server linear in ~/.claude.json and the server linear in ~/.codex/config.toml. After an undo of this change, `mcpscope restore " + first + "` brings it back."
+	if !slices.Contains(rep.Notes, want) {
+		t.Errorf("the notes are %q, and none is %q", rep.Notes, want)
+	}
+	s.restore(rep.BackupID)
+	s.ownWorkIsBack(web, before, []string{first})
+}
