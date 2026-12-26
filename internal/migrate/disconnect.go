@@ -7,6 +7,7 @@ import (
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
+	"github.com/brandonwie/mcpscope/internal/words"
 )
 
 // DisconnectOptions says which repository MCPScope lets go.
@@ -26,7 +27,7 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
-	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, and about changed entries that went away
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, and about what went away
 
 	// Files of this worktree that WorktreeOf could not write, so their agents have none of its servers.
 	BlockedFiles []FileNote `json:"blocked_files"`
@@ -58,6 +59,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	if !ok {
 		return fmt.Errorf("unknown repo %q in manifest", opts.Slug)
 	}
+	renderer.RemoveTemps(renderer.Options{StateDir: opts.StateDir}) // else an unfinished file looks like one of the owner
 	stops, err := stoppedChanges(opts.StateDir, opts.ManifestPath, repoFolder(repo))
 	if err != nil {
 		return err
@@ -71,6 +73,11 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	delete(after.Repos, opts.Slug)
 	rec := BackupRecord{Kind: "disconnect", RepoSlug: opts.Slug, RepoPath: repoFolder(repo), ManifestPath: opts.ManifestPath}
 	back := newHandBack(after, opts.Slug, rec.RepoPath, renderer.Folders(m, opts.Slug), render)
+	agents, cleaned := renderer.Agents, &renderer.Report{} // agents are those whose files get clean
+	var lost []string
+	if !opts.Clean {
+		agents = leaveWith(repo, after.Repos[back.keeper])
+	}
 	rep.BackupID, err = withBackup(opts.StateDir, rec, func(c *change) error {
 		if err := c.save("manifest", "", opts.ManifestPath); err != nil {
 			return err
@@ -78,22 +85,20 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		if err := c.plan(after); err != nil {
 			return err
 		}
-		if opts.Clean {
-			if err := c.savePlaces(m, opts.Slug, renderer.Agents, render); err != nil {
+		if len(agents) > 0 {
+			if err := c.savePlaces(m, opts.Slug, agents, render); err != nil {
 				return err
 			}
 		}
 		back.save(c)
 		return nil
 	}, func(c *change) (err error) {
-		if opts.Clean {
+		if len(agents) > 0 {
 			clean := render
 			clean.Writing, clean.Links = c.writing, linksBefore(opts.StateDir, rec.RepoPath)
-			var lost []string
-			if rep.Clean, lost, err = CleanAgents(m, opts.Slug, renderer.Agents, clean); err != nil {
+			if cleaned, lost, err = CleanAgents(m, opts.Slug, agents, clean); err != nil {
 				return err
 			}
-			rep.Notes = append(rep.Notes, lost...)
 		}
 		if err := manifest.Save(opts.ManifestPath, after); err != nil {
 			return err
@@ -104,12 +109,38 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	if err != nil {
 		return err
 	}
+	rep.Left = LeftFiles(cleaned)
 	if opts.Clean {
-		rep.Left = LeftFiles(rep.Clean)
-		rep.Cleaned = len(rep.Left) == 0
+		rep.Clean, rep.Cleaned = cleaned, len(rep.Left) == 0
+	} else if note := wentOut(cleaned, back.keeper); note != "" {
+		rep.Notes = append(rep.Notes, note)
 	}
+	rep.Notes = append(rep.Notes, lost...)
 	rep.WorktreeOf, rep.BlockedFiles = back.keeper, append(rep.BlockedFiles, back.blocked...)
 	return nil
+}
+
+// leaveWith returns the agents that lose their servers with the entry of a worktree, because the main repository is not
+// connected for them. Nobody would keep their files up to date, and the entries in them lead to a name that is gone.
+func leaveWith(worktree, keeper manifest.RepoConfig) []string {
+	if len(keeper.Vendors) == 0 { // nobody keeps the files up to date
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(worktree.Vendors), func(v string) bool { return slices.Contains(keeper.Vendors, v) })
+}
+
+// wentOut says which files of these agents changed, or "".
+func wentOut(cleaned *renderer.Report, keeper string) string {
+	var files, agents []string
+	for _, a := range cleaned.Actions {
+		if a.Status == "removed" || a.Status == "updated" {
+			files, agents = append(files, renderer.Tilde(a.Path)), append(agents, words.Agent(a.Vendor))
+		}
+	}
+	if len(files) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The entries of MCPScope went out of %s, because %s has no servers for %s.", words.List(files), keeper, words.List(slices.Compact(agents)))
 }
 
 // handBack gives a linked worktree back to its main repository when its own entry goes away. The service would see only

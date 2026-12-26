@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -226,6 +227,33 @@ func DefaultManifestPath() string {
 	}
 	return filepath.Join(DefaultHomeDir(), "manifest.json")
 }
+
+var datedCopy = regexp.MustCompile(`^([0-9]{8}-[0-9]{6})(?:-([0-9]+))?$`)
+
+// DamagedCopy finds the last settings file kept by a start over. Older versions could
+// stop after moving the file away, before the new one was in place.
+func DamagedCopy(path string) string {
+	dir, base := filepath.Split(path)
+	files, _ := os.ReadDir(filepath.Dir(path))
+	var latest, copyPath string
+	var number int
+	for _, file := range files {
+		suffix, ok := strings.CutPrefix(file.Name(), base+".")
+		if !ok || !file.Type().IsRegular() {
+			continue
+		}
+		m := datedCopy.FindStringSubmatch(suffix)
+		if m == nil {
+			continue
+		}
+		n, _ := strconv.Atoi(m[2])
+		if m[1] > latest || m[1] == latest && n > number {
+			latest, number, copyPath = m[1], n, filepath.Join(dir, file.Name())
+		}
+	}
+	return copyPath
+}
+
 func LegacyManifestPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "mcpscope", "manifest.json")

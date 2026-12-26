@@ -20,7 +20,7 @@ type stopped struct {
 	redo string   // of a restore: the backup that it restored, when that is still there
 	half bool     // the settings are the old ones, so it did not come to its end
 	did  bool     // it came to something
-	as   bool     // everything is still as MCPScope left it
+	as   bool     // nobody but MCPScope worked there since then
 	gone []string // what it took from the owner
 	away []string // global servers that are gone since then. Version 0.3 did not note whether it took them
 }
@@ -41,7 +41,8 @@ func stoppedChanges(stateDir, manifestPath, folder string) (list []*stopped, err
 		}
 		s, err := lookAt(stateDir, rec, all)
 		if err != nil {
-			return nil, s.wayOn(err)
+			// Until the backup can be read, nobody can tell what would go away with it.
+			return nil, fmt.Errorf("%sand MCPScope cannot take it back: %w. Keep the backup. It may have the only copy of your files. After fixing the problem, run: mcpscope restore %s", stoppedNote, err, rec.ID)
 		}
 		if s.did {
 			list = append(list, s)
@@ -109,7 +110,7 @@ func (s *stopped) look(folder string) error {
 	s.did = !sameJSON(entry(s.now), entry(s.before))
 	s.half = !s.did && s.rec.item("manifest").AfterRel != "" && !sameJSON(entry(s.before), entry(s.after))
 	s.as = s.rec.item("manifest").AfterRel != "" && (!s.did || sameJSON(entry(s.now), entry(s.after)))
-	var left, others []string // files and folders that are as the change left them, and those that are not
+	var left, others []string // files and folders in which only MCPScope worked since the backup, and those of others
 	for i := range s.rec.Items {
 		item := &s.rec.Items[i]
 		if item.Kind == "repo_stub" || item.Kind == "legacy" { // of the others, a restore changes single entries
@@ -117,7 +118,12 @@ func (s *stopped) look(folder string) error {
 			if err == nil && item.sameAs(now) {
 				continue
 			}
-			if s.did = s.did || item.touched(); now.EntryType == "absent" || isLeft(item.AfterSHA256, now) {
+			s.did = s.did || item.touched()
+			ours, err := s.byMCPScope(item, now)
+			if err != nil {
+				return err
+			}
+			if ours {
 				left = append(left, item.OriginalPath)
 			} else {
 				others = append(others, item.OriginalPath)
@@ -135,6 +141,43 @@ func (s *stopped) look(folder string) error {
 	// One of the others can be behind a link. And a restore leaves alone what somebody else did, also when it runs again.
 	s.as = s.as && (s.rec.RestoreOf != "" || !slices.ContainsFunc(others, func(path string) bool { return !within(left, path) }))
 	return nil
+}
+
+// byMCPScope reports whether nobody but MCPScope worked at a place since the backup. It is as the change left it, or it
+// differs from the backup only in what the change took and in what MCPScope wrote: the service starts again after a stop,
+// and then it writes the files that the change did not come to.
+func (s *stopped) byMCPScope(item *BackedUpItem, now BackedUpItem) (bool, error) {
+	if now.EntryType == "absent" || isLeft(item.AfterSHA256, now) {
+		return true, nil
+	}
+	if now.EntryType == "symlink" || now.EntryType == "dir" && (item.EntryType != "symlink" || item.crowded() != "") {
+		return false, nil
+	}
+	f, saved, text, err := item.around(s.bundle)
+	if err != nil || f.path == "" { // such as the file that names the plugin of Antigravity
+		_, whole := renderer.Written(s.state, item.OriginalPath)
+		return whole, err
+	}
+	wrote, _ := renderer.Written(s.state, f.path)
+	had, err := s.own(f.path)
+	removed, added, ok := f.compare(saved, text)
+	if err != nil || !ok {
+		return false, err
+	}
+	ours := func(e globalEntry, names []string) bool {
+		if len(e.Object) == 0 { // how a file of MCPScope begins
+			return e.Name == "$schema" || strings.Contains(e.text, "mcpscope-generated")
+		}
+		return slices.Contains(names, e.Name)
+	}
+	if slices.ContainsFunc(added, func(e globalEntry) bool { return !ours(e, wrote) }) || slices.ContainsFunc(removed, func(e globalEntry) bool {
+		return !ours(e, had) && !e.server().AlreadyBrokered && !slices.ContainsFunc(item.Removed, e.is)
+	}) {
+		return false, nil
+	}
+	is, _ := f.parse(text)
+	taken := takenEntries{refsOf(removed), refsOf(added)}
+	return f.replayed(saved, taken, is.byKey()).same(is, taken), nil
 }
 
 // lost names what the owner had at one place before the change and has no more: what the change took, and what
@@ -216,12 +259,17 @@ func (r *restoration) nameGone() {
 		if _, err := os.Lstat(item.OriginalPath); err != nil && slices.Contains(r.inPlace, item.OriginalPath) {
 			continue // it was back, and cleanStray took it away again
 		}
-		copied := ""
-		if rel := item.target().SnapshotRel; rel != "" {
-			copied = " The backup has a copy in " + renderer.Tilde(filepath.Join(r.bundle, rel)) + "."
-		}
-		r.skip("This is gone since then, and that change did not take it away, so it stays away: %s.%s", inWords(others), copied)
+		r.skip("This is gone since then, and that change did not take it away, so it stays away: %s.%s", inWords(others), r.copyOf(item))
 	}
+}
+
+// copyOf is a sentence that says where the backup has a file or a folder.
+func (r *restoration) copyOf(item *BackedUpItem) string {
+	rel := item.target().SnapshotRel
+	if rel == "" {
+		return ""
+	}
+	return " The backup has a copy in " + renderer.Tilde(filepath.Join(r.bundle, rel)) + "."
 }
 
 // goneNotes names what is gone since these changes.

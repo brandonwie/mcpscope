@@ -1,9 +1,11 @@
 package migrate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +99,105 @@ func TestDisconnectNamesAFileWithTheToken(t *testing.T) {
 	}
 	if rep.Cleaned || !slices.ContainsFunc(rep.Left, named) {
 		t.Errorf("%+v\n%s", rep, s.read(file))
+	}
+}
+
+// Somebody can lead an entry elsewhere and leave the header with the token in it. A disconnect said "cleaned" when that
+// was in Claude Code's own settings or in a file that Git tracks. The undo of a connect never said a word about it.
+func TestTheTokenInAChangedEntryIsNamed(t *testing.T) {
+	elsewhere := strings.NewReplacer("http://127.0.0.1:8787/mcp/r/web-app/s/notion", "https://mcp.notion.com/mcp")
+	onlyNotion := func(text string) string {
+		return regexp.MustCompile(`(?s)"_comment".*?"notion"`).ReplaceAllString(elsewhere.Replace(text), `"mcpServers": { "notion"`)
+	}
+	twice := func(text string) string {
+		entry := regexp.MustCompile(`(?s)"notion": .*?/web-app/s/notion"\s*\}`).FindString(text)
+		return strings.Replace(text, entry, entry+`, "notion": {"command": "my-notion"}`, 1)
+	}
+	twiceFolder := func(text string) string {
+		part := regexp.MustCompile(`(?s)"[^"]*web-app": \{.*?\n    \}`).FindString(text)
+		name, _, _ := strings.Cut(part, ":")
+		return strings.Replace(text, part, elsewhere.Replace(part)+",\n    "+name+`: {"mcpServers": {"own": {"command": "own-mcp"}}}`, 1)
+	}
+	for _, c := range []struct {
+		name, file string
+		change     func(string) string
+		link       string // moved into sync and replaced by a link
+		settings   bool   // of Claude Code, for a repository that shares its .mcp.json
+		tracked    bool   // since the connect
+	}{
+		{"a file of the repository", "web-app/.mcp.json", elsewhere.Replace, "", false, false},
+		{"a file that Git tracks by now", "web-app/.mcp.json", onlyNotion, "", false, true},
+		{"a file with a comment", "web-app/.mcp.json", func(text string) string { return "// note\n" + onlyNotion(text) }, "", false, false},
+		{"a file behind a link", "web-app/.mcp.json", elsewhere.Replace, "web-app/.mcp.json", false, false},
+		{"a folder behind a link", "web-app/.codex/config.toml", elsewhere.Replace, "web-app/.codex", false, false},
+		{"the settings of Claude Code", ".claude.json", elsewhere.Replace, "", true, false},
+		{"a server that is twice in the settings", ".claude.json", twice, "", true, false},
+		{"a folder that is twice in the settings", ".claude.json", twiceFolder, "", true, false},
+	} {
+		for _, way := range []string{"disconnect", "restore"} {
+			t.Run(c.name+", "+way, func(t *testing.T) {
+				s := newSandbox(t)
+				s.save(catalog("notion"))
+				web, api := s.newRepo("web-app"), s.newRepo("api-server")
+				var ids []string
+				for _, repo := range []string{web, api} {
+					if c.settings {
+						s.write(filepath.Join(repo, ".gitignore"), "!.mcp.json\n")
+					}
+					ids = append(ids, s.connect(repo, with("notion"), func(o *AdoptOptions) { o.ClaudeLocalFallback = c.settings }).BackupID)
+				}
+				if c.link != "" {
+					s.must(os.Mkdir(s.at("sync"), 0o700))
+					target := s.at("sync/theirs" + filepath.Ext(c.link))
+					s.must(os.Rename(s.at(c.link), target))
+					s.must(os.Symlink(target, s.at(c.link)))
+				}
+				file, err := filepath.EvalSymlinks(s.at(c.file))
+				s.must(err)
+				s.write(file, c.change(s.read(file)))
+				if c.tracked {
+					s.git(web, "add", "-f", ".mcp.json")
+				}
+				token, err := manifest.ReadLocalToken(s.state, "")
+				s.must(err)
+				line := func() string { // in the settings, web-app comes first
+					before, _, _ := strings.Cut(s.read(file), token)
+					return fmt.Sprintf("line %d still has the access token of MCPScope", 1+strings.Count(before, "\n"))
+				}
+				if way == "disconnect" {
+					rep := s.disconnect("web-app", true)
+					if rep.Cleaned || len(rep.Left) == 0 || rep.Left[0].Path != file || !strings.Contains(rep.Left[0].Reason, line()) {
+						t.Errorf("%q: %+v\n%s", line(), rep, s.read(file))
+					}
+					if rep := s.disconnect("api-server", true); len(rep.Left) > 0 || !rep.Cleaned {
+						t.Errorf("the token of another repository: %+v", rep)
+					}
+					return
+				}
+				rep := s.restore(ids[0])
+				if text := strings.Join(rep.Skipped, "\n"); !strings.Contains(text, line()) || strings.Count(text, "still") != 1 || c.link != "" && len(rep.Skipped) != 1 {
+					t.Errorf("%q: %q\n%s", line(), rep.Skipped, s.read(file))
+				}
+			})
+		}
+	}
+}
+
+// A changed entry that still leads to MCPScope goes away with a disconnect. After that, only the backup has the change.
+func TestDisconnectNamesAChangeThatGoesAway(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	s.edit("web-app/.mcp.json", `"notion": {`, `"notion": {"timeout": 90,`)
+	rep := s.disconnect("web-app", true)
+	want := []string{"~/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Only the backup has that now."}
+	if !rep.Cleaned || !slices.Equal(rep.Notes, want) {
+		t.Errorf("got  %q\nwant %q", rep.Notes, want)
+	}
+	s.restore(rep.BackupID)
+	if text := s.read(filepath.Join(web, ".mcp.json")); !strings.Contains(text, `"timeout": 90`) {
+		t.Errorf("the change did not come back: %s", text)
 	}
 }
 
@@ -266,6 +367,36 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 			s.restore(rep.BackupID)
 			s.same("the worktree on its own again", s.tree(login), own)
 		}
+	})
+	t.Run("with fewer agents", func(t *testing.T) { // the files of the others led to a name that was gone
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		codex := filepath.Join(login, ".codex", "config.toml")
+		s.connect(web, with("linear"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+		covered := s.tree(web, login)
+		s.write(codex, "model = \"gpt-5\"\n")
+		s.connect(login, with("notion"), alone, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex", "agy"} })
+		s.write(codex, strings.Replace(s.read(codex), "url = ", "startup_timeout_sec = 90\nurl = ", 1))
+		own := s.tree(web, login)
+
+		rep := s.disconnect("web-app-login", false)
+		belongs(s, login)
+		if text := s.read(codex); text != "model = \"gpt-5\"\n" {
+			t.Errorf("Codex still has servers of MCPScope: %s", text)
+		}
+		s.must(os.RemoveAll(filepath.Dir(codex)))
+		s.same("after the disconnect", s.tree(web, login), covered)
+		if rep.WorktreeOf != "web-app" || rep.Cleaned || rep.Clean != nil || len(rep.Left) > 0 || len(rep.Notes) != 2 ||
+			!strings.HasPrefix(rep.Notes[0], "The entries of MCPScope went out of ~/web-app-login/.agents/plugins/mcpscope-repo/mcp_config.json, ") ||
+			!strings.HasSuffix(rep.Notes[0], " and ~/web-app-login/.codex/config.toml, because web-app has no servers for Antigravity and Codex.") ||
+			!strings.HasPrefix(rep.Notes[1], "~/web-app-login/.codex/config.toml: somebody changed ") || !strings.HasSuffix(rep.Notes[1], ". Only the backup has that now.") {
+			t.Errorf("%+v", rep)
+		}
+		s.write(codex, "model = \"gpt-5\"\n")
+		s.restore(rep.BackupID)
+		s.same("the worktree on its own again", s.tree(web, login), own)
 	})
 	t.Run("with a local server", func(t *testing.T) { // its entry is a plain command and names no repository
 		s := newSandbox(t)

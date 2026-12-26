@@ -413,6 +413,26 @@ func TestLostServersOfAFolderThatIsAnotherRepository(t *testing.T) {
 	}
 }
 
+// The main folder of a worktree can have another place by now. It is still the same repository.
+func TestLostServersAfterTheMainFolderMoved(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	fix := s.worktree(web, "web-app-fix")
+	file := filepath.Join(fix, ".mcp.json")
+	s.write(file, `{"mcpServers": {`+figmaEntry+`}}`)
+	s.connect(web, with("notion"))
+	s.must(os.Remove(file))
+	s.update()
+	id := s.last().ID
+	s.must(os.Rename(web, s.at("web-app-2")))
+	s.git(s.at("web-app-2"), "worktree", "repair", fix)
+	rep, err := RestoreBackup(s.state, id)
+	if s.must(err); len(rep.Skipped) != 0 || !strings.Contains(s.read(file), "my-figma") {
+		t.Errorf("%q: %s", rep.Skipped, s.read(file))
+	}
+}
+
 // A restore can bring back a part of the lost servers. The others are still lost, and nobody said so any more.
 func TestAPartOfTheLostServersComesBack(t *testing.T) {
 	s := newSandbox(t)

@@ -314,7 +314,7 @@ func (c *change) copyTo(dst, src string) error {
 			if err := copyDirPrivate(saved, dst); err != nil {
 				return err
 			}
-			if sum, err := treeDigest(dst); err != nil || sum != item.SHA256 {
+			if sum, err := renderer.TreeDigest(dst); err != nil || sum != item.SHA256 {
 				return fmt.Errorf("invalid backup copy %s", dst)
 			}
 			return nil

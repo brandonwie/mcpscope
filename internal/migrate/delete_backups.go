@@ -58,10 +58,14 @@ func DeleteBackups(stateDir string, ids []string, check ...func(id string, only 
 					return err
 				}
 			}
+			bundle := filepath.Join(backupsRoot(stateDir), id)
+			if openNote(filepath.Join(bundle, notesFile)) != nil { // without it, nobody finds what this change left: see stoppedIn
+				renderer.RemoveTemps(renderer.Options{StateDir: stateDir})
+			}
 			if err := rememberMove(stateDir, rec); err != nil {
 				return err
 			}
-			return deleteBundle(filepath.Join(backupsRoot(stateDir), id))
+			return deleteBundle(bundle)
 		}
 		if _, gone := os.Stat(filepath.Dir(locks[id])); gone != nil { // to lock creates the folder
 			err = remove()
