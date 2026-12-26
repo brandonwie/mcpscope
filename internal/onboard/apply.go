@@ -25,14 +25,15 @@ type ApplyOptions struct {
 	VaultHeaders, PruneGlobal, DryRun bool
 }
 type ApplyResult struct {
-	DryRun          bool     `json:"dry_run"`
-	PlanSHA256      string   `json:"plan_sha256"`
-	BackupID        string   `json:"backup_id,omitempty"`
-	ImportedServers []string `json:"imported_servers"`
-	VaultedServers  []string `json:"vaulted_servers"`
-	SkippedServers  []string `json:"skipped_servers"`
-	PrunedGlobal    []string `json:"pruned_global"`
-	Warnings        []string `json:"warnings"`
+	DryRun          bool                `json:"dry_run"`
+	PlanSHA256      string              `json:"plan_sha256"`
+	BackupID        string              `json:"backup_id,omitempty"`
+	ImportedServers []string            `json:"imported_servers"`
+	VaultedServers  []string            `json:"vaulted_servers"`
+	SkippedServers  []string            `json:"skipped_servers"`
+	PrunedGlobal    []string            `json:"pruned_global"`
+	PrunedServers   map[string][]string `json:"pruned_servers,omitempty"`
+	Warnings        []string            `json:"warnings"`
 }
 
 type header struct{ ref, url, value string }
@@ -206,6 +207,14 @@ func (i *inventory) prepare(o ApplyOptions, r *ApplyResult) (*changeSet, error) 
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s: %s. Until then they stay.", words.Path(path), renderer.TwiceReason(twice)))
 		}
 		if !bytes.Equal(updated, raw) {
+			if r.PrunedServers == nil {
+				r.PrunedServers = map[string][]string{}
+			}
+			for _, id := range slices.Sorted(maps.Keys(ch.prune[path])) {
+				if !slices.Contains(twice, id) {
+					r.PrunedServers[path] = append(r.PrunedServers[path], id)
+				}
+			}
 			ch.updated[path] = updated
 			r.PrunedGlobal = append(r.PrunedGlobal, path)
 		}

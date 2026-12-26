@@ -155,7 +155,7 @@ func TestOnboardSaysWhatHappensToEachServer(t *testing.T) {
 	for flags, want := range map[string]string{"--servers figma-design --prune-global": "1 server", "--vault-headers": "2 servers", "--servers shop --vault-headers": "1 server"} {
 		succeeds(t, "onboard "+flags, "Import "+want+" with: mcpscope onboard --apply --plan-sha "+sha+" "+flags+"\n")
 	}
-	succeeds(t, "onboard --apply --prune-global --plan-sha "+sha, "Imported 1 server.", "removed from: ~/.claude.json", "mcpscope restore ")
+	succeeds(t, "onboard --apply --prune-global --plan-sha "+sha, "Imported 1 server.", "removed from ~/.claude.json: Figma Design, linear", "mcpscope restore ")
 	if m := readManifest(t, path); m.Servers["figma-design"].URL == "" {
 		t.Errorf("it is not in the settings: %+v", m.Servers)
 	}
@@ -448,5 +448,18 @@ func TestImportCommandsKeepTheSelectedFolders(t *testing.T) {
 	out, err = captureRun(t, "restore", id, "--state-dir", dir)
 	if err != nil || !strings.Contains(out, " --state-dir "+shellPath(dir)) {
 		t.Errorf("undo: %v, %s", err, out)
+	}
+}
+
+func TestImportNamesTheGlobalCopiesItWillRemove(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	const local = `"playwright":{"command":"npx"}`
+	file := filepath.Join(home, ".claude.json")
+	writeFile(t, file, `{"mcpServers":{`+local+`,"notion":{"url":"https://notion.example.com/mcp"}}}`)
+	succeeds(t, "onboard --dry-run --prune-global", "would remove from ~/.claude.json: notion")
+	succeeds(t, "onboard --apply --prune-global", "removed from ~/.claude.json: notion")
+	if !strings.Contains(readFile(t, file), local) {
+		t.Fatal("the local command is gone")
 	}
 }

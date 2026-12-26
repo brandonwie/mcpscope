@@ -335,11 +335,18 @@ func printImport(p *term.Printer, r *onboard.ApplyResult, o onboard.ApplyOptions
 		names []string
 	}{
 		{"imported", r.ImportedServers}, {"key in the vault", r.VaultedServers},
-		{"skipped for import", r.SkippedServers}, {"removed from", tildes(r.PrunedGlobal)},
+		{"skipped for import", r.SkippedServers},
 	} {
 		if len(row.names) > 0 {
 			p.Printf("  %s: %s\n", row.label, join(row.names))
 		}
+	}
+	removal := "removed"
+	if r.DryRun {
+		removal = "would remove"
+	}
+	for _, file := range r.PrunedGlobal {
+		p.Printf("  %s from %s: %s\n", removal, tilde(file), join(r.PrunedServers[file]))
 	}
 	for _, w := range r.Warnings {
 		p.Printf("%s\n", p.Yellow(w))
