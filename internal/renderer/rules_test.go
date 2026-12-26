@@ -252,23 +252,38 @@ func TestTheTokenIsNamedWhenTheServersCannotMove(t *testing.T) {
 	shown := "Git sees this file with the access token of MCPScope in it, because .gitignore has the rule !.mcp.json in line 1"
 	for name, tt := range map[string]struct {
 		settings bool   // the owner has a server there
+		inside   bool   // Claude Code's settings live below the folder too
 		file     string // what the report says about .mcp.json
 	}{
-		"a server in the settings":    {true, shown},
-		"a changed entry in the file": {false, shown + "; somebody changed the entry mcpscope after MCPScope wrote it"},
+		"a server in the settings":             {true, false, shown},
+		"a server in settings inside the repo": {true, true, shown},
+		"a changed entry in the file":          {false, false, shown + "; somebody changed the entry mcpscope after MCPScope wrote it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newSharedRepo(t)
+			settingsRel, settingsPath := "../.claude.json", filepath.Join(r.home, ".claude.json")
+			if tt.inside {
+				r.opts.ClaudeConfigDir = filepath.Join(r.dir, ".claude-local")
+				settingsRel, settingsPath = ".claude-local/.claude.json", ".claude-local/.claude.json"
+			}
 			r.m = r.changed(func(_ *manifest.Manifest, repo *manifest.RepoConfig) { repo.ClaudeLocalFallback = true })
 			r.render(r.opts)
-			r.write(".gitignore", "!.mcp.json\n")
+			if tt.inside {
+				r.write(".gitignore", "!.mcp.json\n.claude-local/\n")
+			} else {
+				r.write(".gitignore", "!.mcp.json\n")
+			}
 			if tt.settings {
-				r.write("../.claude.json", `{"projects": {"`+r.dir+`": {"mcpServers": {"notion": {"command": "my-notion"}}}}}`)
+				r.write(settingsRel, `{"projects": {"`+r.dir+`": {"mcpServers": {"notion": {"command": "my-notion"}}}}}`)
 			} else {
 				r.write(".mcp.json", strings.Replace(r.read(".mcp.json"), `"type": "http"`, `"type": "http", "timeout": 60000`, 1))
 			}
 			file := r.read(".mcp.json")
-			for how, opts := range map[string]Options{"doctor": {CheckOnly: true}, "the audit": {DryRun: true}, "the service": r.opts} {
+			for how, opts := range map[string]Options{
+				"doctor":      {CheckOnly: true, ClaudeConfigDir: r.opts.ClaudeConfigDir},
+				"the audit":   {DryRun: true, ClaudeConfigDir: r.opts.ClaudeConfigDir},
+				"the service": r.opts,
+			} {
 				rep, err := Render(r.m, opts)
 				if err != nil || !rep.Refused {
 					t.Fatalf("%s: %+v %v", how, rep, err)
@@ -277,7 +292,7 @@ func TestTheTokenIsNamedWhenTheServersCannotMove(t *testing.T) {
 				if a.Detail != tt.file || !a.Exposed || a.Repair != command || a.Effect != "The command replaces entries that MCPScope did not write, after a backup." {
 					t.Errorf("%s: %+v", how, a)
 				}
-				if a := r.about(rep, filepath.Join(r.home, ".claude.json")); tt.settings && (a.Detail != foreignReason([]string{"notion"}) || a.Exposed || a.Repair != command) {
+				if a := r.about(rep, settingsPath); tt.settings && (a.Detail != foreignReason([]string{"notion"}) || a.Exposed || a.Repair != command) {
 					t.Errorf("%s: %+v", how, a)
 				}
 			}
@@ -287,8 +302,8 @@ func TestTheTokenIsNamedWhenTheServersCannotMove(t *testing.T) {
 			opts := r.opts
 			opts.Takeover = true // the command does this after a backup
 			r.render(opts)
-			if files := r.shown(r.dir); len(files) > 0 || !strings.Contains(r.read("../.claude.json"), "/mcp/r/web-app/s/notion") {
-				t.Errorf("Git sees the access token in %v, and the settings have %s", files, r.read("../.claude.json"))
+			if files := r.shown(r.dir); len(files) > 0 || !strings.Contains(r.read(settingsRel), "/mcp/r/web-app/s/notion") {
+				t.Errorf("Git sees the access token in %v, and the settings have %s", files, r.read(settingsRel))
 			}
 		})
 	}
