@@ -93,6 +93,13 @@ func TestServersInT3Code(t *testing.T) {
 	gateway := func(_ string, m *manifest.Manifest) {
 		m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
 	}
+	liveOwn := strings.Replace(ownInT3, "also_in_t3code", "gateway_in_t3code", 1)
+	liveOwn = strings.Replace(liveOwn, "its own notion", "its own mcpscope in place of the Live gateway for notion", 1)
+	both := func(home string, m *manifest.Manifest) {
+		gateway(home, m)
+		vendors("docs-site", "codex")(home, m)
+		m.Repos["docs-site"].Servers["notion"] = manifest.ServerToggle{Enabled: true}
+	}
 	paused := func(home string, _ *manifest.Manifest) {
 		put(t, filepath.Join(home, "state", "kills.json"), `{"notion": true}`)
 	}
@@ -129,7 +136,28 @@ func TestServersInT3Code(t *testing.T) {
 		"its own, paused here":         {`{"mcpServers": {"notion": ` + address + `}}`, paused, []string{ownInT3}},
 		"its own, for other agents":    {`{"mcpServers": {"sentry": ` + address + `}}`, nil, nil},
 		"its own, through the gateway": {`{"mcpServers": {"notion": ` + address + `}}`, gateway, nil},
-		"its own in a project":         {`{"projectSettingsOverrides": {"p1": {"mcpServers": {"notion": ` + address + `}}}}`, nil, []string{strings.Replace(ownInT3, "use that one,", "use that one in at least one project,", 1)}},
+		"its own gateway":              {`{"mcpServers":{"mcpscope":` + address + `}}`, gateway, []string{liveOwn}},
+		"gateway only in a project": {`{"projectSettingsOverrides":{"p1":{"mcpServers":{"mcpscope":` + address + `}}}}`, gateway,
+			[]string{strings.Replace(liveOwn, "use that one,", "use that one in at least one project,", 1)}},
+		"a command in place of the gateway": {`{"mcpServers":{"mcpscope":` + command + `}}`, gateway,
+			[]string{strings.Replace(liveOwn, "Agents in T3 Code use", "Claude Code in T3 Code uses", 1)}},
+		"a command and only Codex gets the gateway": {`{"mcpServers":{"mcpscope":` + command + `}}`, func(home string, m *manifest.Manifest) {
+			gateway(home, m)
+			vendors("web-app", "codex")(home, m)
+		}, nil},
+		"both names taken":             {`{"mcpServers":{"notion":` + address + `,"mcpscope":` + address + `}}`, both, []string{ownInT3, liveOwn}},
+		"native off and gateway taken": {`{"disabledAgentMcpServers":["notion"],"mcpServers":{"mcpscope":` + address + `}}`, both, []string{liveOwn, offInT3}},
+		"both names off": {`{"disabledAgentMcpServers":["notion","mcpscope"]}`, both,
+			[]string{strings.Replace(offInT3, "agents.||", "agents. Turn on both notion and mcpscope there.||", 1)}},
+		"the repo has no gateway": {`{"mcpServers":{"mcpscope":` + address + `}}`, func(home string, m *manifest.Manifest) {
+			gateway(home, m)
+			repo := m.Repos["web-app"]
+			repo.Gateway = new(bool)
+			m.Repos["web-app"] = repo
+		}, nil},
+		"native taken and gateway off": {`{"disabledAgentMcpServers":["mcpscope"],"mcpServers":{"notion":` + address + `}}`, both,
+			[]string{ownInT3, strings.Replace(offInT3, "agents.||", "agents. It is called mcpscope there.||", 1)}},
+		"its own in a project": {`{"projectSettingsOverrides": {"p1": {"mcpServers": {"notion": ` + address + `}}}}`, nil, []string{strings.Replace(ownInT3, "use that one,", "use that one in at least one project,", 1)}},
 		"a command there, an address here": {`{"mcpServers": {"notion": ` + command + `}}`, nil,
 			[]string{strings.Replace(ownInT3, "Agents in T3 Code use", "Claude Code in T3 Code uses", 1)}},
 		"a command there, an address here, only Codex": {`{"mcpServers": {"notion": ` + command + `}}`, vendors("web-app", "codex"), nil},
@@ -138,7 +166,7 @@ func TestServersInT3Code(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := otherApps(t, tc.t3, "", tc.change)
-			if got := about(s.Attention, "off_in_t3code", "also_in_t3code"); !slices.Equal(got, tc.want) {
+			if got := about(s.Attention, "off_in_t3code", "also_in_t3code", "gateway_in_t3code"); !slices.Equal(got, tc.want) {
 				t.Errorf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "))
 			}
 			raw, err := json.Marshal(s)

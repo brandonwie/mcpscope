@@ -57,6 +57,8 @@ type subject struct {
 	hasT3   bool      // T3 Code is on this computer, so the words may name it
 }
 
+const t3OwnDetail = "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."
+
 // rules say what needs a person. The first rule that applies to a subject wins, so one
 // problem is never two items. subject.words fills in the {names}.
 var rules = []struct {
@@ -264,10 +266,16 @@ var rules = []struct {
 		detail: "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.{alias}",
 	},
 	{
+		applies: func(s subject) bool { return s.t3 != nil && s.t3.alias != "" },
+		code:    "gateway_in_t3code", severity: Warning,
+		title:  "T3 Code has its own {alias} in place of the Live gateway for {server}",
+		detail: t3OwnDetail,
+	},
+	{
 		applies: func(s subject) bool { return s.t3 != nil },
 		code:    "also_in_t3code", severity: Warning,
 		title:  "T3 Code has its own {server}",
-		detail: "{users} that one{where}, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.",
+		detail: t3OwnDetail,
 	},
 	{
 		applies: func(s subject) bool {
