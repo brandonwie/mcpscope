@@ -516,3 +516,25 @@ func TestOffRemoveRetryFinishesDriftedConfigAndTemp(t *testing.T) {
 	// A subsequent retry with clean files reports nothing changed.
 	succeeds(t, "off postgres-local --remove --repo web-app", "postgres-local is not on the list of web-app, so nothing changed.")
 }
+
+// `off <unlisted> --remove` must not repair unrelated drift (such as a deleted .mcp.json)
+// and must not report removing a server that was never in any config file.
+func TestOffUnlistedDoesNotRepairUnrelatedDrift(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "render --repo web-app")
+
+	// Delete .mcp.json to introduce unrelated repo drift while postgres-local is not on web-app's list.
+	mcpPath := filepath.Join(home, "web-app", ".mcp.json")
+	if err := os.Remove(mcpPath); err != nil {
+		t.Fatal(err)
+	}
+	out := succeeds(t, "off postgres-local --remove --repo web-app", "postgres-local is not on the list of web-app, so nothing changed.")
+	if strings.Contains(out, "Took postgres-local off") {
+		t.Fatalf("falsely reported removing unlisted server: %s", out)
+	}
+	if _, err := os.Stat(mcpPath); !os.IsNotExist(err) {
+		t.Fatalf("off unlisted --remove recreated unrelated deleted .mcp.json (err=%v)", err)
+	}
+}
