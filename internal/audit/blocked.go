@@ -39,6 +39,11 @@ func AddBlockedFiles(rep *Report, m *manifest.Manifest) {
 				r.correct(a, rep.Conflicts)
 			}
 		}
+		if note, repair := renderer.Published(m, r.Slug, renderer.Options{}); note != "" {
+			c := ShadowConflict{Severity: "warning", Code: "npm_package", RepoPath: r.RepoPath, Message: note, Remediation: repair}
+			r.Conflicts, rep.Conflicts = append(r.Conflicts, c), append(rep.Conflicts, c)
+			rep.Summary.WarningCount++
+		}
 		if exposed == 1 {
 			r.Explanation = strings.Replace(r.Explanation, allFine, "But Git sees the access token of MCPScope in one of its files.", 1)
 		} else if exposed > 1 {

@@ -13,7 +13,7 @@ import (
 
 // Each command in a sentence of MCPScope is one that it has, with flags that this command knows.
 func TestPrintedCommandsExist(t *testing.T) {
-	commands, flags := regexp.MustCompile("mcpscope ([a-z][a-z0-9-]+)([^\"`\\\\]*)"), regexp.MustCompile(`--([a-z][a-z-]+)`)
+	commands, flags := regexp.MustCompile("mcpscope ([a-z][a-z0-9-]+)([^\"`\\\\&]*)"), regexp.MustCompile(`--([a-z][a-z-]+)`)
 	other := []string{"already", "command", "daemon", "failed", "for"} // words about the program
 	found := 0
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {

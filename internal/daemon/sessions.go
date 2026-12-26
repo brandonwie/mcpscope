@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/brandonwie/mcpscope/internal/stdio"
 )
 
 type scope struct{ repo, server string }
@@ -42,6 +45,7 @@ type session struct {
 	asked                 time.Time // its last request, apart from streams
 	done                  chan struct{}
 	lists                 agentLists
+	calls                 stdio.Calls
 }
 
 type subscription struct {
@@ -195,6 +199,18 @@ func (h *sessionHub) use(id string, key scope, method string) (*session, bool) {
 		h.removeLocked(id)
 	}
 	return s, true
+}
+
+// begin returns the context of request id. It ends with the connection, and also when the agent cancels the request:
+// most agents keep the connection open then.
+func (h *sessionHub) begin(r *http.Request, id json.RawMessage) (ctx context.Context, done func()) {
+	h.mu.Lock()
+	s := h.sessions[r.Header.Get("Mcp-Session-Id")]
+	h.mu.Unlock()
+	if s == nil { // nobody can tell whose request a notification means
+		return r.Context(), func() {}
+	}
+	return s.calls.Begin(r.Context(), id)
 }
 
 // Empty repo targets all downstream connections for a server, including stateless GETs.

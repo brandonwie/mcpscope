@@ -66,6 +66,8 @@ func (f *folder) findObstacles() {
 			f.block("Install Git first, because MCPScope needs it to keep its files out of your commits.")
 		} else if r.git.Err != nil {
 			f.block(fmt.Sprintf("Git gives no answer for %s: %v.", f.folderName(r.dir), r.git.Err))
+		} else {
+			f.block(f.cannotHide(r.dir))
 		}
 		for _, own := range ownFiles {
 			if !slices.Contains(f.agents(), own.agent) {
@@ -128,6 +130,17 @@ func (f *folder) block(reason string) {
 	if f.inWay == "" {
 		f.inWay = reason
 	}
+}
+
+// cannotHide says that MCPScope may not write the lines that hide its files from Git, or "". A connected folder has them.
+func (f *folder) cannotHide(dir string) string {
+	path, line, err := renderer.ExcludeFile(dir, "claude")
+	text, _ := os.ReadFile(path)
+	open := renderer.OpenFolder(path)
+	if err != nil || f.InManifest || open == "" || renderer.WithLines(string(text), line) == string(text) {
+		return ""
+	}
+	return fmt.Sprintf("MCPScope may not write into %s, where it hides its files from Git. Allow it with: `%s`.", words.Path(path), open)
 }
 
 func (f *folder) folderName(dir string) string {

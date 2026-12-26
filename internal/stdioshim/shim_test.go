@@ -498,3 +498,14 @@ func askServer(t *testing.T, settings, agent map[string]string) (reply string) {
 	<-ended
 	return reply
 }
+
+// The shim agrees only on a revision that it speaks, as the service does. See stdio.NegotiateProtocol.
+func TestTheRevisionOfTheShim(t *testing.T) {
+	for asked, want := range map[string]string{"2025-06-18": "2025-06-18", "2025-03-26": "2024-11-05", "": "2025-11-25"} {
+		answer := Options{Server: "postgres-local"}.initialize(stdio.Message{Params: json.RawMessage(fmt.Sprintf(`{"protocolVersion":%q}`, asked))}, nil)
+		var got struct{ ProtocolVersion string }
+		if err := json.Unmarshal(answer.Result, &got); err != nil || got.ProtocolVersion != want {
+			t.Errorf("an agent that asks for %q gets %s, %v", asked, answer.Result, err)
+		}
+	}
+}
