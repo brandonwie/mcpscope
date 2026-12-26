@@ -24,6 +24,7 @@ type versions struct {
 	DaemonCommit   string `json:"daemon_commit"`
 	DaemonOutdated bool   `json:"daemon_outdated"` // it answers, and it is another build
 	AppVersion     string `json:"app_version"`
+	AppCommit      string `json:"app_commit,omitempty"`
 	AppPath        string `json:"app_path"`
 	AppOutdated    bool   `json:"app_outdated"`
 	Command        string `json:"command"` // what makes the service the same build, or empty when no command does
@@ -83,17 +84,14 @@ func (v *versions) findApp() {
 			continue
 		}
 		app := filepath.Join(folder, "MCPScope.app")
-		if ver := bundleVersion(filepath.Join(app, "Contents", "Info.plist")); ver != "" {
-			v.AppVersion, v.AppPath, v.AppOutdated = ver, app, ver != version.Version
+		data, _ := os.ReadFile(filepath.Join(app, "Contents", "Info.plist"))
+		if ver := plistValue(data, "CFBundleShortVersionString").Text; ver != "" {
+			v.AppVersion, v.AppPath = ver, app
+			v.AppCommit = plistValue(data, "MCPScopeCommit").Text
+			v.AppOutdated = ver != version.Version || v.CLICommit != "" && v.AppCommit != "" && v.AppCommit != v.CLICommit
 			return
 		}
 	}
-}
-
-// bundleVersion reads the version from the Info.plist of an app, without starting a tool.
-func bundleVersion(path string) string {
-	data, _ := os.ReadFile(path)
-	return plistValue(data, "CFBundleShortVersionString").Text
 }
 
 func (v *versions) print(p *term.Printer, serviceErr error) {
@@ -109,7 +107,7 @@ func (v *versions) print(p *term.Printer, serviceErr error) {
 	}
 	rows := [][]string{{"mcpscope", build(v.CLIVersion, v.CLICommit), tilde(v.CLIPath)}, service}
 	if v.AppPath != "" {
-		rows = append(rows, []string{"app", v.AppVersion, tilde(v.AppPath) + "  " + compare(v.AppOutdated)})
+		rows = append(rows, []string{"app", build(v.AppVersion, v.AppCommit), tilde(v.AppPath) + "  " + compare(v.AppOutdated)})
 	}
 	p.Table("", rows)
 	switch {
