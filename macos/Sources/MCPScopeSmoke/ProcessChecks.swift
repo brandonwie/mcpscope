@@ -62,6 +62,16 @@ extension MCPScopeSmoke {
             if case let .failure(error) = answer { try expect(error is CancellationError, "a cancellation, not \(error)") }
             try expect(!isMarked(), "a stopped script")
 
+            // So does a look at what a change would do.
+            for look in [{ _ = try await reader.adopt(repoPath: "/tmp/web-app", dryRun: true) }, { _ = try await reader.migrateHome(dryRun: true) }] {
+                let looking = Task { try await look() }
+                try await Task.sleep(for: .milliseconds(100))
+                let begin = ContinuousClock.now
+                looking.cancel()
+                _ = await looking.result
+                try expect(ContinuousClock.now - begin < .seconds(2) && !isMarked(), "an end soon after the cancellation of a preview")
+            }
+
             // A change never stops halfway.
             let writer = try CLIRunner(binaryURL: script("sleep 0.5; touch '\(mark)'", in: folder))
             let changing = Task { try await writer.renderAll() }

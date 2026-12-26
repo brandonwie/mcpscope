@@ -331,7 +331,8 @@ public struct CLIRunner: Sendable {
         if dryRun {
             args.append("--dry-run")
         }
-        return try decode(await change(args + manifestArgs()))
+        args += manifestArgs()
+        return try decode(dryRun ? await runRaw(args, timeout: Self.longLimit) : await change(args))
     }
 
     public func scan(rootPath: String, depth: Int = 4) async throws -> ScanReport {
@@ -386,8 +387,9 @@ public struct CLIRunner: Sendable {
         if dryRun {
             args.append("--dry-run")
         }
-        // Like `change(_:)`, a cancelled caller does not stop it.
-        let exit = try await Task { [args] in try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
+        // Like `change(_:)`, a cancelled caller does not stop it. A dry run only reads, so nobody has to wait for that one.
+        let exit = dryRun ? try await run(args, timeout: Self.longLimit, grace: .seconds(2))
+            : try await Task { [args] in try await run(args, timeout: Self.longLimit, grace: Self.timeToEndWell) }.value
         guard exit.status != 0 else { return try decode(exit.stdout) }
         // The command still prints which files are in the way, and what helps.
         let error = failure(exit), result: AdoptResult? = try? decode(exit.stdout)
