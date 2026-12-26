@@ -471,10 +471,14 @@ func (rec receipt) outdated(key string) bool {
 	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
 }
 
-// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
-func ServersIn(receipts []byte, path string) []string {
+// ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says. In Claude Code's
+// own settings it wrote them for a folder.
+func ServersIn(receipts []byte, path, folder string) []string {
 	var files map[string]receipt
 	_ = json.Unmarshal(receipts, &files) // what nobody can read names none
+	if folder != "" {
+		path = settingsKey(path, folder)
+	}
 	return sortedKeys(files[path].Servers)
 }
 

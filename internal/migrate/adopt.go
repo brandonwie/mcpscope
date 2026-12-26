@@ -486,7 +486,10 @@ func (c *connection) cleanFiles() error {
 		return err
 	}
 	c.rep.LeftFiles = LeftFiles(cleaned)
-	return nil
+	theirs := inFolders(renderer.Folders(c.m, c.folder.Name), c.others())
+	back, err := c.backup.giveBack(theirs)
+	c.rep.Notes = append(c.rep.Notes, append(backNotes(back), awayNotes(c.m, replacedServers(c.StateDir, theirs))...)...)
+	return err
 }
 
 // LeftFiles lists what cleaning does not bring back to the way it was before MCPScope.

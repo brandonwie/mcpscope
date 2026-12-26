@@ -26,7 +26,7 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
-	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped, and about servers of the owner
 
 	// Files of this worktree that WorktreeOf could not write, so their agents have none of its servers.
 	BlockedFiles []FileNote `json:"blocked_files"`
@@ -70,6 +70,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	after := cloneManifest(m)
 	delete(after.Repos, opts.Slug)
 	rec := BackupRecord{Kind: "disconnect", RepoSlug: opts.Slug, RepoPath: repoFolder(repo), ManifestPath: opts.ManifestPath}
+	var notes []string
 	rep.BackupID, err = withBackup(opts.StateDir, rec, func(c *change) error {
 		if err := c.save("manifest", "", opts.ManifestPath); err != nil {
 			return err
@@ -86,6 +87,14 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 				return err
 			}
 		}
+		if opts.Clean && renderer.KeptBy(after, rec.RepoPath) == "" { // else its main repository goes on there
+			back, err := c.giveBack(inFolders(renderer.Folders(m, opts.Slug), renderer.Agents))
+			if err != nil {
+				return err
+			}
+			notes = backNotes(back)
+		}
+		notes = append(notes, whereabouts(m, after, opts.StateDir, opts.Slug)...)
 		return manifest.Save(opts.ManifestPath, after)
 	})
 	if err != nil {
@@ -95,6 +104,7 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		rep.Left = LeftFiles(rep.Clean)
 		rep.Cleaned = len(rep.Left) == 0
 	}
+	rep.Notes = append(rep.Notes, notes...)
 	var blocked []FileNote
 	rep.WorktreeOf, blocked = handBack(after, rec.RepoPath, opts.Slug, render)
 	rep.BlockedFiles = append(rep.BlockedFiles, blocked...)

@@ -139,7 +139,7 @@ func TestADisconnectThatLeavesTheFilesAfterAStop(t *testing.T) {
 	s.stopAt(4, func() { connect() })
 	first, half := s.last().ID, s.tree(s.at("web-app"))
 	rep := s.disconnect("web-app", false)
-	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "the server notion in ~/web-app/.mcp.json") || !slices.Equal(namedBackups(rep.Notes), []string{first}) {
+	if gone := aboutStops(rep.Notes); len(gone) != 1 || !strings.Contains(gone[0], "the server notion in ~/web-app/.mcp.json") || !slices.Equal(namedBackups(gone), []string{first}) {
 		t.Errorf("%q", rep.Notes)
 	}
 	s.same("after the disconnect", s.tree(s.at("web-app")), half)
@@ -472,10 +472,10 @@ func TestLaterWorkAfterAStop(t *testing.T) {
 // connect takes the change back first, and that brought it back without a word, and so did a restore.
 func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
 	for what, work := range map[string]func(s *sandbox){
-		"the file ~/web-app/.mcp.json":                     func(s *sandbox) { s.must(os.Remove(s.at("web-app/.mcp.json"))) },
-		"the server postgres-local in ~/web-app/.mcp.json": func(s *sandbox) { s.edit("web-app/.mcp.json", "postgres-local", "postgres-mine") },
-		"the server linear in ~/.claude.json":              func(s *sandbox) { s.edit(".claude.json", linearEntry+", ", "") },
-		"the file ~/.codex/config.toml":                    func(s *sandbox) { s.must(os.Remove(s.at(".codex/config.toml"))) },
+		"the file ~/web-app/.mcp.json with the servers notion, linear and postgres-local": func(s *sandbox) { s.must(os.Remove(s.at("web-app/.mcp.json"))) },
+		"the server postgres-local in ~/web-app/.mcp.json":                                func(s *sandbox) { s.edit("web-app/.mcp.json", "postgres-local", "postgres-mine") },
+		"the server linear in ~/.claude.json":                                             func(s *sandbox) { s.edit(".claude.json", linearEntry+", ", "") },
+		"the file ~/.codex/config.toml with the server linear":                            func(s *sandbox) { s.must(os.Remove(s.at(".codex/config.toml"))) },
 	} {
 		for step, again := range map[int]bool{2: false, 4: true} { // before the files change, and before the global configs do
 			s, web, connect := ownWork(t)
@@ -489,7 +489,7 @@ func TestWhatIsGoneAfterAStopStaysAway(t *testing.T) {
 			if again {
 				rep := connect()
 				said := strings.Join(rep.Notes, " ")
-				if strings.Contains(what, "postgres") { // that is new work in the file, so nothing goes back first
+				if strings.HasPrefix(what, "the server postgres") { // that is new work in the file, so nothing goes back first
 					if strings.Contains(said, tookBack) || strings.Contains(s.read(s.at("web-app/.mcp.json")), "postgres-local") {
 						t.Errorf("%q", said)
 					}
@@ -550,7 +550,7 @@ func TestAFileThatTheServiceWroteAgain(t *testing.T) {
 		text, err := readFile(file)
 		s.must(err)
 		if had == "" {
-			s.says(rep, "so it stays away: the file ~/web-app/.mcp.json.")
+			s.says(rep, "so it stays away: the file ~/web-app/.mcp.json with the server postgres-local.")
 			if text != nil {
 				t.Errorf("%s: %s", name, text)
 			}

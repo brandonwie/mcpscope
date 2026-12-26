@@ -42,6 +42,14 @@ type EntryRef struct {
 
 func (e EntryRef) key() string { return strings.Join(append(slices.Clone(e.Object), e.Name), "\x00") }
 
+// folder returns the folder that an entry in Claude Code's own settings is for, or "".
+func (e EntryRef) folder() string {
+	if len(e.Object) > 1 && e.Object[0] == "projects" {
+		return e.Object[1]
+	}
+	return ""
+}
+
 func (e EntryRef) is(o EntryRef) bool { return e.key() == o.key() && e.SHA256 == o.SHA256 }
 
 // takenEntries are the entries that a change took out of a config file, or put into it.

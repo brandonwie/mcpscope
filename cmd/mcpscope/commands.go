@@ -161,8 +161,8 @@ it is. Files that Git tracks are never changed. Look first with --dry-run.`,
 		{
 			name: "remove-repo", args: "<repo>", aka: "disconnect", setup: setupRemoveRepo,
 			summary: "Disconnect a repository",
-			about: `With --clean it also removes what MCPScope wrote into the repository. There is a backup first,
-and mcpscope restore brings the repository back.`,
+			about: `With --clean it also removes what MCPScope wrote into the repository, and your own servers that it
+had replaced come back. There is a backup first, and mcpscope restore brings the repository back.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{

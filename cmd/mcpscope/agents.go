@@ -211,7 +211,11 @@ func (r *agentsReport) print(m *manifest.Manifest, asked bool) {
 		say("  %s can use them in new sessions.\n", agentsInWords(ready))
 	}
 	if len(r.Removed) > 0 {
-		say("  %s %s them in new sessions. %s own servers stay.\n", agentsInWords(r.Removed), oneOrMany(r.Removed, "loses", "lose"), oneOrMany(r.Removed, "Its", "Their"))
+		say("  %s %s them in new sessions.", agentsInWords(r.Removed), oneOrMany(r.Removed, "loses", "lose"))
+		if !slices.ContainsFunc(r.Render.Actions, func(a renderer.Action) bool { return a.Status == "lost" }) { // it names those that do not
+			say(" %s own servers stay.", oneOrMany(r.Removed, "Its", "Their"))
+		}
+		say("\n")
 	}
 	repo := m.Repos[r.Repo]
 	for _, agent := range r.Added {

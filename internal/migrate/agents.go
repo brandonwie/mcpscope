@@ -14,8 +14,8 @@ import (
 // MCPScope wrote, and nothing else.
 //
 // The command for the opposite takes that back, with two exceptions: it writes plain entries where
-// somebody had changed them, and it does not close a server that opened for an agent. Only then
-// SetAgents keeps its backup and returns the ID.
+// somebody had changed them, and it does not close a server that opened for an agent. It is refused when a server of
+// the owner came back for an agent that left. Only then SetAgents keeps its backup and returns the ID.
 //
 // The caller holds the lock of the settings. After an error everything is as it was. When the files
 // of an agent that comes are in the way, the error is a renderer.ErrRefused and the report has them.
@@ -52,7 +52,9 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 	if err != nil {
 		return nil, "", err
 	}
-	done := plan
+	done, back := plan, []replaced{}
+	left := slices.DeleteFunc(slices.Clone(had), func(agent string) bool { return slices.Contains(repo.Vendors, agent) })
+	theirs := inFolders(renderer.Folders(m, slug), left)
 	rec := BackupRecord{Kind: "agents", RepoSlug: slug, RepoPath: repoFolder(repo), ManifestPath: manifestPath}
 	id, err := withBackup(stateDir, rec, func(c *change) error {
 		if err := c.save("manifest", "", manifestPath); err != nil {
@@ -63,6 +65,9 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		}
 		for _, name := range sortedKeys(plan) {
 			agents := changedAgents(plan[name])
+			if name == slug {
+				agents = append(agents, left...) // the lines for Git go away also when somebody deleted the file
+			}
 			if len(agents) == 0 {
 				continue
 			}
@@ -73,14 +78,19 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		return nil
 	}, func(c *change) error {
 		return inOrder(
-			func() (err error) { done, err = render(c.options()); return err },
+			func() (err error) {
+				if done, err = render(c.options()); err == nil {
+					back, err = c.giveBack(theirs)
+				}
+				return err
+			},
 			func() error { return manifest.Save(manifestPath, next) },
 		)
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	if lost := nameLostChanges(done[slug], changed); lost || !sameJSON(next.Servers, m.Servers) {
+	if lost := nameLostChanges(done[slug], changed); lost || len(back) > 0 || !sameJSON(next.Servers, m.Servers) {
 		backupID = id
 	} else {
 		_ = deleteBundle(filepath.Join(backupsRoot(stateDir), id)) // one that stays does no harm
@@ -91,11 +101,16 @@ func SetAgents(m *manifest.Manifest, manifestPath, stateDir, slug string, agents
 		rep.Actions = append(rep.Actions, done[name].Actions...)
 		rep.Drifted, rep.Refused = rep.Drifted || done[name].Drifted, rep.Refused || done[name].Refused
 	}
-	for _, note := range gone {
-		if backupID != "" { // else the next change can still say it
-			rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: "kept", Detail: strings.TrimSuffix(note, ".")})
+	say := func(status string, notes []string) {
+		for _, note := range notes {
+			rep.Actions = append(rep.Actions, renderer.Action{Repo: slug, Vendor: "all", Path: repoFolder(repo), Status: status, Detail: strings.TrimSuffix(note, ".")})
 		}
 	}
+	if backupID != "" { // else the next change can still say it
+		say("kept", gone)
+	}
+	say("kept", backNotes(back))
+	say("lost", awayNotes(next, replacedServers(stateDir, theirs)))
 	return rep, backupID, nil
 }
 
