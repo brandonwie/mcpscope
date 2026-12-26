@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/scanner"
@@ -68,6 +69,16 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 	// Somebody copied the file, or the receipts are gone.
 	t.unknown = rec.SHA == "" && (traced(t.vendor, t.path, old) || r.forgot(t.vendor) && r.traces)
 	plan := r.planEntries(t, rec, old, names, entries, desired, doc.Twice(t.object...))
+	if t.vendor == "opencode" {
+		for name, text := range oldForm(doc) {
+			plan.others[name] = text
+			id := strings.TrimPrefix(name, direct)
+			if _, there := entries[id]; !there && desired[id] != nil && !r.Takeover { // else OpenCode does not use this one
+				plan.foreign = append(plan.foreign, id)
+			}
+		}
+		slices.Sort(plan.foreign)
+	}
 	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
 	case b3 && !r.Takeover && !r.clean:

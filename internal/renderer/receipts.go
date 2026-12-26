@@ -45,7 +45,7 @@ type receipt struct {
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
 
-	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
+	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML. See direct too
 
 	// Somebody can kill the program at any moment. So a change notes here first what it is about to do, and
 	// then the next command knows it whether it came to that or not: see settled and linkAt.
@@ -87,6 +87,22 @@ func (rec receipt) object(dir string) []string {
 		return []string{"mcp", "servers"}
 	}
 	return []string{"mcpServers"}
+}
+
+// direct stands in front of the name of a server that OpenCode has directly under mcp, and not under mcp.servers. That
+// is the form of its version 1. Version 2 still reads it, but of two servers with one name it takes the other one.
+const direct = "mcp\x00"
+
+// oldForm returns these servers. All of them belong to the owner.
+func oldForm(doc *JSONDoc) map[string]json.RawMessage {
+	_, entries, _ := doc.Entries("mcp")
+	servers := map[string]json.RawMessage{}
+	for name, text := range entries {
+		if scanner.OpenCodeServer(name) {
+			servers[direct+name] = text
+		}
+	}
+	return servers
 }
 
 type reconciler struct {

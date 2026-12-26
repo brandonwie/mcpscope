@@ -91,13 +91,16 @@ func openCodeEntries(doc map[string]any) (map[string]any, error) {
 	}
 	all := map[string]any{}
 	for name, entry := range mcp {
-		if name != "servers" && name != "timeout" {
+		if OpenCodeServer(name) {
 			all[name] = entry
 		}
 	}
 	maps.Copy(all, servers)
 	return all, nil
 }
+
+// OpenCodeServer reports whether a name directly under mcp is the one of a server, in the form of version 1.
+func OpenCodeServer(name string) bool { return name != "servers" && name != "timeout" }
 
 // StripJSONC turns JSON with comments and trailing commas into plain JSON. Strings stay
 // untouched, so an address such as "https://x" survives, and every line keeps its number.

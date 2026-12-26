@@ -124,7 +124,7 @@ func (r *reconciler) lost(dirs ...string) (files []LostFile, receipts map[string
 			}
 		}
 		if len(gone) > 0 {
-			files = append(files, LostFile{rec.Vendor, key, sortedKeys(gone), rec.config(gone)})
+			files = append(files, rec.lostFile(key, gone))
 		}
 	}
 	return files, receipts
@@ -166,6 +166,12 @@ func (r *reconciler) gitFolder() string {
 // missing returns those of some servers that a config file does not have, or not in the same form.
 func (rec receipt) missing(key string, servers map[string]json.RawMessage) map[string]json.RawMessage {
 	now, gone := rec.entries(key), maps.Clone(servers)
+	if text, _ := os.ReadFile(key); rec.Vendor == "opencode" && now != nil {
+		doc, _ := ParseJSON(text)
+		for name, raw := range oldForm(doc) {
+			now[name] = jsonEntry(raw)
+		}
+	}
 	maps.DeleteFunc(gone, func(name string, text json.RawMessage) bool {
 		entry, there := now[name]
 		return there && entryHash(entry.value) == entryHash(rec.server(name, text))
@@ -183,13 +189,24 @@ func (rec receipt) server(name string, text json.RawMessage) any {
 	return value
 }
 
-// config returns a config file that has only some servers.
+// lostFile is a config file with only some servers.
+func (rec receipt) lostFile(key string, servers map[string]json.RawMessage) LostFile {
+	var names []string
+	for _, name := range sortedKeys(servers) {
+		names = append(names, strings.TrimPrefix(name, direct))
+	}
+	return LostFile{rec.Vendor, key, names, rec.config(servers)}
+}
+
+// config returns the text of such a file.
 func (rec receipt) config(servers map[string]json.RawMessage) []byte {
 	doc, _ := ParseJSON(nil)
 	tables := map[string]string{}
 	for _, name := range sortedKeys(servers) {
 		if toml, ok := decodeEntry(servers[name]).(string); ok && rec.Vendor == "codex" {
 			tables[name] = toml
+		} else if old, ok := strings.CutPrefix(name, direct); ok {
+			_, _ = doc.Set([]string{"mcp"}, old, servers[name])
 		} else {
 			_, _ = doc.Set(rec.object(""), name, servers[name])
 		}

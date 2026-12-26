@@ -107,7 +107,7 @@ func (g *globalConfig) entries() []globalEntry {
 	add := func(doc *renderer.JSONDoc, object []string, below ...string) {
 		names, values, _ := doc.Entries(below...)
 		for _, name := range names {
-			if len(object) == 0 && slices.Contains(serverGroups, name) {
+			if len(object) == 0 && slices.Contains(serverGroups, name) || slices.Equal(object, []string{"mcp"}) && !scanner.OpenCodeServer(name) {
 				continue
 			}
 			out = append(out, globalEntry{EntryRef{object, name, entrySum(values[name])}, string(values[name])})
@@ -118,8 +118,9 @@ func (g *globalConfig) entries() []globalEntry {
 	}
 	add(g.doc, []string{"mcpServers"}, "mcpServers")
 	add(g.doc, []string{"servers"}, "servers")
-	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers") // OpenCode, in a repository
-	folders, settings, _ := g.doc.Entries("projects")        // Claude Code's own entries for a folder
+	add(g.doc, []string{"mcp"}, "mcp") // OpenCode, in a repository: see scanner.OpenCodeServer
+	add(g.doc, []string{"mcp", "servers"}, "mcp", "servers")
+	folders, settings, _ := g.doc.Entries("projects") // Claude Code's own entries for a folder
 	for _, dir := range folders {
 		if doc, err := renderer.ParseJSON(settings[dir]); err == nil {
 			add(doc, []string{"projects", dir, "mcpServers"}, "mcpServers")
