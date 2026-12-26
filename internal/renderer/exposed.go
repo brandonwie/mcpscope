@@ -205,3 +205,37 @@ func (r *reconciler) lookOnly(dir string) ([]Action, error) {
 	err := r.tellExposed(dir, before)
 	return r.report.Actions[before:], err
 }
+
+// ExposedNotes names each config file of a repository in which Git sees the access token of MCPScope right now.
+// A disconnect without --clean leaves the files in place, so without this nobody warns before the next commit.
+func ExposedNotes(m *manifest.Manifest, slug string, opts Options) (notes []string) {
+	r := lookAt(m, slug, opts)
+	token := r.accessToken()
+	if token == "" {
+		return nil
+	}
+	for _, wt := range r.folders() {
+		found := r.exposures(wt)
+		for _, v := range sortedKeys(found) {
+			path := filepath.Join(wt, agentFiles[v][0])
+			if shared := r.sharedToken(v, wt); shared != "" {
+				notes = append(notes, Tilde(path)+": "+shared+".")
+				continue
+			}
+			notes = append(notes, Tilde(path)+": "+found[v].reason()+", so the entries of MCPScope stay in it. Take them out before the next commit.")
+		}
+		git := r.askGit(wt)
+		git.open.Wait()
+		for _, v := range Agents {
+			if _, told := found[v]; told || !git.unhidden[v] || git.shares(v) {
+				continue
+			}
+			path := filepath.Join(wt, agentFiles[v][0])
+			if (Options{}).hasInside(path, token) {
+				exclude, _, _ := ExcludeFile(wt, v)
+				notes = append(notes, Tilde(path)+": Git sees this file with the access token of MCPScope in it, because no line in "+Tilde(exclude)+" hides it. Take the entries of MCPScope out before the next commit.")
+			}
+		}
+	}
+	return notes
+}

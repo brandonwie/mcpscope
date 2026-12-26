@@ -104,6 +104,9 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 			notes = backNotes(given)
 		}
 		notes = append(notes, whereabouts(m, after, opts.StateDir, opts.Slug)...)
+		if !opts.Clean && back.keeper == "" {
+			notes = append(notes, renderer.ExposedNotes(m, opts.Slug, render)...)
+		}
 		if err := manifest.Save(opts.ManifestPath, after); err != nil {
 			return err
 		}
