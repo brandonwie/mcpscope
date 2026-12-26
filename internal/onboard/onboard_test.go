@@ -389,3 +389,32 @@ func TestPlanHashTracksOnlyMCPEntries(t *testing.T) {
 		t.Error("a Codex server change did not change the plan")
 	}
 }
+
+func TestImportLeavesAnIncompleteKeyInPlace(t *testing.T) {
+	for _, value := range []string{"", "   ", "Bearer ", "basic", "TOKEN"} {
+		t.Run(value, func(t *testing.T) {
+			entry := `"notion":{"url":"https://notion.example.com/mcp","headers":{"Authorization":"` + value + `"}}`
+			o := newOptions(t, map[string]string{".claude.json": `{"mcpServers":{` + entry +
+				`,"linear":{"url":"https://linear.example.com/mcp","headers":{"Authorization":"Bearer made-up"}}}}`}, nil)
+			plan, err := Scan(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(plan.Candidates, func(c Candidate) bool {
+				return c.Name == "notion" && !c.Importable && !c.VaultImportable && strings.Contains(c.Reason, "key")
+			}) {
+				t.Error("the preview did not explain the missing key")
+			}
+			r, err := Apply(ApplyOptions{Options: o, VaultHeaders: true, PruneGlobal: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(r.ImportedServers, []string{"linear"}) || !slices.Equal(r.VaultedServers, []string{"linear"}) {
+				t.Errorf("imported %v, stored keys for %v", r.ImportedServers, r.VaultedServers)
+			}
+			if raw, err := os.ReadFile(filepath.Join(o.HomeDir, ".claude.json")); err != nil || string(raw) != `{"mcpServers":{`+entry+`}}` {
+				t.Errorf("did not keep just the incomplete entry: %v", err)
+			}
+		})
+	}
+}

@@ -324,6 +324,8 @@ func (c Candidate) reason() string {
 		return "Each agent signs in to this server itself. MCPScope leaves it alone."
 	case c.SkipReason == "inline_secrets":
 		return "The entry contains a key or password. MCPScope does not copy it."
+	case c.SkipReason == "invalid_header_key":
+		return "A header needs a key. Enter it on one line in the agent settings and try again."
 	case c.SkipReason == "missing_command":
 		return "The entry has no command."
 	case c.SkipReason == "invalid_or_nonportable_paths":
@@ -410,6 +412,23 @@ func slug(s string) string {
 }
 func HeaderRef(id, key string) string { return manifest.VaultedHeaderPrefix + id + "/" + slug(key) }
 
+// keyWords stand in front of a key in many headers. Alone, none of them is a key.
+var keyWords = []string{"Bearer", "Basic", "Token"}
+
+// CheckHeaderKey checks a key the same way on import and when a person supplies it.
+func CheckHeaderKey(value string) error {
+	words := strings.Fields(value)
+	switch {
+	case len(words) == 0, strings.ContainsAny(value, "\r\n"):
+		return errors.New("the key must be one line that is not empty")
+	case len(words) == 1 && slices.ContainsFunc(keyWords, func(word string) bool { return strings.EqualFold(word, words[0]) }):
+		return fmt.Errorf("there is no key behind the word %s. If the key comes from a variable, that variable is empty", words[0])
+	}
+	return nil
+}
+
+var errHeaderKey = errors.New("the header needs a key on one line")
+
 // keysOut returns a server as the settings hold it, and its keys, which belong in the key store. It
 // fails when the settings cannot hold the server.
 func keysOut(id string, s manifest.ServerConfig) (manifest.ServerConfig, []header, error) {
@@ -421,8 +440,11 @@ func keysOut(id string, s manifest.ServerConfig) (manifest.ServerConfig, []heade
 			continue
 		}
 		ref := HeaderRef(id, k)
-		if strings.ContainsAny(v, "\r\n") || slices.ContainsFunc(keys, func(h header) bool { return h.ref == ref }) {
-			return s, nil, errors.New("two of them get the same name, or one has a line break")
+		if CheckHeaderKey(v) != nil {
+			return s, nil, errHeaderKey
+		}
+		if slices.ContainsFunc(keys, func(h header) bool { return h.ref == ref }) {
+			return s, nil, errors.New("two of them get the same name")
 		}
 		keys, s.Headers[k] = append(keys, header{ref, s.URL, v}), ref
 	}
@@ -540,6 +562,9 @@ func (i *inventory) add(home string, src Source, obj map[string]any) {
 		if c.Importable || c.VaultImportable {
 			if _, _, err := keysOut(slug(src.ServerName), s); err != nil { // it would stop the whole import
 				c.Importable, c.VaultImportable, c.SkipReason = false, false, "invalid_or_nonportable_paths"
+				if errors.Is(err, errHeaderKey) {
+					c.SkipReason = "invalid_header_key"
+				}
 			}
 		}
 	} else {
