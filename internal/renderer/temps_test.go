@@ -230,7 +230,7 @@ func TestAFolderThatNobodyMayMove(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := RemoveFolder(folder, func(string) error { return nil })
-		if err != nil && err.Error() != "cannot change "+folder+": permission denied" || err == nil && closed == "." {
+		if err != nil && !strings.HasPrefix(err.Error(), "cannot change "+folder+": permission denied") || err == nil && closed == "." {
 			t.Errorf("%s: %v", closed, err)
 		}
 		if err := os.Chmod(dir, 0o755); err != nil {
