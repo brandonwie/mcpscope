@@ -37,10 +37,11 @@ func TestCommandTakesTheTokenOutOfHarderPlaces(t *testing.T) {
 			git(t, web, "commit", "-q", "-m", "oops")
 			git(t, web, "update-index", "--skip-worktree", ".mcp.json")
 		}, says: "Commit the removal afterwards. Git then no longer has the file for anybody.", want: all},
-		"a copy of an entry": {make: func(t *testing.T, web string) {
+		"a copy of an entry, with another address": {make: func(t *testing.T, web string) {
 			config := filepath.Join(web, ".codex", "config.toml")
-			_, entry, _ := strings.Cut(readFile(t, config), "[mcp_servers.linear]")
-			writeFile(t, config, readFile(t, config)+"\n[mcp_servers.my-linear]"+entry)
+			_, entry, _ := strings.Cut(readFile(t, config), "/s/linear")
+			entry, _, _ = strings.Cut(entry, "\n[") // the rest of the address, and the token
+			writeFile(t, config, readFile(t, config)+"\n[mcp_servers.my-linear]\nurl = \"https://my.example.com/mcp"+entry+"\n")
 			writeFile(t, filepath.Join(web, ".gitignore"), "!.codex/config.toml\n")
 		}, says: "MCPScope cannot take my-linear out of ~/web-app/.codex/config.toml, so do that by hand first. " +
 			"The command takes Codex out of web-app. To keep it, take that rule out instead.",

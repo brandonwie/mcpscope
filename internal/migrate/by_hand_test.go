@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Somebody gave an entry another name, and Git sees the file. Connecting leaves such an entry alone, and the report
+// Somebody gave an entry another name and address, and Git sees the file. Connecting leaves it alone, and the report
 // named this same connection as the way out.
 func TestAConnectionNamesWhatIsLeftForAPerson(t *testing.T) {
 	s := newSandbox(t)
@@ -15,7 +15,7 @@ func TestAConnectionNamesWhatIsLeftForAPerson(t *testing.T) {
 	web := s.newRepo("web-app")
 	s.connect(web, with("notion"))
 	file := filepath.Join(web, ".mcp.json")
-	s.write(file, strings.Replace(s.read(file), `"notion"`, `"my-notion"`, 1))
+	s.write(file, strings.NewReplacer(`"notion"`, `"my-notion"`, "/s/notion", "/my/notion").Replace(s.read(file)))
 	s.write(filepath.Join(web, ".gitignore"), "!.mcp.json\n")
 
 	fallback := func(o *AdoptOptions) { o.ClaudeLocalFallback = true }

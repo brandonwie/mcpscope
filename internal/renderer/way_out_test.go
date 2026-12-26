@@ -50,9 +50,10 @@ func TestTheWayOutForFilesWithTheToken(t *testing.T) {
 	hand := func(entries, file string) string {
 		return strings.NewReplacer("%s out", entries+" out", "~/%s", "~/"+file).Replace(byHand)
 	}
-	// Somebody copied the entry, or changed the address in it. MCPScope does not know such an entry.
+	// Somebody changed the address in a copy of the entry, or in the entry. MCPScope does not know such an entry.
 	copied := func(r *sharedRepo) {
-		r.write(".mcp.json", strings.Replace(r.read(".mcp.json"), `"notion": {`, `"my-notion": `+entryOf(r, ".mcp.json")+`, "notion": {`, 1))
+		entry := strings.Replace(entryOf(r, ".mcp.json"), "/s/notion", "/my/notion", 1)
+		r.write(".mcp.json", strings.Replace(r.read(".mcp.json"), `"notion": {`, `"my-notion": `+entry+`, "notion": {`, 1))
 	}
 	moved := func(file string) func(*sharedRepo) {
 		return func(r *sharedRepo) { r.write(file, strings.Replace(r.read(file), "/s/notion", "/my/notion", 1)) }
