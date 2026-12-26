@@ -506,7 +506,7 @@ func (d *Daemon) callUpstreamToolsList(ctx context.Context, u upstream, req rpcR
 // this one went to the server.
 func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypass bool) (raw json.RawMessage, status string, sent bool, err error) {
 	serve := (d.cache.Stats().Tier2Enabled || u.srv.CacheMode == "read_only") && u.srv.CacheMode != "off"
-	key := u.cacheKey("tools/call:"+u.tool, req.Params)
+	key := u.cacheKey("tools/call:"+u.tool, withoutMeta(req.Params))
 	var loads atomic.Bool
 	load := func(ctx context.Context) ([]byte, bool, time.Duration, error) {
 		loads.Store(true)
@@ -515,6 +515,21 @@ func (d *Daemon) readTool(ctx context.Context, u upstream, req rpcRequest, bypas
 	}
 	raw, status, err = d.cache.GetOrLoad(ctx, u.key.server, cache.Tier2ReadOnly, key, serve, bypass, load)
 	return raw, status, loads.Load(), err
+}
+
+// withoutMeta drops _meta from tool call parameters for the cache key, because agents put a
+// different call or turn ID there on each call. The forwarded request still carries _meta.
+func withoutMeta(params json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(params, &fields) != nil || fields["_meta"] == nil {
+		return params
+	}
+	delete(fields, "_meta")
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return params
+	}
+	return raw
 }
 
 func (d *Daemon) callUpstreamTool(ctx context.Context, w http.ResponseWriter, u upstream, req rpcRequest, tool string, bypass bool, started time.Time) {
