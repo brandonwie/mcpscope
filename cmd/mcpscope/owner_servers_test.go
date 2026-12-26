@@ -125,3 +125,18 @@ func TestTheWayOutNamesHiddenServers(t *testing.T) {
 		})
 	}
 }
+
+// Disconnecting a repository whose folder is already gone must not say that MCPScope's files are still there.
+func TestDisconnectOfAGoneFolderSaysSo(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "adopt api-server --servers notion")
+	if err := os.RemoveAll("api-server"); err != nil {
+		t.Fatal(err)
+	}
+	out := succeeds(t, "remove-repo api-server", "Disconnected api-server. Its folder is gone")
+	if strings.Contains(out, "still there") {
+		t.Errorf("should not say files are still there: %s", out)
+	}
+}
