@@ -33,7 +33,7 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 			case find(rec.folder(key)) != "":
 				// Once this name wrote into the folder too, the old one knows only how it was before. Then its entries
 				// still have to be in the file.
-				if !slices.Contains(wrote, find(rec.folder(key))) || rec.fit(key) > 0 {
+				if !slices.Contains(wrote, find(rec.folder(key))) || len(rec.fit(key)) > 0 {
 					r.take(key, rec, find)
 				}
 				delete(old.files, key)
@@ -67,18 +67,18 @@ func (r *reconciler) followMoves(folders []string) (names []*reconciler) {
 	return names
 }
 
-// take keeps a receipt under the path that its folder has for the repository now: see finder. When there are two about one
-// file, the last one that wrote it fits better. The entries in Claude Code's own settings have the path of their folder in
-// them.
+// take keeps a receipt under the path that its folder has for the repository now: see finder. Two about one file become
+// one. The entries in Claude Code's own settings have the path of their folder in them.
 func (r *reconciler) take(key string, rec receipt, find func(path string) string) {
 	dir := rec.folder(key)
 	if _, _, settings := rec.split(key); !settings && find(dir) != "" {
 		key = find(dir) + strings.TrimPrefix(key, dir)
 		rec.Path = key
 	}
-	if own, known := r.files[key]; !known || rec.fit(key) > own.fit(key) {
-		r.files[key] = rec
+	if own, known := r.files[key]; known {
+		rec = own.and(rec, key)
 	}
+	r.files[key] = rec
 }
 
 // wroteInto returns the folders that the receipts are about.
@@ -168,7 +168,7 @@ func (rec receipt) leftAt(path string) bool {
 		return false
 	}
 	same, trace := digest(text) == rec.SHA, traced(rec.Vendor, path, text)
-	fits := len(rec.Servers) > 0 && rec.fit(path) == len(rec.Servers)
+	fits := len(rec.Servers) > 0 && len(rec.fit(path)) == len(rec.Servers)
 	return same && trace || same && fits || trace && fits
 }
 
