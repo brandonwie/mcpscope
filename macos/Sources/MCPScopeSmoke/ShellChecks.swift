@@ -102,6 +102,10 @@ extension MCPScopeSmoke {
         try expectIcon(NSPoint(x: -500, y: 1500), 2303, 2130, main, "the known icon when the pointer is not in a menu bar")
         let bare = Screen(frame: left.frame, visible: left.frame)
         try expectIcon(NSPoint(x: -500, y: 1960), -516, 1952, bare, "the icon of a display whose menu bar hides by itself", left: bare)
+        // While the icon moves to another screen on macOS 15, window.screen can already name the new screen while iconFrame is still on the old one.
+        let moving = PanelPlacement.icon(icon(2303), home: left, screens: [main, left], pointer: NSPoint(x: -500, y: 1960))
+        try expect(moving.icon == NSRect(x: -516, y: 1944, width: 32, height: 27) && moving.screen == left,
+                   "the icon of the other display when window.screen names it early, not \(moving)")
 
         let smallVisible = NSRect(x: 0, y: 57, width: 1024, height: 686)
         try expect(WindowPlacement.fit(NSRect(x: -78, y: 4, width: 1180, height: 760), in: smallVisible) == smallVisible,
