@@ -75,6 +75,17 @@ extension MCPScopeSmoke {
         await store.rewriteConfigFiles(of: "web-app").value
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail?.hasSuffix("A backup has a copy.") == true,
                    "a rewrite of one repository also names a lost server: \(store.notices)")
+        // A refusal on one file must not discard lost-server news from another file of the same repository.
+        cli.rewrite = [
+            ("web-app", "claude", ".mcp.json", "refused_drift", "somebody changed the entry notion"),
+            ("web-app", "all", "a", "lost", "this server of yours is gone: linear in .codex/config.toml. A backup has a copy: "
+                + "`mcpscope restore 20260101T000000Z-1` puts it back, or says where it is"),
+        ]
+        await store.rewriteConfigFiles(of: "web-app").value
+        try expect(store.notices.last?.kind == .error && store.notices.last?.review == "web-app"
+            && store.notices.last?.detail?.contains("Somebody changed the Claude Code settings of web-app") == true
+            && store.notices.last?.detail?.contains("this server of yours is gone: linear") == true,
+                   "refusal and lost-server news together: \(store.notices)")
     }
 
     static func checkNewsOfTool(_ cli: CLIRunner, in home: URL) async throws {
@@ -108,6 +119,7 @@ extension MCPScopeSmoke {
 
         // Keep the generated config out of the empty commit used by the worktree checks.
         try await git(["-C", mobile.path, "rm", "--quiet", "--cached", "-f", ".mcp.json"])
+        try await checkRenderRepoReport(cli, in: home)
         try await checkOwnSettingsOfCodex(cli, in: home)
         try await checkFolderWithoutFiles(mobile, store, in: home)
     }
@@ -168,6 +180,31 @@ extension MCPScopeSmoke {
         try expect(found.map(\.title) == ["api-server still has entries of MCPScope"] && found[0].button == nil
             && found[0].command?.hasPrefix("mcpscope adopt ") == true && found[0].command?.hasSuffix(" && mcpscope remove-repo api-server --clean") == true,
                    "a folder that no list has, and the whole command: \(found)")
+    }
+
+    /// `render --repo` exits 1 on a refused file, and still writes other files and reports lost servers on stdout.
+    private static func checkRenderRepoReport(_ cli: CLIRunner, in home: URL) async throws {
+        let dir = home.appendingPathComponent("docs-site")
+        try await git(["init", "--quiet", dir.path])
+        _ = try await cli.adopt(repoPath: dir.path, agents: ["claude", "codex"])
+        _ = try await cli.toggle(repo: "docs-site", server: "linear", enabled: true)
+        let codex = dir.appendingPathComponent(".codex/config.toml")
+        let withOwner = (try String(contentsOf: codex, encoding: .utf8)) + "\n[mcp_servers.own-tool]\ncommand = \"/bin/echo\"\nargs = [\"hi\"]\n"
+        try withOwner.write(to: codex, atomically: true, encoding: .utf8)
+        _ = try await cli.render(repo: "docs-site")
+        // Hand-edit .mcp.json so render exits 1, and delete .codex/config.toml so own-tool is lost at the same time.
+        try #"{"mcpServers":{"linear":{"type":"http","url":"https://edited.example/mcp"}}}"#
+            .write(to: dir.appendingPathComponent(".mcp.json"), atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: codex)
+
+        let store = AppStore(backend: cli, preferences: AppPreferences(defaults: MemoryDefaults()))
+        await store.refresh().value
+        await store.rewriteConfigFiles(of: "docs-site").value
+        let notice = store.notices.last
+        try expect(notice?.kind == .error && notice?.review == "docs-site"
+            && notice?.detail?.contains("own-tool") == true, "real CLI exit-1 report keeps lost-server news: \(String(describing: notice))")
+        // Clean up docs-site so later checks see the original repos only.
+        _ = try await cli.removeRepo(slug: "docs-site", clean: false)
     }
 
     /// The own settings of Codex are in the way, and a test fails because of them.

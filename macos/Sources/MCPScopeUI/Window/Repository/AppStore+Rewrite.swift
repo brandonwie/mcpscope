@@ -14,6 +14,16 @@ extension AppStore {
             defer { recheckConfigFiles() }
             do {
                 let rewrite = Rewrite(try await backend.render(repo: slug))
+                if let error = rewrite.error {
+                    if !rewrite.left.isEmpty { refusedFiles[slug] = rewrite.left }
+                    return post(.error, failure + ".", detail: noticeDetail([error] + rewrite.news.map(\.line)),
+                                about: item, review: rewrite.left.isEmpty ? nil : slug)
+                }
+                if !rewrite.left.isEmpty {
+                    refusedFiles[slug] = rewrite.left
+                    return post(.error, failure + ".", detail: noticeDetail([rewrite.left.whyRefused] + rewrite.news.map(\.line)),
+                                about: item, review: slug)
+                }
                 if let detail = rewrite.detail { return post(.warning, rewrite.title, detail: detail, about: item) }
             } catch {
                 let all = try? await backend.checkConfigFiles().files.filter { $0.repo == slug }
