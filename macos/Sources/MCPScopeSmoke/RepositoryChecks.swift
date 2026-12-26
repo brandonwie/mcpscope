@@ -781,9 +781,10 @@ private final class RepositoryBackend: PartialBackend {
 
     func ensureInitialized() async throws {}
 
-    func render(repo: String) async throws {
+    func render(repo: String) async throws -> ConfigFilesReport {
         calls.append("render \(repo)")
         if let renderError { throw CLIRunnerError.executionFailed(code: 1, stderr: renderError) }
+        return try report()
     }
 
     func checkConfigFiles() async throws -> ConfigFilesReport {

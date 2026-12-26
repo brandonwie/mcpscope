@@ -252,7 +252,7 @@ extension MCPScopeSmoke {
         store.accept(question)
         try await eventually("a restore") { store.notices.last?.backupID == "backup-8" }
         try expect(cli.calls.contains("restore backup-7") && store.notices.last?.text == "Took back “Connected web-app”."
-            && store.notices.last?.detail == (left.prefix(5) + ["And 3 more."]).joined(separator: "\n"), "what happened, and what did not: \(store.notices)")
+            && store.notices.last?.detail == left.joined(separator: "\n"), "what happened, and what did not: \(store.notices)")
         try await eventually("a look at the config files that are back") { cli.calls.filter { $0 == "check" }.count == 2 }
 
         let notice = try value(of: store.notices.last)

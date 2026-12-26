@@ -65,6 +65,6 @@ extension RemoveServerResult {
 extension AgentsResult {
     /// The files with a detail: MCPScope left its entries in them, or took out what somebody had changed.
     private var notes: [ConfigFile] { files?.files.filter { $0.detail?.isEmpty == false } ?? [] }
-    var lines: [String] { notes.map { "\(($0.path as NSString).abbreviatingWithTildeInPath): \($0.detail ?? "")." } }
+    var lines: [String] { notes.map(\.line) }
     var leavesFiles: Bool { notes.contains { $0.status == "kept" } }
 }

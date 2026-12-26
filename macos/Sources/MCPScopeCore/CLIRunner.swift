@@ -329,8 +329,8 @@ public struct CLIRunner: Sendable {
         return report
     }
 
-    public func render(repo: String) async throws {
-        try await change(["render", "--repo", repo, "--json"] + manifestArgs())
+    public func render(repo: String) async throws -> ConfigFilesReport {
+        try decode(await change(["render", "--repo", repo, "--json"] + manifestArgs()))
     }
 
     public func migrateHome(dryRun: Bool = false) async throws -> MigrateHomeResult {
