@@ -21,7 +21,7 @@ import (
 // things have their own comparison: handleCacheClear, refreshFolders for the folders of the
 // repositories, tellUnwritten for their config files, and noteKey for the keys of their agents.
 //
-// Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
+// Lock order: the lock of manifest.json, serverState.lockInit, Daemon.reloadMu or
 // Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
 // listEvents.mu, the cache and the vault, which comes before the lock of a pending sign-in.
 // eventHub.mu is always the last one, also after actMu: its holder takes no other lock. A command

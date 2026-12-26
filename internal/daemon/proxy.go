@@ -624,11 +624,11 @@ var handshake, _ = json.Marshal(map[string]any{
 
 func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	serverID, srv, st := u.key.server, u.srv, u.st
-	st.initMu.Lock()
-	defer st.initMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	unlock, err := st.lockInit(ctx)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	st.mu.Lock()
 	hasSess := st.connected
@@ -638,7 +638,10 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 	}
 
 	defer d.asks(u)()
-	raw, sessID, err := d.postUpstreamOnce(ctx, serverID, srv, "", "", "initialize", handshake, "")
+	// Bound the handshake so a 5-minute tool call cannot hold everyone else behind one hung greeting.
+	initCtx, cancel := context.WithTimeout(ctx, d.checkTime())
+	defer cancel()
+	raw, sessID, err := d.postUpstreamOnce(initCtx, serverID, srv, "", "", "initialize", handshake, "")
 	var initRes struct {
 		ProtocolVersion string                     `json:"protocolVersion"`
 		Instructions    string                     `json:"instructions"`
@@ -651,7 +654,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 		proto = "2025-11-25"
 	}
 	if err == nil { // a server can still refuse the account or drop the connection here
-		err = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
+		err = d.postUpstreamNotification(initCtx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"})
 	}
 	if err != nil {
 		d.failed(serverID, st, err, func() { st.connected = false })
@@ -682,7 +685,7 @@ func (d *Daemon) ensureUpstreamSession(ctx context.Context, u upstream) error {
 }
 
 // listen starts the one upstream listener of a negotiated session. It does not depend on the requests
-// of agents, and ends with the state: on kill, logout or removal. It needs st.initMu.
+// of agents, and ends with the state: on kill, logout or removal. It needs st.lockInit.
 func (d *Daemon) listen(serverID string, srv manifest.ServerConfig, st *serverState) {
 	if st.stopStream != nil {
 		st.stopStream()
@@ -1073,7 +1076,6 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 			return err
 		}
 		refusal := httpRefusal(resp, serverID, "", sentKeys(req, srv))
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
 			return &strangerRefused{resp.StatusCode}
