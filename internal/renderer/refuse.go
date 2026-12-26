@@ -75,6 +75,19 @@ func (r *reconciler) lostNote(names []string) string {
 	return "it loses " + entryList(names) + ", because MCPScope has no server with such a name"
 }
 
+// offNote names the entries of the owner that a takeover takes out although their servers are off here. No agent has
+// them then, and the list of servers that MCPScope answers for does not show them.
+func (r *reconciler) offNote(names []string) string {
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return r.repo.Servers[name].Enabled || name == manifest.GatewayServerName })
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "it loses your own entry " + names[0] + ", because " + names[0] + " is off here. The backup keeps it"
+	}
+	return "it loses your own entries " + inWords(names) + ", because these servers are off here. The backup keeps them"
+}
+
 // linkNote says where a link leads that MCPScope replaces, and what the folder loses with it. known are
 // the files that MCPScope writes there itself.
 func linkNote(path string, known ...string) (target, note string) {

@@ -134,6 +134,7 @@ type tomlDoc struct {
 	parts  []tomlPart
 	owned  map[string]bool
 	on     map[string]bool // see turnOn
+	taken  []string        // the owner's tables that a takeover takes out
 	marked bool
 }
 

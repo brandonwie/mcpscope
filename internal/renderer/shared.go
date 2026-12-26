@@ -94,7 +94,10 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		rec.Made = max(rec.Made, made)
 	}
 	for _, name := range sortedKeys(t.extra) {
-		if _, there := entries[name]; there || r.served(t.vendor)[name] {
+		if _, there := entries[name]; there {
+			continue
+		} else if r.served(t.vendor)[name] {
+			plan.taken = append(plan.taken, name)
 			continue
 		}
 		if _, err := doc.Set(t.object, name, t.extra[name]); err != nil {
@@ -152,7 +155,7 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if t.target != "" {
 		rec.Link = t.target
 	}
-	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect)); err != nil {
+	if err := r.apply(t.vendor, t.key, t.path, old, next, rec, t.link, sentence(keptNote(plan.kept), r.lostNote(plan.drop), t.effect, r.offNote(plan.taken))); err != nil {
 		return err
 	}
 	if len(desired) == 0 && !t.removable {
@@ -191,6 +194,7 @@ type entryPlan struct {
 	twice     []string                   // the same, and the name is there twice
 	both      []string                   // no more needed, but the name is there twice, and MCPScope did not write the last one
 	kept      []string                   // once MCPScope's own, now somebody else's
+	taken     []string                   // the owner's, and a takeover takes them out
 	equal     []string                   // somebody else's, and just what MCPScope would write
 	unsure    []string                   // the same while cleaning, when nothing tells whose they are
 	others    map[string]json.RawMessage // everything that is not MCPScope's
@@ -217,6 +221,9 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 				plan.set = append(plan.set, name)
 			} else {
 				plan.drop = append(plan.drop, name)
+			}
+			if author != ours && !leadsHere(value) {
+				plan.taken = append(plan.taken, name)
 			}
 		case author == theirs:
 			if wanted {

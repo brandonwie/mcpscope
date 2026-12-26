@@ -333,6 +333,39 @@ func TestAdoptSaysWhatItDoes(t *testing.T) {
 	succeeds(t, "adopt api-server --vendors claude,codex", "Connected api-server.", "not for Codex: ~/api-server/.codex/config.toml: Git shares this file")
 }
 
+// MCPScope answers for a server that is off here, so a takeover replaces the one of the owner. Then the agent has none, and
+// no list of the report shows that.
+func TestAdoptNamesAServerThatIsOff(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
+	m := readManifest(t, path)
+	m.Repos["web-app"].Servers["linear"], m.Repos["web-app"].Servers["notion"] = manifest.ServerToggle{}, manifest.ServerToggle{Enabled: true}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	const own = `"%s": {"type": "http", "url": "https://%s.example.com/mcp", "headers": {"X-Own": "key-1"}}`
+	entry := func(name string) string { return strings.ReplaceAll(own, "%s", name) }
+	writeFile(t, "web-app/.mcp.json", `{"mcpServers": {`+entry("linear")+`, `+entry("notion")+`, `+entry("figma")+`}}`)
+	writeFile(t, "web-app/.codex/config.toml", "[mcp_servers.linear]\nurl = \"https://linear.example.com/mcp\"\nhttp_headers = { \"X-Own\" = \"key-1\" }\n")
+	writeFile(t, "web-app-fix/.mcp.json", `{"mcpServers": {`+entry("linear")+`}}`)
+	const line, gone = "adopt web-app --takeover-foreign", ": it loses your own entry linear, because linear is off here. The backup keeps it."
+	wants := []string{"  note: ~/web-app/.mcp.json" + gone + "\n", "  note: ~/web-app/.codex/config.toml" + gone + "\n", "  note: ~/web-app-fix/.mcp.json" + gone + "\n"}
+	succeeds(t, line+" --dry-run", wants...)
+	if notes := decode[migrate.AdoptReport](t, succeeds(t, line+" --dry-run --json")).Notes; !slices.Contains(notes, "~/web-app/.mcp.json"+gone) {
+		t.Errorf("the answer for a program has %q", notes)
+	}
+	out := succeeds(t, line, wants...)
+	succeeds(t, line+" --dry-run", "no config file has to change")
+	if again := succeeds(t, line); strings.Contains(again, "it loses") {
+		t.Errorf("the second time there is nothing to lose:\n%s", again)
+	}
+	if succeeds(t, "restore "+restoreID(t, out)); !strings.Contains(readFile(t, "web-app/.mcp.json"), entry("linear")) {
+		t.Errorf("the backup does not have it: %s", readFile(t, "web-app/.mcp.json"))
+	}
+}
+
 // A link of the owner in the place of a config folder is replaced. Only a restore brings it back, so a
 // person must read about it before and after a connect, and again when the agent leaves.
 func TestConnectNamesAReplacedLink(t *testing.T) {
