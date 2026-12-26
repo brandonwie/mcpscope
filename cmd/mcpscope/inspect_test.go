@@ -151,6 +151,10 @@ func TestOnboardSaysWhatHappensToEachServer(t *testing.T) {
 		"shop": {"type":"http","url":"https://shop.example.com/mcp","headers":{"X-Api-Key":"made-up-value"}}}}`)
 	out := succeeds(t, "onboard", "Found 3 servers", "figma-design  remote  Claude Code  Ready to import.", "Already in MCPScope", "--vault-headers", "Import 1 server with: mcpscope onboard --apply --plan-sha ")
 	sha := strings.Fields(out[strings.Index(out, "--plan-sha "):])[1]
+	succeeds(t, "onboard --servers shop", "Found 3 servers") // it needs --vault-headers, so there is no command yet
+	for flags, want := range map[string]string{"--servers figma-design --prune-global": "1 server", "--vault-headers": "2 servers", "--servers shop --vault-headers": "1 server"} {
+		succeeds(t, "onboard "+flags, "Import "+want+" with: mcpscope onboard --apply --plan-sha "+sha+" "+flags+"\n")
+	}
 	succeeds(t, "onboard --apply --prune-global --plan-sha "+sha, "Imported 1 server.", "removed from: ~/.claude.json", "mcpscope restore ")
 	if m := readManifest(t, path); m.Servers["figma-design"].URL == "" {
 		t.Errorf("it is not in the settings: %+v", m.Servers)
