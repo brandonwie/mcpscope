@@ -557,7 +557,8 @@ extension MCPScopeSmoke {
             try await eventually("new plans after \(change)") {
                 waiting["audit api-server"] != nil && !store.isPending(item) && store.scan.value?.repos.contains(where: \.isBeingChecked) == false
             }
-            try expect(waiting["audit api-server"] == 6, "no Connect with an old plan after \(change): \(waiting)")
+            // Several checks run at the same time, so any of them can be the first.
+            try expect(waiting.filter { $0.key.hasPrefix("audit ") }.values.max() == 6, "no Connect with an old plan after \(change): \(waiting)")
             waiting = [:]
         }
         (cli.calls, cli.candidates) = ([], [FolderBackend.candidate("notion", ["claude"], ["already_in_catalog": true])])
