@@ -71,9 +71,9 @@ extension BackupRecord {
     /// nothing to restore. When a later change of the same thing has worked, a restore of the failed one could only break
     /// what works now.
     public func canRestore(among all: [BackupRecord]) -> Bool {
-        // Older tools offer Restore for every precautionary copy, even while all the servers are present.
-        if ahead == true && onlyCopyOf.isEmpty { return false }
         if let isRestorable { return isRestorable }
+        // Older tools cannot tell us whether the original entry is still in place.
+        if ahead == true && onlyCopyOf.isEmpty { return false }
         switch outcome {
         case .finished: return true
         case .takenBack: return false

@@ -148,9 +148,12 @@ final class PageBackend: PartialBackend {
         return try answer(records)
     }
 
-    func deleteBackups(ids: [String], confirmLost: Bool) async throws -> DeleteBackupsResult {
-        try run("delete \(ids.joined(separator: " "))" + (confirmLost ? " --confirm lost" : ""))
-        if !confirmLost, records.contains(where: { ids.contains($0["id"] as? String ?? "") && ($0["only_copy_of"] as? [String])?.isEmpty == false }) {
+    func deleteBackups(ids: [String], accepting: [String: [String]]) async throws -> DeleteBackupsResult {
+        try run("delete \(ids.joined(separator: " "))" + (accepting.isEmpty ? " --confirm delete" : " --confirm lost"))
+        if records.contains(where: { record in
+            guard let id = record["id"] as? String, ids.contains(id) else { return false }
+            return (record["only_copy_of"] as? [String] ?? []) != (accepting[id] ?? [])
+        }) {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "To delete it for good, add: --confirm lost")
         }
         records.removeAll { record in ids.contains { $0 == record["id"] as? String && $0 != stuck } }

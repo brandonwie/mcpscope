@@ -323,12 +323,12 @@ extension MCPScopeSmoke {
         try expect(!cli.calls.contains { $0.hasPrefix("delete") }, "Cancel leaves both backups alone")
 
         // An old answer cannot give up a different entry. Ask about what is there now.
-        store.askToDelete([backup])
+        store.askToDelete(records)
         cli.records[1]["only_copy_of"] = [linear]
         store.accept(try value(of: store.confirmation))
         try await eventually("the changed list of servers") { store.confirmation?.hasNews == true && !store.isPending(.backup(backup.id)) }
         let changed = try value(of: store.confirmation)
-        try expect(changed.message.contains(linear) && !changed.message.contains(notion) && !cli.calls.contains { $0.hasPrefix("delete") },
+        try expect(changed.message.contains(linear) && !changed.message.contains(notion) && cli.records.count == 2 && !cli.calls.contains { $0.hasPrefix("delete") },
                    "no permission for a changed list")
         store.cancelConfirmation()
 
@@ -336,7 +336,7 @@ extension MCPScopeSmoke {
         store.askToDelete(try value(of: store.backups.value))
         store.accept(try value(of: store.confirmation))
         try await eventually("both backups deleted") { cli.records.isEmpty }
-        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-2", "delete backup-1 --confirm lost"],
+        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-2 backup-1 --confirm lost"],
                    "permission only for the named loss: \(cli.calls)")
     }
 
