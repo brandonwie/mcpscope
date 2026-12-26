@@ -162,7 +162,8 @@ makes no backup.
   hidden after a disconnect or an agent change. Run `mcpscope doctor` for the IDs.
 - Review `mcpscope backups` before deleting anything. The suggested commands keep your
   `--state-dir` if you chose another folder. `mcpscope backups delete --older-than 30d`
-  keeps backups needed for recovery and any it cannot check. It lists them with the reason.
+  previews what would go. Add `--confirm delete` to delete for good. MCPScope names what it knows is
+  only in a backup. It keeps those backups and any it cannot check.
   If you accept the loss, name the backup with `mcpscope backups delete <backup-id> --confirm lost`.
   This permanently deletes the backup, even when MCPScope cannot verify another copy.
 

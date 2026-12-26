@@ -925,16 +925,26 @@ func lineSet(text []byte) []string {
 	return slices.Compact(lines)
 }
 
-// finish ends a restore whose backup is undo. When nothing had to change, there is no such backup and no mark: to take that
-// restore back would only take away the mark of an earlier one. A change that did not finish gets its mark all the same,
-// because then nobody has to look at it any more.
+// finish discards an empty undo. A retry can complete an interrupted
+// restore even when the first attempt already put every file back. A
+// repeat of an already completed restore must leave its date alone.
 func (r *restoration) finish(undo string, whole bool) {
 	r.rep.UndoBackupID = undo
-	if rec, err := readReceipt(r.state, undo); err == nil && !r.newKeys && !rec.changedAnything() {
-		_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo)) // one that stays does no harm
-		r.rep.UndoBackupID, r.rep.RestoredItems, r.rep.RemovedPaths = "", []string{}, []string{}
-		if r.rec.Finished() {
-			return
+	if rec, err := readReceipt(r.state, undo); err == nil && !rec.changedAnything() {
+		r.rep.UndoBackupID = ""
+		if r.newKeys {
+			// A retry that only wrote the missing key needs the original undo.
+			r.rep.UndoBackupID = r.endSame()
+			if r.rep.UndoBackupID == "" {
+				r.rep.UndoBackupID = undo
+			}
+		}
+		if r.rep.UndoBackupID != undo {
+			_ = deleteBundle(filepath.Join(backupsRoot(r.state), undo))
+			r.rep.RestoredItems, r.rep.RemovedPaths = []string{}, []string{}
+			if !r.newKeys && r.rec.RestoredAt != "" {
+				return
+			}
 		}
 	}
 	// Saving the settings can succeed while a tracked file or a new link keeps an original entry out.

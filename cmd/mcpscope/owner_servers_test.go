@@ -21,16 +21,16 @@ func TestOldBackupsWithTheOnlyCopyStay(t *testing.T) {
 	id := restoreID(t, succeeds(t, "adopt api-server --servers notion --takeover-foreign"))
 	ageBackup(t, id, 31)
 	ageBackup(t, other, 31)
-	succeeds(t, "backups", "Delete old ones with: mcpscope backups delete --older-than 30d\nTo prevent data loss, MCPScope keeps "+id+".\n")
+	succeeds(t, "backups", "Preview deletion with: mcpscope backups delete --older-than 30d\nTo prevent data loss, MCPScope keeps "+id+".\n")
 	list := decode[[]listedBackup](t, succeeds(t, "backups --json"))
 	if i := slices.IndexFunc(list, func(b listedBackup) bool { return b.ID == id }); i < 0 || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/api-server/.mcp.json"}) {
 		t.Errorf("%+v", list)
 	}
-	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n"+id+" stays, because only this backup has the server notion in ~/api-server/.mcp.json. To delete it too: mcpscope backups delete "+id+" --confirm lost\n")
+	succeeds(t, "backups delete --older-than 30d --confirm delete", "Deleted 1 backup for good.\n"+id+" stays, because only this backup has the server notion in ~/api-server/.mcp.json. To delete it too: mcpscope backups delete "+id+" --confirm lost\n")
 	got := decode[struct {
 		Deleted []string
 		Kept    []keptBackup
-	}](t, succeeds(t, "backups delete --older-than 30d --json"))
+	}](t, succeeds(t, "backups delete --older-than 30d --confirm delete --json"))
 	if len(got.Deleted) != 0 || len(got.Kept) != 1 || got.Kept[0].ID != id || len(got.Kept[0].OnlyCopyOf) != 1 {
 		t.Errorf("%+v", got)
 	}
@@ -38,7 +38,7 @@ func TestOldBackupsWithTheOnlyCopyStay(t *testing.T) {
 	if text := readFile(t, "api-server/.mcp.json"); !strings.Contains(text, "notion.example/own") {
 		t.Error(text)
 	}
-	succeeds(t, "backups delete --older-than 30d", "Deleted 1 backup for good.\n") // nobody needs it any more
+	succeeds(t, "backups delete --older-than 30d --confirm delete", "Deleted 1 backup for good.\n") // nobody needs it any more
 	if slices.Contains(backupIDs(t), id) {
 		t.Error("it is still there")
 	}
@@ -180,11 +180,11 @@ func TestBackupWhenTheFileCannotBeChecked(t *testing.T) {
 			got := decode[struct {
 				Deleted []string
 				Kept    []keptBackup
-			}](t, succeeds(t, "backups delete --older-than 30d --json"))
+			}](t, succeeds(t, "backups delete --older-than 30d --confirm delete --json"))
 			if len(got.Deleted) != 0 || len(got.Kept) != 1 || got.Kept[0].ID != id || !slices.Equal(got.Kept[0].OnlyCopyOf, list[0].OnlyCopyOf) {
 				t.Fatalf("cleaned %v", got)
 			}
-			refuses(t, "backups delete "+id, want, "--confirm lost")
+			refuses(t, "backups delete "+id+" --confirm delete", want, "--confirm lost")
 			if !slices.Contains(backupIDs(t), id) {
 				t.Fatal("the original was lost")
 			}
@@ -200,12 +200,12 @@ func TestBackupWhenTheFileBreaksWhileWaiting(t *testing.T) {
 	writeFile(t, file, theirNotion)
 	id := restoreID(t, succeeds(t, "adopt mobile-app --vendors claude --servers notion --takeover-foreign"))
 	writeFile(t, file, theirNotion)
-	err := whileItWaits(t, path, "backups delete "+id, func() { writeFile(t, file, "{") })
+	err := whileItWaits(t, path, "backups delete "+id+" --confirm delete", func() { writeFile(t, file, "{") })
 	if err == nil || !strings.Contains(err.Error(), "MCPScope cannot check") || !slices.Contains(backupIDs(t), id) {
 		t.Fatalf("the check under the lock missed the damaged file: %v", err)
 	}
 	writeFile(t, file, theirNotion)
-	succeeds(t, "backups delete "+id)
+	succeeds(t, "backups delete "+id+" --confirm delete")
 }
 
 // The same name in two project sections of one file need not mean the same server.
@@ -230,7 +230,7 @@ func TestOnlyCopyOfEachProject(t *testing.T) {
 	got := decode[struct {
 		Deleted []string
 		Kept    []keptBackup
-	}](t, succeeds(t, "backups delete --older-than 30d --json"))
+	}](t, succeeds(t, "backups delete --older-than 30d --confirm delete --json"))
 	if len(got.Deleted) > 0 || len(got.Kept) != 2 {
 		t.Errorf("cleaned %v", got)
 	}
@@ -267,7 +267,7 @@ func TestSkippedOriginalStaysInBackups(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			refuses(t, "backups delete "+id, "notion")
+			refuses(t, "backups delete "+id+" --confirm delete", "notion")
 			succeeds(t, "restore "+id)
 			if readFile(t, file) != team {
 				t.Fatal("the later file changed")
@@ -277,8 +277,8 @@ func TestSkippedOriginalStaysInBackups(t *testing.T) {
 			if i < 0 || list[i].RestoredAt != "" || !slices.Equal(list[i].OnlyCopyOf, []string{"the server notion in ~/mobile-app/.mcp.json"}) {
 				t.Error("a restore that skipped the original looks complete")
 			}
-			refuses(t, "backups delete "+id, "notion", "--confirm lost")
-			succeeds(t, "backups delete --older-than 30d", id+" stays")
+			refuses(t, "backups delete "+id+" --confirm delete", "notion", "--confirm lost")
+			succeeds(t, "backups delete --older-than 30d --confirm delete", id+" stays")
 		})
 	}
 }

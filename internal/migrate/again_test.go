@@ -100,6 +100,19 @@ func TestASecondRestoreIsNoChange(t *testing.T) {
 	}
 }
 
+// A later change advances the time of the next backup, even on a fast machine.
+func TestRepeatedRestoreKeepsTheFirstDate(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	id := s.connect(s.newRepo("web-app"), with("notion")).BackupID
+	s.restore(id)
+	first := s.backup(id).RestoredAt
+	s.connect(s.newRepo("api-server"), with("notion"))
+	if rep := s.restore(id); rep.UndoBackupID != "" || first == "" || s.backup(id).RestoredAt != first {
+		t.Fatalf("repeating the restore changed its date or made an empty undo: %+v", rep)
+	}
+}
+
 // The restore is over then, so nobody has to look at the change any more, although nothing was left to restore.
 func TestAStopBeforeTheFirstWriteGetsItsMark(t *testing.T) {
 	s := newSandbox(t)

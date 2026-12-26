@@ -49,7 +49,11 @@ func setupRender(fs *flag.FlagSet) action {
 			err = work()
 		} else { // so that the files never go back to a manifest that is no longer the newest
 			if err = manifest.WithLock(*path, work); err == nil {
-				tellService(*path, manifest.DefaultStateDir()) // the files can have a new access token
+				if slices.ContainsFunc(rep.Actions, func(a renderer.Action) bool { return a.Status == "lost" }) {
+					tellServiceAfter(*path, manifest.DefaultStateDir(), "lost")
+				} else {
+					tellService(*path, manifest.DefaultStateDir())
+				}
 			}
 		}
 		if *asJSON && rep != nil { // also next to an error: some files can be written by then

@@ -59,7 +59,7 @@ func setupRestore(fs *flag.FlagSet) action {
 		if path == "" { // a very old backup
 			path = manifest.DefaultManifestPath()
 		}
-		tellService(path, *stateDir)
+		tellServiceAfter(path, *stateDir, rec.ID)
 		if *asJSON {
 			return printJSON(rep)
 		}

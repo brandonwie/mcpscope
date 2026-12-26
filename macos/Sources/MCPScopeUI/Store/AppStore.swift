@@ -660,8 +660,8 @@ extension AppStore {
             setConnection(.live)
             reload(includingSetup: true)
             loadActivity()
-        case let .change(revision, topics):
-            if topics.contains("backups"), backups.value != nil { loadBackups() }
+        case let .change(revision, _):
+            if backups.value != nil { loadBackups() }
             announcedRevision = max(announcedRevision, revision)
             reloadSoon()
         case let .activity(event):

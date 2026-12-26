@@ -72,7 +72,7 @@ func createManifest(path string, force bool, m *manifest.Manifest) (old oldManif
 		return err
 	})
 	if err == nil {
-		tellService(path, manifest.DefaultStateDir())
+		tellServiceAfter(path, manifest.DefaultStateDir(), old.backup)
 	}
 	return old, err
 }
@@ -180,7 +180,7 @@ func setupMigrateHome(fs *flag.FlagSet) action {
 			return err
 		}
 		if !*dry && !r.AlreadyMigrated {
-			tellService(*path, manifest.DefaultStateDir())
+			tellServiceAfter(*path, manifest.DefaultStateDir(), r.BackupID)
 		}
 		old := leftOut(*path)
 		if old != "" {

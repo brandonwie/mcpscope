@@ -20,7 +20,7 @@
   MCPScope replaced. After an interruption, run `mcpscope doctor`. Reconnecting or disconnecting with `--clean`
   checks the unfinished change in that repository first.
 - **Backups.** `mcpscope restore --last` skips restores and copies of lost servers. If the order is unclear, use an ID.
-  `mcpscope backups delete --older-than 30d` now keeps backups it cannot safely delete and tells you why.
+  `mcpscope backups delete --older-than 30d` now previews deletion. Add `--confirm delete` to delete for good.
   The app names what you could lose. In the terminal, deleting a protected backup requires its ID and `--confirm lost`.
 
 ### Different for scripts

@@ -28,7 +28,7 @@ func setupRemoveRepo(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		tellService(*path, manifest.DefaultStateDir())
+		tellServiceAfter(*path, manifest.DefaultStateDir(), rep.BackupID)
 		if *asJSON {
 			return printJSON(rep)
 		}

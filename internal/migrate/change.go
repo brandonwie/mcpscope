@@ -192,7 +192,7 @@ func (c *change) complete() error {
 			return err
 		}
 	}
-	c.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	c.CompletedAt = max(c.CreatedAt, time.Now().UTC().Format(time.RFC3339))
 	return saveReceipt(c.bundle, c.BackupRecord)
 }
 

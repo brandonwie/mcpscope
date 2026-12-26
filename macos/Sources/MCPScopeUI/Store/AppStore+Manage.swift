@@ -214,35 +214,26 @@ extension AppStore {
         }
     }
 
-    /// The tool's confirmation covers every ID in the command. Keep ordinary backups out of that permission.
+    /// Delete the whole selection together. The tool checks the exact losses again under the lock.
     private func deleteBackups(_ records: [BackupRecord]) async throws -> Set<String>? {
-        let ordinary = records.filter { $0.onlyCopyOf.isEmpty }, protected = records.filter { !$0.onlyCopyOf.isEmpty }
+        let ids = records.map(\.id)
+        let approved = Dictionary(uniqueKeysWithValues: records.filter { !$0.onlyCopyOf.isEmpty }.map { ($0.id, $0.onlyCopyOf) })
         let news = "The list of backups has changed. Check what you will lose before you delete."
-        var deleted = Set<String>()
-        if !ordinary.isEmpty {
-            do {
-                deleted = Set(try await backend.deleteBackups(ids: ordinary.map(\.id), confirmLost: false).deleted)
-            } catch {
-                // The tool checks again under the lock. Never turn its refusal into permission.
-                guard case let CLIRunnerError.executionFailed(_, stderr) = error, stderr.contains("--confirm lost") else { throw error }
-                let ids = Set(records.map(\.id))
-                let current = try await backend.backups().filter { ids.contains($0.id) }
-                guard current.contains(where: { !$0.onlyCopyOf.isEmpty }) else { throw error }
-                askToDelete(current, after: news)
-                return nil
-            }
-        }
-        if !protected.isEmpty {
-            // The names may have changed while the question was open.
-            let ids = protected.map(\.id)
+        if !approved.isEmpty {
             let current = try await backend.backups().filter { ids.contains($0.id) }
-            guard current.map(\.id) == ids, current.map(\.onlyCopyOf) == protected.map(\.onlyCopyOf) else {
+            guard current.map(\.id) == ids, current.map(\.onlyCopyOf) == records.map(\.onlyCopyOf) else {
                 askToDelete(current, after: news)
                 return nil
             }
-            deleted.formUnion(try await backend.deleteBackups(ids: ids, confirmLost: true).deleted)
         }
-        return deleted
+        do {
+            return Set(try await backend.deleteBackups(ids: ids, accepting: approved).deleted)
+        } catch {
+            guard case let CLIRunnerError.executionFailed(_, stderr) = error, stderr.contains("--confirm lost") else { throw error }
+            let current = try await backend.backups().filter { ids.contains($0.id) }
+            askToDelete(current, after: news)
+            return nil
+        }
     }
 
     /// The backup that takes the place of deleted ones in a list: the next one, or else the one before them.

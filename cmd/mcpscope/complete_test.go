@@ -112,6 +112,7 @@ func TestCompletionOfBackups(t *testing.T) {
 		"mcpscope backups list ":                           "",
 		"mcpscope backups delete ":                         second + " " + first,
 		"mcpscope backups delete " + second + " ":          first,
+		"mcpscope backups delete --confirm ":               "delete lost",
 		"mcpscope backups delete --older-than ":            "7d 30d 90d",
 		"mcpscope backups delete --older-than 30d ":        "",
 		"mcpscope restore ":                                second + " " + first,

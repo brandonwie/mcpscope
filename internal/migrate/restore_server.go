@@ -78,7 +78,7 @@ func (r serverRestore) run() error {
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, rec, r.capture, func(*change) error {
 		return inOrder(slices.Concat(
-			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.saveSettings, r.writeEntries, r.showFiles},
+			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.putGlobalsBack, r.saveSettings, r.writeEntries, r.showFiles},
 		)...)
 	}, r.changeKeys)
 	if err != nil {
@@ -234,12 +234,20 @@ func (r serverRestore) planFiles() {
 	}
 	for i := range r.rec.Items {
 		item := &r.rec.Items[i]
+		if item.Kind == "global_config" {
+			other := func(e EntryRef) bool { return e.Name != r.name || !slices.Contains(r.folders, e.folder()) }
+			taken := takenEntries{slices.DeleteFunc(slices.Clone(item.Removed), other), slices.DeleteFunc(slices.Clone(item.Added), other)}
+			if taken.any() {
+				r.globals[item.OriginalPath] = taken
+			}
+			continue
+		}
 		if item.Kind != "repo_stub" || item.EntryType != "file" || !slices.Contains(r.folders, item.folder()) || !r.goesBack(item) {
 			continue
 		}
 		// A removal may have given the owner's entry back. The entry-level restore checks that exact
 		// entry before taking it out again, even if the owner edited another server in the same file.
-		byEntry := item.ByEntry && item.isConfig() && slices.ContainsFunc(item.Added, func(e EntryRef) bool { return e.Name == r.name })
+		byEntry := item.ByEntry && item.isConfig() && slices.ContainsFunc(slices.Concat(item.Added, item.Removed), func(e EntryRef) bool { return e.Name == r.name })
 		if now, _, err := describe(item.OriginalPath); err == nil && now.EntryType == "file" && (byEntry || now.SHA256 == item.AfterSHA256) {
 			r.files = append(r.files, item)
 		}

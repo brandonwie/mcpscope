@@ -510,10 +510,21 @@ func ServersIn(receipts []byte, path, folder string) []string {
 	return sortedKeys(savedServers(receipts, path, folder))
 }
 
-// SavedServer reports whether a receipt names this server and whether the entry still matches what
-// MCPScope wrote. The renderer has used two encodings for a JSON entry.
-func SavedServer(receipts []byte, path, folder, name, text string) (known, unchanged bool) {
-	sum, ok := savedServers(receipts, path, folder)[name]
+// SavedWrites is the set of receipts in one backup. Decode it once for all its entries.
+type SavedWrites map[string]receipt
+
+// SavedServer reports whether MCPScope wrote this entry and whether it still matches.
+// Version 0.3 sometimes recorded only the digest of the entire file.
+func (files SavedWrites) SavedServer(path, folder, name, text string, saved []byte) (known, unchanged bool) {
+	key := path
+	if folder != "" {
+		key = settingsKey(path, folder)
+	}
+	rec := files[key]
+	sum, ok := rec.Servers[name]
+	if !ok && rec.whole(key) {
+		return true, rec.isOf(saved)
+	}
 	if !ok {
 		return false, false
 	}

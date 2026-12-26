@@ -257,9 +257,9 @@ asks Git about them.`,
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connections, disconnects, imports, removals, moves and trust changes make backups. So do some
 agent changes and starting over with readable settings. Undo a switch with mcpscope on or off.
-The suggested commands keep your --state-dir. Deletion is permanent.
-With --older-than, MCPScope deletes only backups it can safely discard. It lists the rest and says why.
-If deleting a backup could lose data or MCPScope cannot check it, name its ID and add --confirm lost.`,
+The suggested commands keep your --state-dir. Preview deletion with delete, then add --confirm delete
+to delete for good. MCPScope names what it knows is only in a backup and keeps those backups, including
+ones it cannot check. To give one up, name its ID and add --confirm lost. An age never overrides this.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{

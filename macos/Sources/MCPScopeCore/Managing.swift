@@ -139,8 +139,9 @@ extension CLIRunner {
         let _: ChangedServer = try decode(await change(["vault", "clear-headers", "--json"] + manifestArgs() + ["--", server]))
     }
 
-    public func deleteBackups(ids: [String], confirmLost: Bool = false) async throws -> DeleteBackupsResult {
-        let consent = confirmLost ? ["--confirm", "lost"] : []
-        return try decode(await change(["backups", "delete", "--json"] + consent + ["--"] + ids))
+    public func deleteBackups(ids: [String], accepting: [String: [String]] = [:]) async throws -> DeleteBackupsResult {
+        let consent = accepting.isEmpty ? ["--confirm", "delete"] : ["--confirm", "lost", "--check-loss-stdin"]
+        let input = accepting.isEmpty ? nil : String(decoding: try JSONEncoder().encode(accepting), as: UTF8.self)
+        return try decode(await change(["backups", "delete", "--json"] + consent + ["--"] + ids, input: input))
     }
 }

@@ -140,7 +140,7 @@ extension MCPScopeSmoke {
         store.askToDelete(all)
         store.accept(try value(of: store.confirmation))
         try await eventually("an empty list") { store.backups.value?.isEmpty == true && busy().isEmpty }
-        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-1 backup-2", "delete backup-3"], "none goes twice: \(cli.calls)")
+        try expect(cli.calls.filter { $0.hasPrefix("delete") } == ["delete backup-1 backup-2 --confirm delete", "delete backup-3 --confirm delete"], "none goes twice: \(cli.calls)")
     }
 
     /// Without settings that it can use, MCPScope refuses every change. Without its service it still takes most of them.

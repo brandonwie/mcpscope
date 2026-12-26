@@ -307,7 +307,7 @@ extension MCPScopeSmoke {
             "which servers are gone, told once: \(found)")
 
         // The rewrite puts them into a backup, and then the page of that backup brings them back.
-        cli.remedies["lost_servers"] = "A backup has a copy: `mcpscope restore backup-9` puts it back, or says where it is. To go on without it: `mcpscope backups delete backup-9`."
+        cli.remedies["lost_servers"] = "A backup has a copy: `mcpscope restore backup-9` puts it back, or says where it is. To go on without it: `mcpscope backups delete backup-9 --confirm lost`."
         await store.rewriteConfigFiles().value
         try await eventually("a new look at the agents after a rewrite") { store.healthSummary.findings.map(\.repair) == [.open(.backups("backup-9"))] }
         found = store.healthSummary.findings
@@ -351,11 +351,15 @@ extension MCPScopeSmoke {
         try expect(backups[3].explanation(canRestore: true).hasSuffix("A restore puts your server back into it, and you can undo it."), "only one after a restore")
 
         cli.records = [
-            record("5", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true]),
+            record("5", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": false]),
+            record("5a", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true]),
+            record("5b", "lost", "removed_entries", ["figma"], ["ahead": true]),
             record("6", "lost", "removed_entries", ["figma"], ["ahead": true, "can_restore": true, "only_copy_of": ["the server figma in ~/web-app/.mcp.json"]]),
         ]
         await store.loadBackups().value
         let ahead = try value(of: store.backups.value?.first), needed = try value(of: store.backups.value?.last)
+        let copies = try value(of: store.backups.value)
+        try expect(store.canRestore(copies[1]) && !store.canRestore(copies[2]), "an explicit restore decision wins over the older tool fallback")
         let words = ahead.explanation(canRestore: store.canRestore(ahead))
         try expect(ahead.changeTitle == "Copied your servers in web-app" && !store.canRestore(ahead) && words.contains("in advance")
             && !words.contains("deleted") && !words.contains("delete this backup"), "no restore or loss while the originals are in place: \(words)")

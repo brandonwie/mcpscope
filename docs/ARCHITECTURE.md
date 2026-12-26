@@ -165,7 +165,8 @@ in `internal/renderer/renderer.go`). So a switch changes no file and works in se
   an interrupted restore (`writes.go`, `restore.go`, `after_stop.go`).
 - `backups --json` reports `can_restore`, `why_not`, `later` and `only_copy_of` where applicable. Cleanup checks each
   saved server entry against its current file and newer retained backups by path, entry key and content. It keeps
-  unchecked copies and backups needed to finish a restore. Only a named deletion can accept the risk with `--confirm lost`.
+  unchecked copies and backups needed to finish a restore. `backups delete` previews the selection until `--confirm delete`.
+  Only a named deletion can accept the risk with `--confirm lost`.
   `restore --last` skips restores and lost servers (`backups.go` and `restore.go` in `cmd/mcpscope/`).
 
 ## 6. What an agent gets

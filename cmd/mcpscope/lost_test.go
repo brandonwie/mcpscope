@@ -72,11 +72,11 @@ func TestLostServers(t *testing.T) {
 	}
 	// Undo itself saved the same original. Its newer copy protects the entry until that backup goes away.
 	newer := restoreID(t, succeeds(t, "restore "+undo))
-	refuses(t, "backups delete "+newer, "the server figma", "--confirm lost")
+	refuses(t, "backups delete "+newer+" --confirm delete", "the server figma", "--confirm lost")
 	succeeds(t, "backups delete "+newer+" --confirm lost")
-	refuses(t, "backups delete "+id, "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
+	refuses(t, "backups delete "+id+" --confirm delete", "nothing was deleted", id+": the server figma in ~/"+file+". Bring it back with: mcpscope restore "+id, "--confirm lost")
 	ageBackup(t, id, 31)
-	succeeds(t, "backups delete --older-than 30d", id+" stays, because only this backup has the server figma", "mcpscope backups delete "+id+" --confirm lost")
+	succeeds(t, "backups delete --older-than 30d --confirm delete", id+" stays, because only this backup has the server figma", "mcpscope backups delete "+id+" --confirm lost")
 	succeeds(t, "backups delete "+id+" --confirm lost")
 	if text := readFile(t, file); strings.Contains(text, "my-figma") || strings.Contains(health("doctor"), "figma") {
 		t.Error(text)

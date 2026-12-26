@@ -57,7 +57,7 @@ func setupTrust(fs *flag.FlagSet) action {
 			}
 		}
 		if r.BackupID != "" {
-			tellService(*path, manifest.DefaultStateDir())
+			tellServiceAfter(*path, manifest.DefaultStateDir(), r.BackupID)
 		}
 		if *asJSON {
 			return printJSON(r)

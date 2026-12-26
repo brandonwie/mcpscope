@@ -138,7 +138,7 @@ func TestBackupsSayWhatHappened(t *testing.T) {
 	succeeds(t, "backups", "  started over ", "  took back: started over")
 	succeeds(t, "restore "+undo, "took back: started over.")
 	succeeds(t, "backups", "  took a restore back")
-	succeeds(t, "backups delete "+undo+" "+id)
+	succeeds(t, "backups delete "+undo+" "+id+" --confirm delete")
 	succeeds(t, "backups", "  restored a backup") // which one it was, nobody knows any more
 }
 

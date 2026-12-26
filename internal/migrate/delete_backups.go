@@ -1,90 +1,143 @@
 package migrate
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
-// DeleteBackups deletes backups for good, and returns the ones that are gone. It looks at all of
-// them first, so that a mistyped ID deletes nothing. What a command that was stopped left goes away too. It does not ask
-// whether somebody still needs one unless the caller gives it a check for what the backup alone has.
-func DeleteBackups(stateDir string, ids []string, check ...func(id string, only []string) error) (deleted []string, err error) {
+// ErrKeepBackup lets an age-based cleanup leave the named backup in place.
+var ErrKeepBackup = errors.New("keep this backup")
+
+// DeleteBackups checks the whole selection before deleting the first backup.
+// Even backups of different (or missing) settings share the store lock. Also
+// hold the settings locks for the duration, so a restore cannot race a delete.
+func DeleteBackups(stateDir string, ids []string, check ...func(id string, only []string) error) ([]string, error) {
 	if stateDir == "" {
 		stateDir = manifest.DefaultStateDir()
 	}
-	deleted = []string{}
-	leftovers, stay := dropLeftovers(stateDir)
-	defer func() { err = errors.Join(err, stay) }()
-	locks := map[string]string{} // the settings that a restore of the backup would lock
-	for _, id := range ids {
-		if slices.Contains(leftovers, id) {
-			continue
-		}
-		rec, err := readReceipt(stateDir, id)
-		if err == nil && rec.ID != id { // so that no strange name can mean another folder
-			err = fmt.Errorf("the backup in %s calls itself %q", id, rec.ID)
-		}
-		if err != nil {
-			return deleted, err
-		}
-		locks[id] = rec.lock()
-	}
-	for _, id := range ids {
-		if slices.Contains(deleted, id) { // named twice
-			continue
-		}
-		if slices.Contains(leftovers, id) {
-			deleted = append(deleted, id)
-			continue
-		}
-		remove := func() error {
-			// A change can have taken the last copy out of a file while we waited for the lock.
+	deleted := []string{}
+	err := manifest.WithLock(backupsRoot(stateDir), func() error {
+		records := make(map[string]*BackupRecord)
+		lockFor := map[string]string{}
+		var selected []string
+		for _, id := range ids {
+			if _, ok := records[id]; ok {
+				continue
+			}
+			selected = append(selected, id)
+			if IsLeftover(stateDir, id) {
+				records[id] = nil
+				continue
+			}
 			rec, err := readReceipt(stateDir, id)
 			if err != nil {
 				return err
 			}
-			if rec.ID != id || rec.lock() != locks[id] {
-				return errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
+			if rec.ID != id {
+				return fmt.Errorf("the backup in %s calls itself %q", id, rec.ID)
 			}
-			if len(check) > 0 {
-				// A newer backup can hold the same entry. Keep the same one as the list does.
-				only, err := OnlyCopies(stateDir)
-				if err != nil {
-					return err
-				}
-				for _, ask := range check {
-					if err := ask(id, only[id]); err != nil {
-						return err
-					}
-				}
+			records[id] = rec
+			dir, err := filepath.EvalSymlinks(filepath.Dir(rec.lock()))
+			if errors.Is(err, os.ErrNotExist) {
+				continue // taking the lock would recreate a missing settings folder
 			}
-			bundle := filepath.Join(backupsRoot(stateDir), id)
-			if openNote(filepath.Join(bundle, notesFile)) != nil { // without it, nobody finds what this change left: see stoppedIn
-				renderer.RemoveTemps(renderer.Options{StateDir: stateDir})
-			}
-			if err := rememberMove(stateDir, rec); err != nil {
+			if err != nil {
 				return err
 			}
-			return deleteBundle(bundle)
+			lockFor[filepath.Join(dir, filepath.Base(rec.lock()))] = id
 		}
-		if _, gone := os.Stat(filepath.Dir(locks[id])); gone != nil { // to lock creates the folder
-			err = remove()
-		} else { // so that no restore reads the backup now
-			err = manifest.WithLock(locks[id], remove)
-		}
+		return withSettingsLocks(slices.Sorted(maps.Keys(lockFor)), lockFor, func() error {
+			var err error
+			deleted, err = deleteLocked(stateDir, selected, records, check)
+			return err
+		})
+	})
+	return deleted, err
+}
+
+// deleteLocked decides the entire batch before doing any work. An I/O error
+// during removal still returns the IDs that are already gone.
+func deleteLocked(stateDir string, selected []string, records map[string]*BackupRecord, check []func(string, []string) error) ([]string, error) {
+	deleted := []string{}
+	var only map[string][]string
+	if len(check) != 0 {
+		var err error
+		only, err = OnlyCopies(stateDir)
 		if err != nil {
-			return deleted, fmt.Errorf("cannot delete the backup %s: %w", id, err)
+			return deleted, err
+		}
+	}
+	var remove []string
+next:
+	for _, id := range selected {
+		if before := records[id]; before != nil {
+			rec, err := readReceipt(stateDir, id)
+			if err != nil {
+				return deleted, err
+			}
+			if rec.ID != id || rec.lock() != before.lock() {
+				return deleted, errors.New("the backup changed while MCPScope waited. Check it with: mcpscope backups")
+			}
+			records[id] = rec
+		}
+		for _, ask := range check {
+			if err := ask(id, only[id]); errors.Is(err, ErrKeepBackup) {
+				continue next
+			} else if err != nil {
+				return deleted, fmt.Errorf("cannot delete the backup %s: %w", id, err)
+			}
+		}
+		remove = append(remove, id)
+	}
+	leftovers, stay := dropLeftovers(stateDir)
+	for _, id := range remove {
+		if rec := records[id]; rec != nil {
+			if err := deleteRecord(stateDir, rec); err != nil {
+				return deleted, errors.Join(fmt.Errorf("cannot delete the backup %s: %w", id, err), stay)
+			}
+		} else if !slices.Contains(leftovers, id) {
+			continue
 		}
 		deleted = append(deleted, id)
 	}
-	return deleted, nil
+	return deleted, stay
+}
+
+func withSettingsLocks(paths []string, lockFor map[string]string, fn func() error) error {
+	if len(paths) == 0 {
+		return fn()
+	}
+	entered := false
+	err := manifest.WithLock(paths[0], func() error {
+		entered = true
+		return withSettingsLocks(paths[1:], lockFor, fn)
+	})
+	if !entered {
+		return fmt.Errorf("cannot delete the backup %s: %w", lockFor[paths[0]], err)
+	}
+	return err
+}
+
+func deleteRecord(stateDir string, rec *BackupRecord) error {
+	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	if openNote(filepath.Join(bundle, notesFile)) != nil {
+		renderer.RemoveTemps(renderer.Options{StateDir: stateDir})
+	}
+	if err := rememberMove(stateDir, rec); err != nil {
+		return err
+	}
+	return deleteBundle(bundle)
 }
 
 // Two entries of the same name in the same file can belong to different projects, or have different settings.
@@ -117,126 +170,194 @@ func OnlyCopies(stateDir string) (only map[string][]string, err error) {
 	}
 	list, err := ListBackups(stateDir)
 	only, seen := map[string][]string{}, map[copyKey]bool{}
+	byID := map[string]*BackupRecord{}
+	missingKey := map[string]bool{}
 	for i := range list {
 		rec := &list[i]
-		for _, what := range rec.onlyCopies(stateDir) {
-			if what.key.digest == "" || !seen[what.key] {
-				seen[what.key] = true
-				only[rec.ID] = append(only[rec.ID], what.name)
+		byID[rec.ID] = rec
+		bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+		if verifySnapshots(bundle, rec.restoreItems(false)) != nil {
+			only[rec.ID] = []string{"saved files that MCPScope cannot check"}
+			continue
+		}
+		losses := rec.onlyCopies(stateDir)
+		canReplace := len(losses) > 0 && rec.Finished() && rec.AheadRestoreProblem() == ""
+		if canReplace && rec.item("manifest") != nil {
+			// The planned settings are separate from the original snapshots.
+			if _, _, err := rec.manifests(bundle); err != nil {
+				canReplace = false
+				only[rec.ID] = append(only[rec.ID], "settings that MCPScope cannot check")
 			}
 		}
+		for _, what := range losses {
+			if what.key.digest == "" || !seen[what.key] {
+				only[rec.ID] = append(only[rec.ID], what.name)
+				if canReplace {
+					seen[what.key] = true
+				}
+			}
+		}
+		if rec.needsKey(stateDir) {
+			missingKey[rec.ID] = true
+			only[rec.ID] = append(only[rec.ID], "the saved key for "+rec.Server)
+		}
 	}
-	// A restore completes its own receipt before the last write to the key store. Until the original is
-	// marked restored, keep both the means to retry and the record that tells cleanup about the retry.
+	// Keep the two sides of an interrupted restore. A completed undo can
+	// still precede the last write to the key store.
 	for _, undo := range list {
-		if undo.RestoreOf == "" || undo.RestoredAt != "" {
+		first := byID[undo.RestoreOf]
+		if first == nil || undo.RestoredAt != "" || first.RestoredAt != "" {
 			continue
 		}
-		i := slices.IndexFunc(list, func(b BackupRecord) bool { return b.ID == undo.RestoreOf })
-		if i < 0 || list[i].RestoredAt != "" {
+		if !undo.Finished() {
+			only[first.ID] = append(only[first.ID], "the original files (the restore did not finish)")
+		} else if !missingKey[first.ID] {
 			continue
 		}
-		first := list[i]
-		why := "the original files (the restore did not finish)"
-		if first.KeysRel != "" {
-			why = "the saved key for " + first.Server + " (the restore did not finish)"
-		} else if undo.Finished() {
-			continue
-		}
-		only[first.ID] = append(only[first.ID], why)
 		only[undo.ID] = append(only[undo.ID], "the record of the unfinished restore of "+first.ID)
 	}
 	return only, err
 }
 
-// onlyCopies checks the saved entries themselves. A receipt can omit what was removed, a restore can skip
-// a file, and a later edit can take away an entry that the change left alone.
+// A removed server can be back in the settings without its key, even if
+// somebody has discarded the undo receipt. An intentional removal needs no retry.
+func (rec *BackupRecord) needsKey(stateDir string) bool {
+	if rec.KeysRel == "" || rec.RestoredAt != "" || rec.Server == "" {
+		return false
+	}
+	current, err := manifest.Load(rec.lock())
+	if err != nil {
+		return true
+	}
+	if _, back := current.Servers[rec.Server]; !back {
+		return false
+	}
+	before, _, err := rec.manifests(filepath.Join(backupsRoot(stateDir), rec.ID))
+	if err != nil || before == nil || !oauth.HasStore(stateDir) {
+		return true
+	}
+	store, err := oauth.NewStore(stateDir)
+	if err != nil {
+		return true
+	}
+	server := before.Servers[rec.Server]
+	for _, ref := range vaultedRefs(server) {
+		if _, ok := store.GetHeader(ref, server.URL); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// onlyCopies checks the saved entries themselves. A receipt can omit what
+// was removed, and a restore can skip a file.
 func (rec *BackupRecord) onlyCopies(stateDir string) (only []loss) {
-	r := restoration{rec: rec, bundle: filepath.Join(backupsRoot(stateDir), rec.ID), state: stateDir}
+	bundle := filepath.Join(backupsRoot(stateDir), rec.ID)
+	var writes []renderer.SavedWrites
+	for _, note := range rec.Items {
+		if note.Kind != "receipt" || note.file().EntryType != "file" {
+			continue
+		}
+		text, err := note.content(bundle)
+		var files renderer.SavedWrites
+		if err != nil || json.Unmarshal(text, &files) != nil || files == nil {
+			return []loss{unchecked(note.OriginalPath)}
+		}
+		writes = append(writes, files)
+	}
 	for i := range rec.Items {
 		item := &rec.Items[i]
-		if item.target().EntryType == "absent" {
+		switch item.Kind {
+		case "repo_stub", "foreign_plugin", "global_config", lostServers, "legacy":
+		default:
 			continue
 		}
-		if item.target().EntryType != "file" {
-			took, others, err := r.lost(item)
+		path := item.OriginalPath
+		switch saved := item.target(); saved.EntryType {
+		case "absent":
+		case "file":
+			missing, err := item.missingEntries(bundle, writes)
 			if err != nil {
-				only = append(only, unchecked(item.OriginalPath))
-				continue
+				only = append(only, unchecked(path))
+			} else {
+				only = append(only, missing...)
 			}
-			if !rec.Finished() {
-				took = append(took, others...)
-			}
-			for _, name := range took {
+		case "symlink", "dir":
+			now, _, err := describe(path)
+			if err != nil {
+				only = append(only, unchecked(path))
+			} else if !saved.sameAs(now) {
+				name := "the folder " + renderer.Tilde(path)
+				if saved.EntryType == "symlink" {
+					name = "the link " + renderer.Tilde(path) + " to " + renderer.Tilde(saved.SymlinkTarget)
+				}
 				only = append(only, loss{name: name})
 			}
-			continue
-		}
-		if item.Kind != "repo_stub" && item.Kind != "global_config" && item.Kind != lostServers && item.Kind != "legacy" {
-			continue
-		}
-		if item.Kind == "repo_stub" && !item.isConfig() {
-			continue // the plugin's own description is not a list of servers
-		}
-		missing, err := r.missingEntries(item)
-		if err != nil {
-			only = append(only, unchecked(item.OriginalPath))
-			continue
-		}
-		for _, e := range missing {
-			only = append(only, serverLoss(item.OriginalPath, e))
+		default:
+			only = append(only, unchecked(path))
 		}
 	}
 	return only
 }
 
-// missingEntries proves that the current file still has each original entry. A different entry under
-// the same name cannot replace the saved one. Entries written by MCPScope itself need no protection.
-func (r *restoration) missingEntries(item *BackedUpItem) ([]EntryRef, error) {
-	saved, err := item.content(r.bundle)
+// A person who edits a server in place has replaced the previous version.
+// Keep a missing entry, or one replaced by MCPScope, unless we wrote it ourselves.
+func (item *BackedUpItem) missingEntries(bundle string, writes []renderer.SavedWrites) ([]loss, error) {
+	saved, err := item.content(bundle)
 	if err != nil {
 		return nil, err
 	}
-	before, err := parseGlobal(item.OriginalPath, saved)
+	path := item.OriginalPath
+	text, err := readFile(path)
+	if err != nil || slices.Equal(saved, text) {
+		return nil, err
+	}
+	f := item.config()
+	before, err := f.parse(saved)
 	if err != nil {
 		return nil, err
 	}
-	var mine []EntryRef
+	current, err := f.parse(text)
+	if err != nil {
+		return nil, err
+	}
+	now := current.byKey()
+	var missing []loss
+	settings := before.doc == nil && before.around() != "" && before.around() != current.around()
 	for _, e := range before.entries() {
-		ours, known := false, false
-		for _, note := range r.rec.Items {
-			if note.Kind != "receipt" {
+		live, present := now[e.key()]
+		if present && live.is(e.EntryRef) {
+			continue
+		}
+		if len(e.Object) == 0 {
+			if before.doc != nil && !renderer.GeneratedField(item.Vendor, path, e.Name, e.text, saved) {
+				settings = true
+			}
+			continue
+		}
+		if present && !live.server().AlreadyBrokered && !slices.ContainsFunc(item.Added, live.is) {
+			// Git can replace an ignored personal file with a shared file
+			// containing another server of the same name.
+			dir := item.folder()
+			if item.Kind == "global_config" || !renderer.IsGitTracked(dir, strings.TrimPrefix(path, dir+"/")) {
 				continue
 			}
-			text, err := note.content(r.bundle)
-			if err != nil {
-				return nil, err
-			}
-			if found, same := renderer.SavedServer(text, item.OriginalPath, e.folder(), e.Name, e.text); found {
-				known = true
-				if same {
-					ours = true
-					break
-				}
+		}
+		ours := e.server().AlreadyBrokered
+		for _, files := range writes {
+			if found, same := files.SavedServer(path, e.folder(), e.Name, e.text, saved); found {
+				ours = same
+				break
 			}
 		}
-		if !ours && (known || !e.server().AlreadyBrokered) {
-			mine = append(mine, e.EntryRef)
+		if !ours {
+			missing = append(missing, serverLoss(path, e.EntryRef))
 		}
 	}
-	if len(mine) == 0 {
-		return nil, nil
+	if settings {
+		missing = append(missing, loss{name: "the settings or comments in " + renderer.Tilde(path)})
 	}
-	text, err := readFile(item.OriginalPath)
-	if err != nil {
-		return nil, err
-	}
-	g, err := parseGlobal(item.OriginalPath, text)
-	if err != nil {
-		return nil, err
-	}
-	now := g.byKey()
-	return slices.DeleteFunc(mine, func(e EntryRef) bool { return now[e.key()].is(e) }), nil
+	return missing, nil
 }
 
 // deleteBundle deletes the folder of a backup. The receipt goes first: without it, a backup that
