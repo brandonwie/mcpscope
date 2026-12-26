@@ -154,7 +154,7 @@ func TestABareRepositoryNeedsNoGitInit(t *testing.T) {
 		refuses(t, line, why+"Connect one of its worktrees with: `mcpscope "+command+"`")
 	}
 	succeeds(t, command)
-	refuses(t, "adopt bare.git", why+"Its worktrees are connected already, as fix")
+	refuses(t, "adopt bare.git", why+"Use one of its worktrees, which are connected as fix")
 	succeeds(t, "adopt bare.git --shadow", "Connected bare.git read only.")
 	refuses(t, "on linear --repo bare.git", "bare.git is connected read only, so its agents get nothing from MCPScope. It writes config files only in a repository with a work tree, and ~/bare.git is none")
 

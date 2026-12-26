@@ -130,7 +130,7 @@ func TestReviewNeverWantsGitInitInABareRepository(t *testing.T) {
 	says(nil, why+"Make a worktree of it with `git worktree add`, and connect that one.")
 	git(t, "-C", bare, "worktree", "add", "-q", "-b", "login", worktree)
 	says(nil, why+"Connect one of its worktrees with: `mcpscope adopt ~/web-app-login`.")
-	says(map[string]manifest.RepoConfig{"web-app-login": {Path: worktree, Vendors: []string{"claude"}}}, why+"Its worktrees are connected already, as web-app-login.")
+	says(map[string]manifest.RepoConfig{"web-app-login": {Path: worktree, Vendors: []string{"claude"}}}, why+"Use one of its worktrees, which are connected as web-app-login.")
 	says(map[string]manifest.RepoConfig{"old": {Path: bare, Vendors: []string{"claude"}}},
 		"old is connected, but its folder is a bare Git repository, so no agent works in it. Disconnect it with: `mcpscope remove-repo old --clean`.")
 }

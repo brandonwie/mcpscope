@@ -23,7 +23,7 @@ func BareRepository(m *manifest.Manifest, dir string) (text, use string) {
 			continue
 		}
 		if keeper := Keeper(m, w.Folder); keeper != "" {
-			return text + "Its worktrees are connected already, as " + keeper, ""
+			return text + "Use one of its worktrees, which are connected as " + keeper, ""
 		}
 		return text + "Connect one of its worktrees with: `mcpscope adopt " + ShellPath(w.Folder) + "`", w.Folder
 	}
