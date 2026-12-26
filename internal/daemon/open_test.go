@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,10 +129,9 @@ func TestOpenServerNeedsNoSignIn(t *testing.T) {
 		m.Repos["web-app"].Servers["deepwiki"] = manifest.ServerToggle{Enabled: true}
 	}))
 	noErr(t, client.Reload(context.Background()))
-	for _, want := range []string{"config", "auth,servers"} {
-		if got := strings.Join(log.next("change").Topics, ","); got != want {
-			t.Fatalf("topics %q, want %q", got, want)
-		}
+	for want := []string{"config", "auth", "servers"}; len(want) > 0; { // a slow service tells all of them at once
+		told := log.next("change").Topics
+		want = slices.DeleteFunc(want, func(topic string) bool { return slices.Contains(told, topic) })
 	}
 	if s := serverStatus(t, client, "deepwiki"); !s.Authenticated || s.OAuthStatus != "none" || s.Status != "ready" || !s.Connected || s.ToolCount != 2 || s.ReadOnlyToolCount != 1 {
 		t.Fatalf("a server that needs no sign-in: %+v", s)

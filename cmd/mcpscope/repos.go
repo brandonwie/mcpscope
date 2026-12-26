@@ -252,6 +252,7 @@ type newRepo struct {
 	dir, slug, agents, fromConfig string
 	servers, confirm              []string
 	render                        bool
+	chosen                        []string // the flags again, for the commands that it prints
 
 	before, after    *manifest.Manifest
 	backup           string
@@ -374,6 +375,9 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if r.before, err = loadOrNew(path); err != nil { // apply works on the maps of m
 			return err
 		}
+		// adopt reads no config file from outside of the repository, so it does not know the servers that only this import has.
+		known := slices.DeleteFunc(slices.Clone(r.servers), func(name string) bool { _, ok := m.Servers[name]; return !ok })
+		r.chosen = migrate.Chosen(r.confirm, r.slug, splitList(r.agents), known, "")
 		if err := r.apply(m); err != nil {
 			return err
 		}
@@ -383,7 +387,7 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		var agents []string // those that it has, and those that leave
 		if r.render {
 			agents = append(slices.Clone(m.Repos[r.slug].Vendors), r.before.Repos[r.slug].Vendors...)
-			pre, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, DryRun: true})
+			pre, err := renderer.Render(m, renderer.Options{RepoFilter: r.slug, DryRun: true, Chosen: r.chosen})
 			if err != nil {
 				return err
 			}
@@ -432,16 +436,18 @@ func (r *newRepo) losesNothing(path string, m *manifest.Manifest) error {
 	if len(lost) == 0 {
 		return nil
 	}
-	accepted := ""
-	if len(r.confirm) > 0 {
-		accepted = " --confirm " + strings.Join(r.confirm, ",")
+	keeps := []string{"mcpscope adopt", shellPath(r.dir)}
+	for _, flag := range r.chosen {
+		if !strings.HasPrefix(flag, "--servers ") { // adopt starts with all of them
+			keeps = append(keeps, flag)
+		}
 	}
-	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: mcpscope adopt %s%s", join(lost), shellPath(r.dir), accepted)
+	return fmt.Errorf("the config files of this folder already have servers of MCPScope, and its agents would lose these: %s. Keep them with: %s", join(lost), strings.Join(keeps, " "))
 }
 
 // write brings the config files up to date. An agent that left loses the entries of MCPScope.
 func (r *newRepo) write(m *manifest.Manifest, opts renderer.Options) (*renderer.Report, error) {
-	opts.RepoFilter, opts.EnsureExclude = r.slug, true
+	opts.RepoFilter, opts.EnsureExclude, opts.Chosen = r.slug, true, r.chosen
 	rendered, err := renderer.Render(m, opts)
 	leaving := except(r.before.Repos[r.slug].Vendors, m.Repos[r.slug].Vendors)
 	if err != nil || len(leaving) == 0 {

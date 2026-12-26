@@ -230,19 +230,20 @@ func setupVerify(fs *flag.FlagSet) action {
 			return err
 		}
 		slug, err := findRepo(m, args[0])
-		if err != nil {
-			return err
-		}
 		failed := func(err error) error { // the check could not start
 			if *asJSON { // like every other check that fails
-				err = errors.Join(printJSON(failedVerify(m, slug, args[1], err)), err)
+				err = errors.Join(printJSON(failedVerify(m, slug, args, err)), err)
 			}
 			return err
 		}
-		if err := notOn(m, slug, args[1]); err != nil {
+		if err == nil {
+			err = notOn(m, slug, args[1])
+		}
+		if err != nil {
 			return failed(err)
 		}
-		if !*asJSON { // a person starts the service first; the JSON also has the config files then
+		// A person starts the service first, when it has a part in it. The JSON also has the config files then.
+		if !*asJSON && migrate.CanVerify(m.Servers[args[1]], m.Repos[slug].Servers[args[1]]) {
 			if _, err := askService(*path); err != nil {
 				return err
 			}
@@ -288,8 +289,13 @@ func notOn(m *manifest.Manifest, slug, server string) error {
 }
 
 // failedVerify is the report of a check that did not have to start.
-func failedVerify(m *manifest.Manifest, slug, server string, reason error) migrate.VerifyReport {
+func failedVerify(m *manifest.Manifest, slug string, args []string, reason error) migrate.VerifyReport {
+	server := args[1]
 	path, _ := manifest.ExpandHome(m.Repos[slug].Path)
+	if slug == "" { // no repository is connected there; version 0.3 answered that too
+		path, _ = filepath.Abs(args[0])
+		slug = filepath.Base(path)
+	}
 	return migrate.VerifyReport{
 		Verdict: "FAILED", RepoSlug: slug, RepoPath: path, Server: server, BrokerID: m.Servers[server].EffectiveBrokerID(server),
 		VendorChecks: []migrate.VendorConfigCheck{}, Failures: []string{reason.Error()}, Warnings: []string{}, Conflicts: []audit.ShadowConflict{},

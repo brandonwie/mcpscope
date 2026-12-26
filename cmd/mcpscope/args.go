@@ -84,7 +84,7 @@ func oneOf(args []string, flagName, value string) (string, error) {
 		return value, nil
 	}
 	if value != "" && value != args[0] {
-		return "", usagef("%q and --%s %q are not the same. Give only one of them", args[0], flagName, value)
+		return "", usagef("give only one of %q and --%s %q", args[0], flagName, value)
 	}
 	return args[0], nil
 }
