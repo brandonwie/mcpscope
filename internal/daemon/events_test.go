@@ -48,8 +48,11 @@ func newEventDaemon(t *testing.T, opts Options, m *manifest.Manifest) *Daemon {
 	dir, err := os.MkdirTemp("/tmp", "mcpscope-ev-")
 	noErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	t.Setenv("MCPSCOPE_HOME", dir)
 	opts.StateDir, opts.ManifestPath, opts.ListenAddr = dir, filepath.Join(dir, "manifest.json"), "127.0.0.1:0"
+	// The status client must reach this daemon even when the caller uses a separate state folder.
+	t.Setenv("MCPSCOPE_HOME", dir)
+	t.Setenv("MCPSCOPE_STATE_DIR", opts.StateDir)
+	t.Setenv("MCPSCOPE_MANIFEST", opts.ManifestPath)
 	m.SchemaVersion, m.Broker = manifest.SchemaVersion, manifest.DefaultBroker()
 	noErr(t, manifest.Save(opts.ManifestPath, m))
 	d, err := New(opts)
