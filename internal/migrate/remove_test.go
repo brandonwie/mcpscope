@@ -1042,3 +1042,18 @@ func TestRestoreBackupTakesEveryKind(t *testing.T) {
 		t.Error("a path is no backup")
 	}
 }
+
+func TestRemovalTakesTheSettingsFromBeforeTheKey(t *testing.T) {
+	s := newSandbox(t)
+	s.keyed()
+	ref := manifest.BeforeKeyRef("sentry")
+	s.must(s.keys().PutHeader(ref, sentry.URL, "previous settings"))
+	id := s.remove("sentry").BackupID
+	if _, there := s.keys().GetHeader(ref, sentry.URL); there {
+		t.Error("a new server could inherit the previous settings")
+	}
+	s.takeBack(id)
+	if text, _ := s.keys().GetHeader(ref, sentry.URL); text != "previous settings" {
+		t.Error("the restore lost the previous settings")
+	}
+}

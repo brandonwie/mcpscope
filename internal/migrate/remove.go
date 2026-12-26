@@ -171,7 +171,7 @@ func (r *removal) planAccount(srv manifest.ServerConfig) {
 		other := r.after.Servers[name]
 		return other.UsesDaemonProxy() && other.EffectiveBrokerID(name) == id
 	})
-	r.ownKey = keysOf(srv, r.after)
+	r.ownKey = keysOf(r.Server, srv, r.after)
 	r.ownSignIn = func(rec oauth.TokenRecord) bool { return !shared && rec.ServerID == id }
 	r.look(store.Has)
 	r.store = store // also with nothing in it, because the service can save a sign-in at this moment
@@ -198,8 +198,8 @@ func (r *removal) look(has func(like func(oauth.TokenRecord) bool) bool) {
 
 // keysOf finds the keys of a server that no other server in these settings uses, also those for an
 // address that it had before.
-func keysOf(srv manifest.ServerConfig, others *manifest.Manifest) func(oauth.TokenRecord) bool {
-	refs := vaultedRefs(srv)
+func keysOf(name string, srv manifest.ServerConfig, others *manifest.Manifest) func(oauth.TokenRecord) bool {
+	refs := append(vaultedRefs(srv), manifest.BeforeKeyRef(name))
 	return func(rec oauth.TokenRecord) bool {
 		return slices.ContainsFunc(refs, func(ref string) bool {
 			return rec.ServerID == oauth.HeaderServerID(ref) && len(keyUsers(others, ref, rec.UpstreamURL)) == 0

@@ -21,6 +21,10 @@ import (
 
 const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
 
+// BeforeKeyRef names the copy of BeforeKey in the key store. Version 0.3 drops that from the settings each time it saves them,
+// because it does not know it, but it keeps every record of the key store. No header has a name with a dot.
+func BeforeKeyRef(server string) string { return VaultedHeaderPrefix + server + "/before.key" }
+
 const SchemaVersion = 1
 
 // ErrNewer says that a newer MCPScope wrote the settings. They are not damaged, so nobody has to

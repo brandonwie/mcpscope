@@ -60,7 +60,7 @@ func replacedServers(stateDir string, which whichServers) (list []replaced) {
 // lostSome reports whether a change took something out of a config file, or nobody noted what it did. Without that nobody
 // has to read the file, which can be a big one.
 func (item *BackedUpItem) lostSome() bool {
-	return len(item.Removed) > 0 || item.AfterSHA256 == "" || item.target().EntryType != "file"
+	return len(item.Removed) > 0 || !item.ByEntry || item.AfterSHA256 == "" || item.target().EntryType != "file"
 }
 
 // settles reports whether a later change of the same file brought a server back that an earlier one took, or did not

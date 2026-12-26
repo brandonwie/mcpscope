@@ -237,7 +237,10 @@ func (r serverRestore) planFiles() {
 		if item.Kind != "repo_stub" || item.EntryType != "file" || !slices.Contains(r.folders, item.folder()) || !r.goesBack(item) {
 			continue
 		}
-		if now, _, err := describe(item.OriginalPath); err == nil && now.SHA256 != "" && now.SHA256 == item.AfterSHA256 {
+		// A removal may have given the owner's entry back. The entry-level restore checks that exact
+		// entry before taking it out again, even if the owner edited another server in the same file.
+		byEntry := item.ByEntry && item.isConfig() && slices.ContainsFunc(item.Added, func(e EntryRef) bool { return e.Name == r.name })
+		if now, _, err := describe(item.OriginalPath); err == nil && now.EntryType == "file" && (byEntry || now.SHA256 == item.AfterSHA256) {
 			r.files = append(r.files, item)
 		}
 	}
@@ -249,7 +252,7 @@ func (r serverRestore) capture(c *change) error {
 		return err
 	}
 	if srv, goes := r.gone[r.name]; goes && r.keys != nil {
-		if err := c.saveKeys(r.keys, keysOf(srv, r.next)); err != nil {
+		if err := c.saveKeys(r.keys, keysOf(r.name, srv, r.next)); err != nil {
 			return err
 		}
 	}
@@ -269,13 +272,13 @@ func (r serverRestore) changeKeys() error {
 	}
 	gone := func(oauth.TokenRecord) bool { return false }
 	if srv, goes := r.gone[r.name]; goes {
-		gone = keysOf(srv, r.next)
+		gone = keysOf(r.name, srv, r.next)
 	}
 	var back []oauth.TokenRecord
 	if srv, comes := r.back[r.name]; comes && r.rec.KeysRel != "" {
 		// When the key store has another key for itself by now, nothing comes back: see reportAccount.
 		saved, _ := r.keys.Extracted(filepath.Join(r.bundle, r.rec.KeysRel))
-		uses := keysOf(srv, emptyManifest(r.next.Broker))
+		uses := keysOf(r.name, srv, emptyManifest(r.next.Broker))
 		back = slices.DeleteFunc(saved, func(rec oauth.TokenRecord) bool { return !uses(rec) })
 	}
 	before, _, _ := describe(r.keys.Path())
