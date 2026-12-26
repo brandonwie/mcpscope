@@ -35,9 +35,6 @@ func setupAgents(fs *flag.FlagSet) action {
 		if err != nil {
 			return err
 		}
-		if err := checkRepoFlag(fs); err != nil {
-			return err
-		}
 		m, err := loadManifest(*path)
 		if err != nil {
 			return err
@@ -71,7 +68,10 @@ func setupAgents(fs *flag.FlagSet) action {
 
 // parseAgents reads the agents of a command line. People write them with spaces or with commas.
 func parseAgents(args []string) ([]string, error) {
-	agents := splitList(strings.Join(args, ","))
+	agents, err := agentList(strings.Join(args, " "))
+	if err != nil {
+		return nil, err
+	}
 	for _, agent := range agents {
 		if slices.Contains(allAgents, agent) {
 			continue
@@ -87,11 +87,24 @@ func parseAgents(args []string) ([]string, error) {
 		}
 		return nil, usagef("MCPScope writes no config files for %q%s It knows %s", agent, hint, inWords(allAgents))
 	}
-	if len(args) > 0 && len(agents) == 0 {
-		return nil, usagef("name at least one agent: %s. To take a repository away from all of them, connect it read only with: mcpscope adopt <folder> --shadow", inWords(allAgents))
-	}
 	slices.Sort(agents)
 	return slices.Compact(agents), nil
+}
+
+// agentList splits a list of agents, which can be empty. An agent that is not in the list loses its servers. So the
+// list has no gap, such as in "claude," from a script whose variable is not set.
+func agentList(text string) (agents []string, err error) {
+	if text == "" {
+		return nil, nil
+	}
+	for _, part := range strings.Split(text, ",") {
+		names := strings.Fields(part)
+		if len(names) == 0 {
+			return nil, usagef("an agent is missing in the list %q. MCPScope knows %s", text, inWords(allAgents))
+		}
+		agents = append(agents, names...)
+	}
+	return agents, nil
 }
 
 // change gives the servers of the repository to exactly these agents.

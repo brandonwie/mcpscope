@@ -584,7 +584,7 @@ final class Sample: PartialBackend {
                             "servers": file.facts.map { $0.merging(["routes_through_proxy": isConnected]) { $1 } }]
                        },
                        "conflicts": conflicts.map { conflict in
-                           conflict.merging((conflict["repo_config_path"] as? String).map { ["repo_config_path": path + "/" + $0] } ?? [:]) { $1 }
+                           conflict.merging((conflict["repo_config_path"] as? String).map { ["repo_config_path": SampleFolder.path($0, in: path)] } ?? [:]) { $1 }
                        }] as [String: Any]],
         ] as [String: Any])
     }

@@ -35,8 +35,8 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     /// Nothing is wrong. It is only good to know, such as one call that a server refused.
     public var isNotice: Bool { severity == .info && !isPause }
     /// Something about a server or a repository beside its own state, such as a second server of the same name in T3 Code.
-    /// Nothing repairs it from here, and as far as MCPScope knows, agents can use the server. So it can stand beside a row
-    /// about that state. A newer CLI has more of these than this app knows.
+    /// As far as MCPScope knows, agents can use the server. So it can stand beside a row about that state. A newer CLI has
+    /// more of these than this app knows.
     public var isRemark: Bool {
         guard action == nil, (server ?? repo) != nil else { return false }
         return !["server_paused", "sign_in_required", "header_missing", "server_error", "repo_missing", "files_not_written"].contains(code)

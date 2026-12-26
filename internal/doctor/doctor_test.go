@@ -253,7 +253,7 @@ func TestHealthSaysWhatIsWrongWithTheConfigFiles(t *testing.T) {
 	if err := os.Chmod(receipts, 0); err != nil {
 		t.Fatal(err)
 	}
-	check("fail", "permission denied", "MCPScope could not check the config files: ")
+	check("fail", "cannot read its record", "MCPScope could not check the config files: ", "Allow it with `chmod u+rw ~/.mcpscope/state/receipts/web-app.json`, and try again.")
 }
 
 // The first step has to work. For a damaged file it was a command that failed, and for a changed one it
@@ -262,7 +262,7 @@ func TestTheAdviceRepairsTheConfigFiles(t *testing.T) {
 	home := isolatedHome(t)
 	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
 	webApp := newRepo(t, filepath.Join(home, "web-app"))
-	config := filepath.Join(webApp, ".mcp.json")
+	config, record := filepath.Join(webApp, ".mcp.json"), filepath.Join(manifest.ReceiptsDir(state), "web-app.json")
 	adopt := func(agents string) {
 		t.Helper()
 		if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: webApp, Vendors: strings.Split(agents, ","), TakeoverForeign: true}); err != nil {
@@ -309,6 +309,9 @@ func TestTheAdviceRepairsTheConfigFiles(t *testing.T) {
 			"Look at them, then let MCPScope write them again after a backup: mcpscope adopt ~/web-app --takeover-foreign --vendors claude", nil},
 		{"a damaged file", func() { write(t, config, "{oops") }, "fail", "so that MCPScope cannot write them any more: ~/web-app/.mcp.json.",
 			"In ~/web-app: Repair .mcp.json: line 1: a name in double quotes is missing. If you need nothing else in it, you can also delete it and run `mcpscope render --repo web-app`.", func() { _ = os.Remove(config) }},
+		{"a damaged record", func() { write(t, record, "{oops") }, "fail",
+			"Set it aside with `mv ~/.mcpscope/state/receipts/web-app.json ~/.mcpscope/state/receipts/web-app.json-old`, and try again.",
+			"Then check again with: mcpscope doctor", func() { _ = os.Rename(record, record+"-old") }},
 	} {
 		tc.do()
 		c := find(t, doctor.Run(context.Background(), load()), "render.drift")
@@ -373,6 +376,73 @@ func TestHealthNamesTheFoldersToOpenInCodex(t *testing.T) {
 	delete(m.Repos, "web-app")
 	connect(m, "web-app-login", worktree, "codex")
 	check("ok", "trusts every", "Codex trusts all your repositories.")
+}
+
+// Codex can save an answer of its user when the server has left the file already, and it does not start with that.
+// MCPScope takes back what is its own in a connected repository. The health check names the rest, and also a file in
+// a repository that is not connected any more.
+func TestHealthNamesWhatStopsCodex(t *testing.T) {
+	home := isolatedHome(t)
+	path, state := manifest.DefaultManifestPath(), manifest.DefaultStateDir()
+	webApp, settings := newRepo(t, filepath.Join(home, "web-app")), filepath.Join(home, ".codex", "config.toml")
+	config, trust := renderer.ConfigFile(webApp, "codex"), "[projects.\""+webApp+"\"]\ntrust_level = \"trusted\"\n"
+	write(t, settings, trust)
+	m := newManifest()
+	m.Servers["linear"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.linear.app/mcp", AuthTier: "broker"}
+	if err := manifest.Save(path, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Adopt(migrate.AdoptOptions{ManifestPath: path, StateDir: state, RepoPath: webApp, Vendors: []string{"codex"}, Servers: []string{"linear"}}); err != nil {
+		t.Fatal(err)
+	}
+	right, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := func(text []byte, server string) {
+		t.Helper()
+		write(t, config, string(text)+"\n[mcp_servers."+server+".tools.search]\napproval_mode = \"approve\"\n")
+	}
+	check := func(step, table, files string) {
+		t.Helper()
+		m, err := manifest.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := doctor.Run(context.Background(), m)
+		if c := find(t, rep, "render.drift"); c.Status != files {
+			t.Errorf("%s: %+v", step, c)
+		}
+		i := slices.IndexFunc(rep.Checks, func(c doctor.CheckResult) bool { return c.Name == "codex.start" })
+		if table == "" {
+			if i >= 0 {
+				t.Errorf("%s: %+v", step, rep.Checks[i])
+			}
+			return
+		}
+		const says = "Codex does not start where a config file has something about a server and not how to reach it: ~/web-app/.codex/config.toml ("
+		const advice = "Delete these tables there, or the whole file when it has nothing else."
+		if i < 0 || rep.Checks[i].Status != "fail" || rep.Checks[i].Message != says+table+")." || rep.Checks[i].Remediation != advice {
+			t.Errorf("%s: %+v", step, rep.Checks)
+		}
+	}
+	check("all is right", "", "ok")
+	answer(right, "notion")
+	check("of MCPScope, so that the next render repairs it", "", "fail")
+	answer(right, "figma")
+	check("of somebody else", "[mcp_servers.figma.tools.search]", "ok")
+	write(t, settings, trust+"[mcp_servers.figma]\nurl = \"https://mcp.figma.com/mcp\"\n")
+	check("Codex knows the server itself", "", "ok")
+	write(t, settings, "")
+	check("Codex does not read the file", "", "ok")
+	write(t, settings, trust)
+	write(t, config, string(right))
+	if rep, err := migrate.Disconnect(migrate.DisconnectOptions{ManifestPath: path, StateDir: state, Slug: "web-app", Clean: true}); err != nil || !rep.Cleaned {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	check("nothing is connected", "", "ok")
+	answer(nil, "linear")
+	check("after the disconnect", "[mcp_servers.linear.tools.search]", "ok")
 }
 
 // startService answers like the service of MCPScope.

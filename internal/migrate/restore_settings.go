@@ -41,13 +41,15 @@ func (r *restoration) planSettings() error {
 			r.globals[item.OriginalPath] = takenEntries{item.Removed, item.Added}
 		}
 	}
-	if r.after == nil {
+	if r.guessed = r.after == nil; r.guessed {
 		if err := r.guess(); err != nil {
 			return err
 		}
 	}
 	r.next = cloneManifest(r.now)
-	r.entryBack()
+	if err := r.entryBack(); err != nil {
+		return err
+	}
 	r.serversBack()
 	if err := r.next.Validate(); err != nil {
 		return fmt.Errorf("nothing was restored, because the old entry does not fit into the settings of today: %w", err)
@@ -56,19 +58,31 @@ func (r *restoration) planSettings() error {
 }
 
 // entryBack gives the folder of the backup its old entry again, or takes away its new one.
-func (r *restoration) entryBack() {
+func (r *restoration) entryBack() error {
 	if r.rec.RepoPath == "" {
-		return
+		return nil
 	}
 	dir := realPath(r.rec.RepoPath)
 	delete(r.next.Repos, connectedAt(r.next, dir))
 	if name := connectedAt(r.before, dir); name != "" {
 		r.connect(name, r.before.Repos[name])
 	}
-	// Up to version 0.3, connecting a folder replaced another one with the same name.
-	if other, ok := r.before.Repos[r.rec.RepoSlug]; ok && repoFolder(other) != dir && connectedAt(r.next, repoFolder(other)) == "" {
+	// Up to version 0.3, a change could take away the entry of another folder too: see guess. After a later change of
+	// that folder it stays as it is.
+	other, ok := r.before.Repos[r.rec.RepoSlug]
+	if dir = repoFolder(other); !ok || connectedAt(r.after, dir) != "" || connectedAt(r.next, dir) != "" {
+		return nil
+	}
+	list, err := ListBackups(r.state)
+	later := func(b BackupRecord) bool {
+		return b.CreatedAt > r.rec.CreatedAt && b.RepoPath != "" && realPath(b.RepoPath) == dir
+	}
+	if slices.ContainsFunc(list, later) {
+		r.skip("%s is not connected again, because it had another change since then.", renderer.Tilde(dir))
+	} else {
 		r.connect(r.rec.RepoSlug, other)
 	}
+	return err
 }
 
 // connect puts a saved entry into the settings, together with the servers that it needs.
@@ -91,9 +105,10 @@ func (r *restoration) connect(name string, entry manifest.RepoConfig) {
 			r.skip("%s goes to new sessions now and not live, because its settings changed.", server)
 		}
 	}
-	free := freeName(r.next, name)
+	dir := repoFolder(entry)
+	free := freeName(r.next, r.state, name, dir)
 	if free != name {
-		r.skip("%s is called %s now, because %s has the name %s.", renderer.Tilde(repoFolder(entry)), free, renderer.Tilde(repoFolder(r.next.Repos[name])), name)
+		r.skip("%s is called %s now, because %s has the name %s.", renderer.Tilde(dir), free, renderer.Tilde(nameHolder(r.next, r.state, name, dir)), name)
 	}
 	r.next.Repos[free] = entry
 }
@@ -245,6 +260,9 @@ func (r *restoration) putKeysBack() error {
 	item := r.rec.item("vault")
 	if item == nil || r.keys == nil || len(r.gone)+len(r.back) == 0 {
 		return nil
+	}
+	if err := r.keys.CanSave(); err != nil {
+		return err
 	}
 	now, _, err := describe(item.OriginalPath)
 	if err != nil {

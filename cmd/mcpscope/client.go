@@ -16,6 +16,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/broker"
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
+	"github.com/brandonwie/mcpscope/internal/oauth"
 	"github.com/brandonwie/mcpscope/internal/onboard"
 )
 
@@ -119,9 +120,22 @@ func tellService(path, stateDir string) {
 
 // serviceClient also works without a manifest, because the control socket has a usual place.
 func serviceClient(path string) (*broker.Client, error) {
+	return serviceOf(path, manifest.DefaultStateDir())
+}
+
+// serviceOf is serviceClient for another state folder. The service there can use other settings than these.
+func serviceOf(path, stateDir string) (*broker.Client, error) {
 	cfg := manifest.DefaultBroker()
 	if m, err := manifest.Load(path); err == nil {
 		cfg = m.Broker
+	}
+	return clientOf(cfg, stateDir)
+}
+
+// clientOf reaches the service of a state folder, unless the settings name a socket of their own.
+func clientOf(cfg manifest.BrokerConfig, stateDir string) (*broker.Client, error) {
+	if cfg.SocketPath == "" || cfg.SocketPath == manifest.DefaultBroker().SocketPath {
+		cfg.SocketPath = manifest.SocketPath(stateDir)
 	}
 	return broker.NewClient(cfg)
 }
@@ -245,7 +259,11 @@ func restartHint() string {
 func outage(err error) (reason, fix string) {
 	switch {
 	case notRunning(err):
-		return "the MCPScope service is not running", ". Start it with: " + startCommand()
+		fix = ". Start it with: " + startCommand()
+		if keys := oauth.FindDamage(""); keys.Err != nil && !keys.Hidden {
+			fix = ". It cannot start now. " + keys.Error()
+		}
+		return "the MCPScope service is not running", fix
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the MCPScope service does not answer", restartHint()
 	case cutOff(err):

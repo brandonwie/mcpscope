@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,14 +173,14 @@ func (s *sandbox) importSentry(global string) (backupID string) {
 			Headers: map[string]string{"X-Api-Key": sentryRef},
 		}
 		return store.WithWriteLock(func(w *oauth.Writer) error {
-			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", []string{global}, func() error { return nil }, func() error {
-				if err := w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1"); err != nil {
-					return err
-				}
-				if err := manifest.Save(s.path, m); err != nil {
-					return err
-				}
-				return os.WriteFile(global, []byte(`{"mcpServers": {}}`), 0o600)
+			pruned := []byte(`{"mcpServers": {}}`)
+			backupID, err = OnboardTransaction(s.state, s.path, w.Path(), "sha", m, map[string][]byte{global: pruned}, func() error { return nil }, func() error {
+				return inOrder(
+					func() error { return w.PutHeader(sentryRef, "https://mcp.sentry.dev/mcp", "key-1") },
+					func() error { return manifest.Save(s.path, m) },
+					func() error { return os.WriteFile(global, pruned, 0o600) },
+					func() error { return nil },
+				)
 			})
 			return err
 		})
@@ -215,6 +216,50 @@ func TestRestoreStopsAtABusyKeyStore(t *testing.T) {
 	s.same("after a restore that did not start", s.tree(s.home), before)
 }
 
+// A restore leaves a key store alone that nobody can read. The rest goes back, and the report says why and what
+// helps. When the user only may not write there, a chmod is enough, so nothing goes back before that.
+func TestRestoreWithADamagedKeyStore(t *testing.T) {
+	const noRight = "MCPScope may not write into its key store in ~/.mcpscope/vault. Give your user the right to do that: chmod -R u+rwX ~/.mcpscope/vault/"
+	for name, prepare := range map[string]func(s *sandbox, global string) (id string){
+		"an import": func(s *sandbox, global string) string { return s.importSentry(global) },
+		"a removal": func(s *sandbox, global string) string { s.importSentry(global); return s.remove("sentry").BackupID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			global := s.at(".claude.json")
+			s.write(global, `{"mcpServers": {`+notionEntry+`}}`)
+			id := prepare(s, global)
+			vault := manifest.VaultDir(s.state)
+
+			if os.Geteuid() != 0 { // root may write everywhere
+				before := s.tree(s.home)
+				s.must(os.Chmod(vault, 0o500))
+				rep, err := RestoreBackup(s.state, id)
+				s.must(os.Chmod(vault, 0o700))
+				if err == nil || !strings.HasSuffix(err.Error(), ": "+noRight) {
+					t.Errorf("%+v %v", rep, err)
+				}
+				s.same("after a refused restore", s.tree(s.home), before)
+			}
+
+			key := filepath.Join(vault, "vault.key")
+			s.must(os.WriteFile(key, []byte("made up"), 0o600))
+			store := s.read(filepath.Join(vault, "tokens.enc"))
+			if want, skipped := "MCPScope cannot read its key store, so all keys stay in it: The key store in ~/.mcpscope/vault is damaged, or the key beside it is another one. Put back a copy of it if you have one. "+
+				"If not, move it away, restart the service, and sign in to your servers again: mv ~/.mcpscope/vault ~/.mcpscope/vault-damaged", s.takeBack(id).Skipped; !slices.Contains(skipped, want) {
+				t.Errorf("the restore says %q", skipped)
+			}
+			if _, back := s.settings().Servers["sentry"]; back != (name == "a removal") {
+				t.Errorf("after the restore, sentry is there: %v", back)
+			}
+			if s.read(key) != "made up" || s.read(filepath.Join(vault, "tokens.enc")) != store {
+				t.Error("the restore wrote into a store that nobody can read")
+			}
+		})
+	}
+}
+
 // A restore that stops in the middle left a mix of old and new files.
 func TestRestoreIsAllOrNothing(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -237,7 +282,7 @@ func TestRestoreIsAllOrNothing(t *testing.T) {
 		t.Fatal("the restore could not write a file, and said nothing")
 	}
 	s.same("after a restore that failed", s.tree(s.home), before)
-	if !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "~/web-app/.codex/config.toml") {
+	if !strings.Contains(err.Error(), "rolled back") || strings.Count(err.Error(), "~/web-app/.codex/config.toml") != 1 {
 		t.Errorf("the error does not say what happened: %v", err)
 	}
 
@@ -375,4 +420,38 @@ func TestRestoreLeavesWhatIsBehindALinkAlone(t *testing.T) {
 	}
 	s.restore(rep.UndoBackupID)
 	s.same("after the undo", s.work(), before)
+}
+
+// Version 0.2 kept its settings in another folder. A restore of its backup after the move changed that old
+// file, which nothing reads any more, and took the config files away from a repository that stayed connected.
+func TestRestoreRefusesABackupOfVersion02(t *testing.T) {
+	s := newSandbox(t)
+	web := s.newRepo("web-app")
+	old := catalog("notion")
+	old.Repos["web-app"] = manifest.RepoConfig{Path: web, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}}}
+	s.must(manifest.Save(manifest.LegacyManifestPath(), old))
+	id, mine := "20250101-000000-web-app-0badc0de", `{"mcpServers": {`+postgresEntry+`}}`
+	bundle := filepath.Join(manifest.LegacyStateDir(), "backups", id)
+	s.write(filepath.Join(bundle, "objects", digest([]byte(mine))), mine)
+	s.must(saveReceipt(bundle, &BackupRecord{
+		SchemaVersion: 1, ID: id, CreatedAt: "2025-01-01T00:00:00Z", RepoSlug: "web-app", RepoPath: web, ManifestPath: manifest.LegacyManifestPath(),
+		Items: []BackedUpItem{
+			{Kind: "manifest", OriginalPath: manifest.LegacyManifestPath(), EntryType: "absent"},
+			{Kind: "repo_stub", Vendor: "claude", OriginalPath: filepath.Join(web, ".mcp.json"), EntryType: "file", Mode: 0o644, SHA256: digest([]byte(mine)), SnapshotRel: "objects/" + digest([]byte(mine))},
+		},
+	}))
+	_, err := MigrateHome(s.path, false)
+	s.must(err)
+	before := s.tree(s.home)
+	for name, restore := range map[string]func(state, id string) (*RestoreReport, error){"Restore": Restore, "Undo": Undo} {
+		rep, err := restore(s.state, id)
+		s.mentions(err, "nothing was restored", "version 0.2", "~/.mcpscope/backups/"+id)
+		s.same("after "+name, s.tree(s.home), before)
+		if rep != nil || s.backup(id).RestoredAt != "" {
+			t.Errorf("%+v", rep)
+		}
+	}
+	if deleted, err := DeleteBackups(s.state, []string{id}); err != nil || len(deleted) != 1 {
+		t.Errorf("%v %v", deleted, err)
+	}
 }

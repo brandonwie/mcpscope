@@ -2,12 +2,14 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/onboard"
@@ -104,6 +106,28 @@ func TestAddAKeyWithoutAKeyStore(t *testing.T) {
 	refuses(t, "add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin", "MCPScope cannot open its encrypted key store, so nothing changed: ")
 	if readFile(t, path) != before {
 		t.Error("the settings changed")
+	}
+}
+
+// When a person renames a server in the settings, its key keeps the old name. A new server with that name does not put
+// the key of another account in its place.
+func TestAddLeavesTheKeyOfARenamedServerAlone(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	const url = "https://figma.example.com/mcp"
+	m, ref := readManifest(t, path), onboard.HeaderRef("figma", "X-Api-Key")
+	m.Servers["figma-eu"] = manifest.ServerConfig{Transport: "http", URL: url, AuthTier: "vaulted_header", Headers: map[string]string{"X-Api-Key": ref}}
+	if err := errors.Join(manifest.Save(path, m), keyStore(t, home).PutHeader(ref, url, "private-value")); err != nil {
+		t.Fatal(err)
+	}
+	input(t, "another-value\n")
+	refuses(t, "add figma "+url+" --key-header X-Api-Key --value-stdin", "the name figma is taken, because the key of figma-eu is stored under it. Choose another one")
+	input(t, "another-value\n")
+	succeeds(t, "add figma-us "+url+" --key-header X-Api-Key --value-stdin", "Added figma-us")
+	input(t, "another-value\n")
+	succeeds(t, "add figma https://figma.example.org/mcp --key-header X-Api-Key --value-stdin", "Added figma") // each address has its own key
+	if key, _ := keyStore(t, home).GetHeader(ref, url); key != "private-value" {
+		t.Errorf("figma-eu has the key %q now", key)
 	}
 }
 
@@ -205,12 +229,148 @@ func TestAddRefuses(t *testing.T) {
 // The service remembers a pause by the name of the server.
 func TestAddAServerWithThePauseOfAnOldOne(t *testing.T) {
 	home := testHome(t)
-	saveFixture(t, home)
+	path := saveFixture(t, home)
 	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true,"docs":true}`)
-	succeeds(t, "add figma https://figma.example.com/mcp", "It is paused, as an earlier server with this name was. Allow it with: mcpscope resume figma")
+	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
 	service := &serviceState{}
 	fakeService(t, home, service.ServeHTTP)
-	if out := succeeds(t, "add docs https://docs.example.com/mcp"); strings.Contains(out, "paused") || !slices.Contains(service.calls, "/api/v1/servers/docs/enable ") {
-		t.Errorf("the service got %q, and add said:\n%s", service.calls, out)
+	for _, settings := range []string{"there", "gone"} {
+		if settings == "gone" { // somebody starts again, and the service runs on
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		service.calls = nil
+		if out := succeeds(t, "add docs https://docs.example.com/mcp"); strings.Contains(out, "paused") || !slices.Contains(service.calls, "/api/v1/servers/docs/enable ") {
+			t.Errorf("the settings are %s: the service got %q, and add said:\n%s", settings, service.calls, out)
+		}
+		succeeds(t, "remove docs")
+	}
+}
+
+// stillPaused is about figma. Without the service, nobody knows whose pause it is.
+const stillPaused = "It is paused, because MCPScope remembers a pause for this name. Allow it with: mcpscope resume figma"
+
+// The service can use other settings, such as while somebody tries something with a second file. A server that has the
+// name of the new one there is alive, and it keeps its pause.
+func TestAddLeavesThePauseOfOtherSettingsAlone(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	setPatience(t, 50*time.Millisecond)
+	realService(t, home)
+	const line = "add figma https://figma.example.com/mcp"
+	succeeds(t, line)
+	succeeds(t, "pause figma")
+	second := func(name string) string { return filepath.Join(home, name, "manifest.json") }
+	if err := manifest.Save(second("there"), newManifest()); err != nil {
+		t.Fatal(err)
+	}
+	for name, flags := range map[string]string{
+		"a new file":                " --manifest " + second("new"),
+		"a file":                    " --manifest " + second("there"),
+		"a file from a script":      "",
+		"a state folder of its own": " --manifest " + second("apart") + " --state-dir " + filepath.Join(home, "apart"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if flags == "" {
+				t.Setenv("MCPSCOPE_MANIFEST", second("script"))
+			}
+			if out := succeeds(t, line+flags, "Added figma"); strings.Contains(out, "paused") {
+				t.Errorf("add speaks about the pause of the other server:\n%s", out)
+			}
+			if pauses := strings.Join(strings.Fields(readFile(t, filepath.Join(home, "state", "kills.json"))), ""); pauses != `{"figma":true}` {
+				t.Errorf("the pauses are %s", pauses)
+			}
+		})
+	}
+}
+
+// A service that hangs would end the pause when it goes on, after add said that the server is paused. While add keeps
+// everybody else from the settings, it asks only for the one answer that a service always has at once.
+func TestAddAsksNothingOfAServiceThatHangs(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true}`)
+	setPatience(t, 50*time.Millisecond)
+	fakeService(t, home, func(_ http.ResponseWriter, r *http.Request) {
+		m, err := manifest.Load(path)
+		if err != nil || strings.HasSuffix(r.URL.Path, "/enable") || m.Servers["figma"].URL == "" && r.URL.Path != "/healthz" {
+			t.Errorf("the service got %s (%v)", r.URL.Path, err)
+		}
+		<-r.Context().Done() // until add gives up
+	})
+	succeeds(t, "add figma https://figma.example.com/mcp", stillPaused)
+}
+
+// Everybody can pause the new server from the moment that the settings have it. So add ends an old pause before
+// that, and it leaves a newer one alone.
+func TestAddLeavesANewerPauseAlone(t *testing.T) {
+	for _, line := range []string{"add figma https://figma.example.com/mcp", "add figma https://figma.example.com/mcp --key-header X-Api-Key --value-stdin"} {
+		for old, want := range map[string][]string{
+			`{}`:             {"/api/v1/reload "},
+			`{"figma":true}`: {"/api/v1/servers/figma/enable ", "/api/v1/reload "},
+		} {
+			home := testHome(t)
+			path, pauses := saveFixture(t, home), filepath.Join(home, "state", "kills.json")
+			writeFile(t, pauses, old)
+			input(t, "private-value\n")
+			service := &serviceState{}
+			fakeService(t, home, func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				switch r.URL.Path {
+				case "/api/v1/servers/figma/enable":
+					if m, err := manifest.Load(path); err != nil || m.Servers["figma"].URL != "" {
+						t.Errorf("the settings have the new server before the old pause ends (%v)", err)
+					}
+					err = os.WriteFile(pauses, []byte(`{}`), 0o600)
+				case "/api/v1/reload": // the app sees the new server, and somebody pauses it
+					err = os.WriteFile(pauses, []byte(`{"figma":true}`), 0o600)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				service.ServeHTTP(w, r)
+			})
+			out := succeeds(t, line, "Added figma")
+			if !slices.Equal(service.calls, want) || strings.Contains(out, "paused") {
+				t.Errorf("%s with the pauses %s: the service got %q, and add said:\n%s", line, old, service.calls, out)
+			}
+			if got := readFile(t, pauses); got != `{"figma":true}` {
+				t.Errorf("%s with the pauses %s: the newer pause is gone: %s", line, old, got)
+			}
+		}
+	}
+}
+
+// The service ends the pause of a server that it does not have any more.
+func TestAddEndsAnOldPauseInTheService(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	pauses := filepath.Join(home, "state", "kills.json")
+	writeFile(t, pauses, `{"figma":true}`)
+	realService(t, home)
+	if out := succeeds(t, "add figma https://figma.example.com/mcp"); strings.Contains(out, "paused") {
+		t.Errorf("the new server is paused:\n%s", out)
+	}
+	if got := strings.TrimSpace(readFile(t, pauses)); got != "{}" {
+		t.Errorf("the pauses are %s", got)
+	}
+}
+
+// When the server cannot come after all, its old pause is gone, and only a person knows if that one still counts.
+func TestAddThatCannotSaveNamesAnOldPause(t *testing.T) {
+	home := testHome(t)
+	folder := linkSettings(t, saveFixture(t, home))
+	writeFile(t, filepath.Join(home, "state", "kills.json"), `{"figma":true}`)
+	readOnly(t, folder)
+	const line, gone = "add figma https://figma.example.com/mcp", "The pause of an earlier server named figma is gone now. If you bring that server back, pause it again with: mcpscope pause figma"
+	if _, err := captureRun(t, strings.Fields(line)...); err == nil || strings.Contains(err.Error(), gone) {
+		t.Errorf("without the service the pause stays, but add said: %v", err)
+	}
+	service := &serviceState{}
+	fakeService(t, home, service.ServeHTTP)
+	refuses(t, line, "dotfiles", gone)
+	if !slices.Equal(service.calls, []string{"/api/v1/servers/figma/enable "}) {
+		t.Errorf("the service got %q", service.calls)
 	}
 }

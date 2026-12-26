@@ -57,15 +57,17 @@ func TestConnectNamesTheSettingsThatGo(t *testing.T) {
 	const claude = "MCPScope does not keep timeout of notion in ~/web-app/.mcp.json."
 	const codex = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/web-app/.codex/config.toml."
 	const global = "MCPScope does not keep enabled_tools and tool_timeout_sec of notion in ~/.codex/config.toml."
+	const hides = "~/web-app: from now on Git can replace or delete ~/web-app/.mcp.json without a question, because MCPScope hides that file from it. Your servers in it would go into a backup."
+	const hidesBoth = "~/web-app: from now on Git can replace or delete ~/web-app/.mcp.json and ~/web-app/.codex/config.toml without a question, because MCPScope hides these files from it. Your servers in them would go into a backup."
 	prune := func(o *AdoptOptions) { o.PruneGlobal, o.Confirm = true, []string{"prune"} }
 	agents := func(names ...string) func(*AdoptOptions) { return func(o *AdoptOptions) { o.Vendors = names } }
 	for _, c := range []struct {
 		change func(*AdoptOptions)
 		want   []string
 	}{
-		{agents("claude"), []string{claude}},
-		{agents("claude", "codex"), []string{claude, codex}},
-		{prune, []string{claude, codex, global}},
+		{agents("claude"), []string{claude, hides}},
+		{agents("claude", "codex"), []string{claude, codex, hidesBoth}},
+		{prune, []string{claude, codex, global, hidesBoth}},
 	} {
 		for _, mode := range []func(*AdoptOptions){dryRun, func(o *AdoptOptions) {}} {
 			rep := s.connect(web, takeover, c.change, mode)
@@ -466,6 +468,45 @@ func TestPruneRemovesExactlyWhatItNames(t *testing.T) {
 	s.same("Cursor and VS Code", s.tree(filepath.Dir(cursor), filepath.Dir(vscode)), untouched)
 }
 
+// A global config that MCPScope may not read or cannot edit ended with "permission denied" or "cannot edit inline or
+// dotted mcp_servers", without a way on.
+func TestPruneNamesAFileThatItCannotChange(t *testing.T) {
+	prune := func(o *AdoptOptions) { o.PruneGlobal = true }
+	for _, c := range []struct {
+		rel, text      string
+		mode           os.FileMode
+		reason, repair string
+	}{
+		{".codex/config.toml", "[mcp_servers.notion]\nurl = \"https://mcp.notion.com/mcp\"\n", 0, "MCPScope may not read this file", "chmod u+rw ~/.codex/config.toml"},
+		{".codex/config.toml", "mcp_servers = { notion = { url = \"https://mcp.notion.com/mcp\" } }\n", 0o600, "Write each server below its own line [mcp_servers.<name>], because MCPScope cannot edit another form (cannot edit inline or dotted mcp_servers)", ""},
+		{".gemini/config/mcp_config.json", "{\n  // mine\n  \"mcpServers\": {\"notion\": {\"serverUrl\": \"https://mcp.notion.com/mcp\"}}\n}\n", 0o600, "it has a mistake (line 2: a comment is not allowed in this file)", ""},
+	} {
+		if c.mode == 0 && os.Geteuid() == 0 {
+			continue // root can read everything
+		}
+		s := newSandbox(t)
+		s.save(catalog("notion"))
+		web, path := s.newRepo("web-app"), s.at(c.rel)
+		s.write(path, c.text)
+		s.must(os.Chmod(path, c.mode))
+		for _, change := range []func(*AdoptOptions){dryRun, func(*AdoptOptions) {}} {
+			rep, err := Adopt(s.options(web, with("notion"), prune, change))
+			s.mentions(err, "MCPScope may not change this file:\n  ~/"+c.rel+": "+c.reason+".", c.repair, "\nOr connect without --prune-global")
+			if rep == nil || len(rep.BlockedFiles) != 1 || rep.BlockedFiles[0].Path != path || rep.BlockedFiles[0].Reason != c.reason || rep.BlockedFiles[0].Repair != c.repair {
+				t.Errorf("%s: %+v", c.rel, rep)
+			}
+		}
+		if _, connected := s.settings().Repos["web-app"]; connected {
+			t.Errorf("%s: something changed", c.rel)
+		}
+		s.connect(web, with("notion"))
+		s.must(os.Chmod(path, 0o600))
+		if got := s.read(path); got != c.text {
+			t.Errorf("%s changed: %s", c.rel, got)
+		}
+	}
+}
+
 // The question said that only repositories that are not connected lose the servers. A connected one
 // without them loses them as well.
 func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {
@@ -492,6 +533,29 @@ func TestPruneSaysWhoLosesTheServersToo(t *testing.T) {
 	s.write(filepath.Join(s.home, ".claude.json"), `{"mcpServers": {`+notionEntry+`, `+linearEntry+`}}`)
 	if got := question("notion", "linear"); !strings.HasSuffix(got, "Not all of them are on in api-server, docs-site and mobile-app.") {
 		t.Error(got)
+	}
+}
+
+// Claude Code can have a server for this folder in its own settings. When MCPScope writes there, it takes the
+// place of that one. Only the dry run named it.
+func TestPruneNamesTheServerThatMCPScopeReplaces(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web := s.newRepo("web-app")
+	s.write(filepath.Join(web, ".mcp.json"), "{}")
+	s.git(web, "add", ".mcp.json")
+	claude := filepath.Join(s.home, ".claude.json")
+	s.write(claude, `{"projects": {"`+web+`": {"mcpServers": {`+notionEntry+`, `+linearEntry+`}}}}`)
+	change := func(o *AdoptOptions) { o.ClaudeLocalFallback, o.PruneGlobal, o.Confirm = true, true, []string{"prune"} }
+	want := []string{claude + "#project:linear", claude + "#project:notion"}
+	if plan := s.connect(web, with("notion", "linear"), takeover, change, dryRun); !slices.Equal(plan.PrunedGlobal, want) {
+		t.Errorf("the plan: %q", plan.PrunedGlobal)
+	}
+	if rep := s.connect(web, with("notion", "linear"), takeover, change); !slices.Equal(rep.PrunedGlobal, want) {
+		t.Errorf("the change: %q", rep.PrunedGlobal)
+	}
+	if text := s.read(claude); strings.Contains(text, "https://mcp.notion.com") || strings.Contains(text, "https://mcp.linear.app") || !strings.Contains(text, "/s/notion") {
+		t.Errorf("the settings: %s", text)
 	}
 }
 
@@ -552,6 +616,67 @@ func TestAWorktreeOnItsOwnChangesNothingOutside(t *testing.T) {
 	s.same("the worktree on its own", s.tree(login), own)
 	if text := s.read(filepath.Join(search, ".mcp.json")); !strings.Contains(text, "/web-app/") {
 		t.Errorf("the other worktree does not belong to the main folder: %s", text)
+	}
+}
+
+// A bare repository has no main folder, so the first connected worktree keeps the others too. The second one did
+// the same without a question, and from then on both wrote into every other worktree.
+func TestASecondWorktreeOfABareRepository(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion", "linear"))
+	web, bare := s.newRepo("web-app"), s.at("bare")
+	s.git(web, "clone", "-q", "--bare", web, filepath.Join(bare, ".git"))
+	first, login, fix := s.worktree(bare, "bare/first"), s.worktree(bare, "bare/login"), s.worktree(bare, "bare/fix")
+	s.connect(first, with("notion"))
+	before, kept := s.tree(s.home), s.tree(first, fix)
+
+	_, err := Adopt(s.options(login))
+	s.mentions(err, "login is a worktree of first, and MCPScope already keeps its config files up to date", "--confirm worktree")
+	if !errors.Is(err, ErrNeedsConfirmation) {
+		t.Errorf("wrong error: %v", err)
+	}
+	id := s.connect(login, with("linear"), func(o *AdoptOptions) { o.Confirm = []string{"worktree"} }).BackupID
+	s.update()
+	s.same("the other folders", s.tree(first, fix), kept)
+	if got := s.settings().Repos["login"]; got.Worktrees != "none" || !slices.Equal(sortedKeys(got.Servers), []string{"linear", "notion"}) {
+		t.Errorf("%+v", got) // it starts with the switches of the first one
+	}
+	// The folder around them is no worktree, so there is nothing to ask. It keeps only its own files too.
+	if f, err := CheckFolder(s.settings(), s.state, bare, "", false); err != nil || f.Risk != nil || !f.Alone {
+		t.Errorf("%+v %v", f, err)
+	}
+
+	if rep := s.disconnect("login", true); !rep.Cleaned || rep.WorktreeOf != "first" {
+		t.Errorf("%+v", rep)
+	}
+	s.same("the worktree belongs to the first one again", s.tree(login), treeBelow(before, login))
+	s.restore(s.last().ID)
+	s.restore(id)
+	s.same("after the restores", s.tree(s.home), before)
+}
+
+// MCPScope still knew what the main folder had written into a worktree before that one got an entry of its own. A
+// change of the main folder put these files into its backup, and the restore told the worktree that they were its own.
+func TestAWorktreeKnowsOnlyItsOwnFiles(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	login := s.worktree(web, "web-app-login")
+	s.connect(web, with("notion"))
+	s.connect(login, func(o *AdoptOptions) { o.Vendors, o.Confirm = []string{"codex"}, []string{"worktree"} })
+	record := s.at(".mcpscope/state/receipts/web-app-login.json")
+	before, files := s.read(record), s.tree(login)
+
+	rep := s.connect(web, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex"} })
+	for _, item := range s.backup(rep.BackupID).Items {
+		if strings.HasPrefix(item.OriginalPath, login+"/") {
+			t.Errorf("the backup of the main folder has %s", item.OriginalPath)
+		}
+	}
+	s.restore(s.restore(rep.BackupID).UndoBackupID)
+	s.same("the worktree", s.tree(login), files)
+	if now := s.read(record); now != before {
+		t.Errorf("MCPScope remembers\n%s\nand before that\n%s", now, before)
 	}
 }
 

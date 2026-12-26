@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 
@@ -59,11 +60,16 @@ func setupRender(fs *flag.FlagSet) action {
 	}
 }
 
+// outdated says what is true when the settings changed and a config file could not follow.
+func outdated(err error) error {
+	return fmt.Errorf("the settings changed, but not every config file did: %w. Try the rest again with: mcpscope render", err)
+}
+
 func refused(a renderer.Action) bool { return strings.HasPrefix(a.Status, "refused") }
 
 var renderWords = map[string]string{
 	"updated": "updated", "would_update": "would change", "drift": "out of date", "removed": "removed",
-	"skipped_missing": "folder is missing",
+	"skipped_missing": "folder is missing", "kept": "stays", "replaced_link": "link is gone",
 }
 
 func printRender(p *term.Printer, rep *renderer.Report) {
@@ -74,7 +80,7 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 			same++
 			continue
 		}
-		if refused(a) { // the error names it, with the reason
+		if refused(a) || a.IsNews() { // the error names the one with the reason, and a note below has the other
 			continue
 		}
 		rows = append(rows, []string{renderWords[a.Status], a.Repo, agentName(a.Vendor), tilde(a.Path), a.Detail})
@@ -85,5 +91,12 @@ func printRender(p *term.Printer, rep *renderer.Report) {
 		p.Printf("No connected repository has config files to write. Connect one with: mcpscope adopt <folder>\n")
 	case same > 0:
 		p.Printf("%s up to date.\n", count(same, "config file is", "config files are"))
+	}
+	sayNotes(rep.News())
+}
+
+func sayNotes(notes []string) {
+	for _, note := range notes {
+		say("  note: %s\n", note)
 	}
 }

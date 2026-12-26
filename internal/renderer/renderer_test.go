@@ -327,6 +327,7 @@ func TestPhysicalAttachmentsOwnershipAndFallback(t *testing.T) {
 	}
 	codex := filepath.Join(repo, ".codex/config.toml")
 	keep := filepath.Join(repo, ".codex/skills/keep.md")
+	keeps(t) // Git shares .mcp.json later
 	original := `# root
 model = "local"
 instructions = """
@@ -530,15 +531,15 @@ func TestTakeoverReplacesB3SymlinksAndPlugin(t *testing.T) {
 	}
 	checkAGY("re-render")
 
-	// A plugin that cannot be read must stop takeover and stay in place.
+	// A plugin that cannot be read must stay in place.
 	if err := os.MkdirAll(b3Agy, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(b3Agy, "mcp_config.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Render(m, Options{StateDir: state, Takeover: true}); err == nil {
-		t.Fatal("expected takeover to fail on an unreadable B3 plugin")
+	if rep, err := Render(m, Options{StateDir: state, Takeover: true}); err != nil || !rep.Refused {
+		t.Fatalf("expected takeover to refuse an unreadable B3 plugin, got %+v err=%v", rep, err)
 	}
 	if _, err := os.Lstat(filepath.Join(b3Agy, "mcp_config.json")); err != nil {
 		t.Fatalf("unreadable plugin was removed: %v", err)

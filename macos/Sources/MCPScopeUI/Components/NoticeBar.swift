@@ -20,7 +20,9 @@ private struct NoticeBar: View {
                     if notice.kind == .error || notice.namesRepair {
                         Button("Copy") { Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n")) }
                     }
-                    if notice.backupID != nil { Button("Undo…") { store.askToUndo(notice) } }
+                    if let id = notice.backupID {
+                        Button("Undo…") { store.askToUndo(notice) }.disabled(store.isPending(.backup(id)))
+                    }
                     if let repo = notice.review.flatMap(store.repo) {
                         Button("Review…") {
                             store.dismiss(notice)

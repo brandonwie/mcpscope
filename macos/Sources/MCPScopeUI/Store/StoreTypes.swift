@@ -37,6 +37,8 @@ public enum PendingItem: Hashable, Sendable {
     case server(String)
     /// A connected repo by its slug, or a found one by its folder path.
     case repo(String)
+    /// Whether Codex uses the settings of the repo with this slug.
+    case codexTrust(String)
     case backup(String)
     case global(Job)
 
@@ -86,12 +88,15 @@ public struct Confirmation: Identifiable {
     public let id = UUID()
     public let title: String
     public let message: String
-    /// The exact command that MCPScope will run on this Mac, when the question is about one.
-    /// Show it in a fixed-width font.
+    /// What the user gives a permission for: the exact command that MCPScope will run on this Mac, or the folder that Codex
+    /// will trust. Show it in a fixed-width font. Return must not say yes to such a question.
     public let command: String?
     /// The title of the button that accepts. The other button is always Cancel.
     public let button: String
     public let isDestructive: Bool
+    /// The question comes once more, because another program has changed what it is about. Return can still be down from the last
+    /// answer, and must not give this one.
+    public let hasNews: Bool
     /// What the question is about, for a view that shows it next to that item.
     public let item: PendingItem?
     let action: @MainActor () -> Void

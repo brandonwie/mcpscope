@@ -118,6 +118,12 @@ public final class AppStore {
     /// Cancel, and calls `accept(_:)` or `cancelConfirmation()`. There is never more than one.
     public internal(set) var confirmation: Confirmation?
     @ObservationIgnored var acceptedConfirmation: Confirmation.ID?
+    /// Questions that came while another one was open.
+    @ObservationIgnored var waitingQuestions: [Confirmation] = []
+    /// The question that the window draws. It says so itself, because it needs a moment longer than `confirmation` to let one go.
+    @ObservationIgnored package var drawnQuestion: Confirmation.ID? {
+        didSet { askNext() }
+    }
     /// Where the main window is. Set it to move inside the window. `show(_:)` also opens the window.
     /// It is never `.settings`, because the settings have their own window.
     public var route: Route {
@@ -155,7 +161,7 @@ public final class AppStore {
     /// Switches that show their new position before the CLI has answered, oldest first.
     @ObservationIgnored private var edits: [(id: Int, apply: Edit)] = []
     private var pending: [PendingItem: Int] = [:]
-    var signIns: Set<String> = []
+    var signIns: [String: OpenSignIn] = [:]
     @ObservationIgnored var signInTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var visible: Set<Surface> = []
 
@@ -256,7 +262,7 @@ public final class AppStore {
     /// counts as cancelled.
     public func surfaceDisappeared(_ surface: Surface) {
         visible.remove(surface)
-        if surface == .window { confirmation = nil }
+        if surface == .window { (waitingQuestions, confirmation, drawnQuestion) = ([], nil, nil) }
     }
 
     /// Reads the state again because the user asked for it. `isPending(.global(.refresh))` is true
@@ -378,11 +384,11 @@ extension AppStore {
         return lastID
     }
 
-    private func begin(_ item: PendingItem) {
+    func begin(_ item: PendingItem) {
         pending[item, default: 0] += 1
     }
 
-    private func end(_ item: PendingItem) {
+    func end(_ item: PendingItem) {
         guard let count = pending[item] else { return }
         pending[item] = count > 1 ? count - 1 : nil
     }
@@ -529,7 +535,10 @@ extension AppStore {
         noticeStart(of: fresh)
         confirmed.snapshot = fresh
         publish()
-        removeErrors(aboutSolved: before.filter { old in !fresh.attention.contains { $0.id == old.id } })
+        let solved = before.filter { old in !fresh.attention.contains { $0.id == old.id } }
+        removeErrors(aboutSolved: solved)
+        // The user can also say yes in Codex itself. A click in this app reads the rest again by itself.
+        readAgainAboutCodex(in: solved.compactMap(\.ignoredByCodex).filter { !isPending(.codexTrust($0)) })
         finishSignIns()
         lookForImportsOnFirstRun()
     }

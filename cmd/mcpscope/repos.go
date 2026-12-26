@@ -337,9 +337,7 @@ func (r *newRepo) print() {
 	for _, reason := range reasons {
 		say("  %s.\n", reason)
 	}
-	for _, note := range r.notes {
-		say("  note: %s\n", note)
-	}
+	sayNotes(r.notes)
 	if len(r.left) > 0 {
 		say(notAsBefore)
 		sayLeft(r.left)
@@ -391,6 +389,11 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 			}
 		}
 		r.after = m
+		gone, err := migrate.GoneSinceStop(stateDir, path, r.dir)
+		if err != nil {
+			return err
+		}
+		r.notes = append(r.notes, gone...)
 		r.backup, err = migrate.SaveRepo(stateDir, path, m, r.slug, agents, func() (err error) {
 			if rendered, err = r.write(m); err == nil && rendered.Refused { // somebody changed a file just now
 				err = rendered.RefusedError()
@@ -399,6 +402,8 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		})
 		if err != nil {
 			rendered = nil // the files are as they were
+		} else if rendered != nil {
+			r.notes = append(r.notes, rendered.News()...)
 		}
 		return err
 	})
@@ -449,7 +454,7 @@ func (r *newRepo) check(m *manifest.Manifest) (f migrate.Folder, err error) {
 	if err := checkHome(r.dir); err != nil {
 		return f, err
 	}
-	f, err = migrate.CheckFolder(m, r.dir, r.slug, false)
+	f, err = migrate.CheckFolder(m, manifest.DefaultStateDir(), r.dir, r.slug, false)
 	here := shellPath(r.dir)
 	switch {
 	case errors.Is(err, migrate.ErrWrongFolder) && f.Use == "": // it is not in Git, and --shadow is not a flag of this command
@@ -473,7 +478,9 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 	if err != nil {
 		return err
 	}
-	r.slug = f.Name
+	if r.slug = f.Name; f.Note != "" {
+		r.notes = append(r.notes, f.Note)
+	}
 	repo := m.Repos[r.slug]
 	if repo.Vendors, err = chosenAgents(r.agents, repo.Vendors); err != nil {
 		return err
@@ -481,7 +488,7 @@ func (r *newRepo) apply(m *manifest.Manifest) error {
 	if !f.Known {
 		repo.Path = manifest.ContractHome(r.dir)
 	}
-	if f.Risk != nil { // a worktree on its own, so nothing outside of it changes
+	if f.Alone { // nothing outside of it changes
 		repo.Worktrees = "none"
 	} else if repo.Worktrees == "" {
 		repo.Worktrees = "auto"

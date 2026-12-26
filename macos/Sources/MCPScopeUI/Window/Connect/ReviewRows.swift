@@ -17,10 +17,12 @@ struct ReviewRows: View {
         Group {
             if let choiceNote { Text(choiceNote).fixedSize(horizontal: false, vertical: true) }
             state(review, isOpen: isOpen)
+            if let codex = store.rowAboutCodex(in: repo) { row(codex) }
             if isOpen, repo.audit != nil, repo.isInGit {
                 if !repo.options.readOnly, isOffered(review) { servers(review) }
-                if !repo.options.readOnly { agents(review) }
-                options(review)
+                // Connect goes on with the choices from the moment of the click.
+                if !repo.options.readOnly { agents(review).disabled(store.isPending(item)) }
+                options(review).disabled(store.isPending(item))
             }
             if !review.notes.isEmpty { notes(review.notes) }
             if isOpen, isOffered(review) { buttons(review) }
@@ -48,7 +50,7 @@ struct ReviewRows: View {
                     .accessibilityElement(children: .combine).accessibilityValue(review.text)
                 }
                 Spacer(minLength: Theme.gap)
-                if review.isBlocked || !isOpen { LateProgress(isActive: store.isPending(item)) }
+                if review.isBlocked || !isOpen { LateProgress(isActive: isBusy) }
                 if review.isBlocked {
                     if let title = review.leaveOutButton {
                         Button(title) { change { for agent in review.agentsInTheWay { $0.setAgent(agent, on: false) } } }
@@ -60,6 +62,24 @@ struct ReviewRows: View {
                 if !isOpen || !isOffered(review) { openButton(review).buttonStyle(.borderedProminent) }
             }
             if !isListed { text.padding(.leading, review.glyph == nil ? 0 : glyphWidth + Theme.gap).accessibilityHidden(true) }
+        }
+    }
+
+    /// Something about the connected repository, in the words of its page and with the same button.
+    private func row(_ item: AttentionItem) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
+                GlyphView(glyph: .note, size: 15).frame(width: glyphWidth)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title)
+                    Text(item.detail).font(.detail).foregroundStyle(.detail)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Theme.gap)
+            LateProgress(isActive: store.isFixing(item))
+            Button(item.buttonTitle) { store.fix(item) }.disabled(store.isFixing(item))
         }
     }
 
@@ -166,10 +186,10 @@ struct ReviewRows: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 16)
-            if !review.isBlocked { LateProgress(isActive: store.isPending(item)) }
+            if !review.isBlocked { LateProgress(isActive: isBusy) }
             openButton(review).prominent(!review.isWorthwhile)
             if let title = review.button {
-                Button(title) { connect() }.prominent(review.isWorthwhile).disabled(store.isPending(item))
+                Button(title) { connect() }.prominent(review.isWorthwhile).disabled(isBusy)
             }
         }
         .padding(.vertical, 2)
@@ -182,6 +202,7 @@ struct ReviewRows: View {
     }
 
     private var item: PendingItem { .repo(repo.root) }
+    private var isBusy: Bool { store.isPending(item) || repo.isBeingChecked }
     private var dataFolder: String { ((store.snapshot?.homeDir ?? "~/.mcpscope") as NSString).abbreviatingWithTildeInPath }
 }
 

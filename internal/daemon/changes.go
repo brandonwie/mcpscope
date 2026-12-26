@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -11,19 +12,21 @@ import (
 	"github.com/brandonwie/mcpscope/internal/failure"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
 // This file decides what counts as a change. Code that can move a value of
 // `mcpscope status --json` runs inside changeState or changeServer. Both compare what
-// status shows before and after, so an action without a visible effect stays silent. Two
-// things have their own comparison: handleCacheClear, and refreshFolders for the folders of
-// the repositories.
+// status shows before and after, so an action without a visible effect stays silent. Some
+// things have their own comparison: handleCacheClear, refreshFolders for the folders of the
+// repositories, tellUnwritten for their config files, and noteKey for the keys of their agents.
 //
 // Lock order: the lock of manifest.json, serverState.initMu, Daemon.reloadMu or
 // Daemon.folderMu, then Daemon.mu, then one of serverState.mu, sessionHub.mu, learned.mu,
-// listEvents.mu, the cache and the vault. eventHub.mu is always the last one, also after actMu: its
-// holder takes no other lock. A command can keep the lock of manifest.json for seconds, so nobody waits for it
-// with a lock of the daemon in hand.
+// listEvents.mu, the cache and the vault, which comes before the lock of a pending sign-in.
+// eventHub.mu is always the last one, also after actMu: its holder takes no other lock. A command
+// can keep the lock of manifest.json for seconds, so nobody waits for it with a lock of the daemon
+// in hand.
 
 // statusView holds the values of `mcpscope status --json` that this daemon can move.
 type statusView struct {
@@ -199,6 +202,12 @@ func (d *Daemon) runtimeLocked(id string) runtimeView {
 			}
 		}
 	}
+	for _, asked := range d.proxy.questions[st] {
+		// The request goes on, so it is no error yet.
+		if asked.now != nil && asked.now.late && !failure.Matters(v.lastError, v.connected, v.tools) {
+			v.lastError = context.DeadlineExceeded.Error()
+		}
+	}
 	v.connected = v.connected && !v.paused
 	return v
 }
@@ -226,6 +235,7 @@ func (d *Daemon) refresh() {
 	d.refreshAuth("")
 	d.refreshFolders()
 	d.ageRefusedCalls()
+	d.ageOldKeys()
 }
 
 // keepToken puts the file of the local token back when it is gone, and takes over a token that
@@ -287,8 +297,11 @@ func (d *Daemon) signOut(id string, srv manifest.ServerConfig) error {
 	} else {
 		err = d.oauth.Logout(id, srv.URL)
 	}
-	if err != nil || before.status == "none" {
-		return err
+	if err != nil {
+		return fmt.Errorf("MCPScope could not sign out of %s: %w", d.describe(id).Name, err)
+	}
+	if before.status == "none" {
+		return nil
 	}
 	d.forgetAnswer(id)
 	// The last look can be older than a sign-in that status has already shown. Then compare
@@ -323,6 +336,15 @@ func (d *Daemon) authOf(id string, srv manifest.ServerConfig) authView {
 		v.expires = expires.UnixNano()
 	}
 	return v
+}
+
+// account tells the accounts at srv apart, by the time of the sign-in or of the keys. A sign-in that gets
+// new tokens stays the same account.
+func (d *Daemon) account(id string, srv manifest.ServerConfig) int64 {
+	if rec, ok := d.oauth.Store.Get(id, srv.URL); ok && srv.EffectiveAuthTier() != "vaulted_header" {
+		return rec.Since().UnixNano()
+	}
+	return d.credentialStamp(id, srv)
 }
 
 // credentialStamp moves with every write of a credential that srv uses.
@@ -375,6 +397,12 @@ type repoFolder struct {
 	writing    bool          // the daemon writes config files there
 	heard      bool          // an event came that no look has followed yet
 	followed   bool          // follow runs
+
+	// See worktree_begin.go.
+	early     bool              // it was connected before the daemon started
+	beginning map[string]bool   // new worktrees that get their first files now
+	begun     []*renderer.Begun // what they got, until the receipts name it
+	left      bool              // Git gave up the folder of a worktree, and it is still there
 }
 
 // silent reports whether the folder has not answered for that long. It needs Daemon.folderMu.
@@ -419,7 +447,7 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	for path, f := range d.folders {
 		switch {
 		case wanted[path]:
-		case f.look == nil && !f.writing:
+		case f.look == nil && !f.writing && len(f.beginning)+len(f.begun) == 0:
 			delete(d.folders, path)
 			d.lists.forget(path)
 		default: // Somebody still waits for this folder.
@@ -429,13 +457,14 @@ func (d *Daemon) lookAtFolders() []chan struct{} {
 	var looks []chan struct{}
 	for path := range wanted {
 		if d.folders[path] == nil {
-			d.folders[path] = &repoFolder{}
+			d.folders[path] = &repoFolder{early: !d.looked, beginning: map[string]bool{}}
 		}
 		f := d.folders[path]
 		if look := d.lookLocked(path, f); !f.silent(folderWait) {
 			looks = append(looks, look)
 		}
 	}
+	d.looked = true
 	return looks
 }
 
@@ -461,8 +490,11 @@ func (d *Daemon) lookLocked(path string, f *repoFolder) chan struct{} {
 // lookOnce reports whether one more look has to follow.
 func (d *Daemon) lookOnce(path string, f *repoFolder) bool {
 	view := readFolder(path, func(folder string) bool { return d.lists.watch(path, folder) })
+	fresh, left := d.compare(path, f, view)
 	d.folderMu.Lock()
 	defer d.folderMu.Unlock()
+	d.beginLocked(path, f, fresh)
+	f.left = f.left || left
 	// The first look is no news for a client that waited for it, because the client read the
 	// folder after that. A client that did not wait can have read something older.
 	if view.shown != f.shown && (f.shown != "" || f.silent(folderWait)) {

@@ -274,8 +274,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 300 {
-			msg = msg[:300]
+		if len(msg) > 1000 { // the command that helps stands at the end
+			msg = msg[:1000]
 		}
 		return fmt.Errorf("daemon %s %s returned HTTP %d: %s", method, path, resp.StatusCode, msg)
 	}
@@ -476,6 +476,18 @@ func (c *Client) SyncCatalog(ctx context.Context, m *manifest.Manifest) (*SyncRe
 	return res, nil
 }
 
+// NameForAgents is the name that a server behind MCPScope has for an agent. A person can read it.
+func NameForAgents(server string) string { return server + " (MCPScope)" }
+
+// InfoForAgents is how such a server introduces itself in this version of the protocol.
+func InfoForAgents(server, protocol string) map[string]string {
+	info := map[string]string{"name": NameForAgents(server), "version": version.Version}
+	if protocol >= "2025-06-18" { // the first one that has a title
+		info["title"] = info["name"]
+	}
+	return info
+}
+
 // ProbeEndpointMCP sends a real Streamable HTTP MCP `initialize` + `tools/list` probe
 // directly over loopback TCP to the exact rendered endpoint URL (never via UDS).
 func ProbeEndpointMCP(ctx context.Context, endpointURL, localToken string) *MCPProbeResult {
@@ -547,7 +559,8 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 		"params": map[string]any{
 			"protocolVersion": "2025-11-25",
 			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "mcpscope-verify", "version": version.Version},
+			// Not mcpscope-verify: older versions say that, and the service gives them the older name.
+			"clientInfo": map[string]any{"name": "mcpscope", "version": version.Version},
 		},
 	})
 	if err != nil {
@@ -594,6 +607,7 @@ func probeEndpoint(ctx context.Context, endpointURL, localToken, server, worktre
 				return
 			}
 			req.Header.Set("Mcp-Session-Id", res.SessionID)
+			req.Header.Set("X-MCPScope-Cache", "bypass") // the service knows a check by it
 			if localToken != "" {
 				req.Header.Set("Authorization", "Bearer "+localToken)
 			}

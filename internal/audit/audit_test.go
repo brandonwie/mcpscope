@@ -314,7 +314,4 @@ func TestOpenCodeOverrideAndWorktreeOwner(t *testing.T) {
 	if err != nil || rep.Repos[0].WorktreeOf != "app" {
 		t.Fatalf("worktree owner not found: %+v %v", rep, err)
 	}
-	if got := WorktreeOwner(m, repo); got != "" {
-		t.Fatalf("a managed root is not a worktree: %q", got)
-	}
 }

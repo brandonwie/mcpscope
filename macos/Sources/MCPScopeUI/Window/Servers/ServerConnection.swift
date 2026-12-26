@@ -11,10 +11,7 @@ struct ServerConnection: View {
             VStack(alignment: .leading, spacing: 8) {
                 Fact("Type") { Text(store.kind(of: server)) }
                 if server.isRemote {
-                    if let url = server.url, !url.isEmpty {
-                        // Nearly every address starts with https, so the start tells nothing. Another one is a warning.
-                        Fact("Address", copies: url) { Text(url.hasPrefix("https://") ? String(url.dropFirst(8)) : url).lineLimit(4) }
-                    }
+                    if let url = server.url, !url.isEmpty { Fact("Address", copies: url) { Text(url.shortAddress).lineLimit(4) } }
                 } else {
                     // "Copy Command" in the menus copies a command of MCPScope.
                     Fact("Command", copies: server.commandPreview, as: "Start Command") {
@@ -72,4 +69,9 @@ private struct Fact<Value: View>: View {
         }
         .accessibilityElement(children: .contain)
     }
+}
+
+extension String {
+    /// Nearly every address starts with https, so the start tells nothing. Another one is a warning.
+    var shortAddress: String { hasPrefix("https://") ? String(dropFirst(8)) : self }
 }

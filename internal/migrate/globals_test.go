@@ -82,3 +82,23 @@ func TestARestoreBringsThePermissionsBack(t *testing.T) {
 		t.Errorf("%v %v: %s", fi, err, s.read(file))
 	}
 }
+
+// A server that a connect took out of a global config cannot come back into a folder, or through a link that leads
+// nowhere. The report called both a folder.
+func TestARestoreSaysWhyAGlobalConfigCannotChange(t *testing.T) {
+	for why, put := range map[string]func(path string) error{
+		"a folder is in its place":            func(path string) error { return os.Mkdir(path, 0o755) },
+		"it is a link to a file that is gone": func(path string) error { return os.Symlink("dotfiles/claude.json", path) },
+	} {
+		s := newSandbox(t)
+		s.save(catalog("linear"))
+		settings := filepath.Join(s.home, ".claude.json")
+		s.write(settings, `{"mcpServers": {`+linearEntry+`}}`)
+		id := s.connect(s.newRepo("web-app"), with("linear"), func(o *AdoptOptions) {
+			o.PruneGlobal, o.Confirm = true, []string{"prune"}
+		}).BackupID
+		s.must(os.Remove(settings))
+		s.must(put(settings))
+		s.says(s.restore(id), "~/.claude.json did not come back", why)
+	}
+}

@@ -29,19 +29,25 @@ type sharedJSON struct {
 	note      bool      // first is a comment that also goes into a file of the owner
 	removable bool      // a file that MCPScope made goes away when nothing else is left in it
 
-	link      bool           // the path is a link that the file replaces
-	linkedDir string         // the folder of the file is a link that a real one replaces
-	target    string         // where that link of the owner leads
-	whole     bool           // an old version wrote everything except passed
-	passed    map[string]any // see receipt.Passthrough
-	extra     map[string]any // entries of a plugin that this file replaces
-	effect    string         // what else goes away, for the report
+	link      bool                       // the path is a link that the file replaces
+	linkedDir string                     // the folder of the file is a link that a real one replaces
+	target    string                     // where that link of the owner leads
+	whole     bool                       // an old version wrote everything except passed
+	unknown   bool                       // MCPScope wrote into the file, and no receipt tells what
+	passed    map[string]json.RawMessage // see receipt.Passthrough
+	extra     map[string]json.RawMessage // entries of a plugin that this file replaces
+	effect    string                     // what else goes away, for the report
 }
 
 func (r *reconciler) reconcileShared(t sharedJSON, desired map[string]any) error {
+	return again(func() error { return r.editShared(t, desired) })
+}
+
+// again starts an edit from the new text when somebody else writes the file at the same time. Claude Code rewrites its
+// settings all day, and the service can give a new worktree its files while a command is there: see Begin.
+func again(edit func() error) error {
 	for try := 1; ; try++ {
-		// Claude Code rewrites its settings all day. Then the edit starts again from the new text.
-		if err := r.editShared(t, desired); !errors.Is(err, ErrFileChanged) || try == FileTries {
+		if err := edit(); !errors.Is(err, ErrFileChanged) || try == FileTries {
 			return err
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -72,6 +78,8 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		return r.leaveText(t, old, err.Error())
 	}
 	rec := r.files[t.key]
+	// Somebody copied the file, or the receipts are gone.
+	t.unknown = rec.SHA == "" && (traced(t.vendor, t.path, old) || r.forgot(t.vendor) && r.traces)
 	plan := r.planEntries(t, rec, old, names, entries, desired)
 	b3 := t.note && doc.writtenByB3(t.first[0])
 	switch {
@@ -105,7 +113,7 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		}
 		plan.others[name] = t.extra[name]
 	}
-	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || marked(t.vendor, t.path, old) || r.forgot(t.vendor) && len(plan.drop) > 0)
+	made := t.removable && old != nil && rec.Preimage == "" && (t.whole || rec.SHA != "" || t.unknown)
 	if r.clean && t.note && marked(t.vendor, t.path, doc.Bytes()) {
 		doc.Drop(nil, t.first[0])
 	} else if _, there := doc.member(doc.root().at, t.first[0]); t.note && (b3 && r.Takeover || !there && len(plan.set) > 0) {
@@ -128,14 +136,18 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 
 func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, plan entryPlan, desired map[string]any) error {
 	rec.Marker = t.marker
+	if !t.removable { // Claude Code's own settings, with the entries of many folders
+		rec.Folder = t.wt
+	}
 	rec.Servers = map[string]string{}
 	for name, value := range desired {
 		if !slices.Contains(plan.equal, name) {
 			rec.Servers[name] = entryHash(value)
 		}
 	}
-	if t.note {
-		rec.ByEntry, rec.Passthrough = true, plan.others
+	rec.ByEntry = t.note
+	if t.removable {
+		rec.Passthrough = plan.others
 	}
 	if len(desired) > 0 && t.removable {
 		if err := r.hide(t.wt, t.vendor); err != nil {
@@ -157,38 +169,41 @@ func (r *reconciler) applyShared(t sharedJSON, old, next []byte, rec receipt, pl
 	if len(desired) == 0 && !t.removable {
 		delete(r.files, t.key) // nothing of MCPScope is left in the settings
 	}
+	if len(plan.unsure) > 0 {
+		_ = r.action(t.vendor, t.path, "kept", "kept "+entryList(plan.unsure)+", because nothing tells whether MCPScope wrote "+itOrThem(plan.unsure))
+	}
 	return r.reportLink(t.vendor, t.path, rec.Link)
 }
 
 // leaveText refuses a file that MCPScope cannot edit. While cleaning it does so only when
 // entries of MCPScope stay there.
 func (r *reconciler) leaveText(t sharedJSON, text []byte, reason string) error {
-	repair := r.withoutCommand(t.vendor)
 	if r.clean {
 		if !ownText.Match(text) {
 			return nil
 		}
-		reason, repair = reason+", so the entries of MCPScope stay in it", ""
+		reason += ", so the entries of MCPScope stay in it"
 	}
 	status := "refused_foreign"
 	if r.files[t.key].SHA != "" { // it was a file that MCPScope could edit
 		status = "refused_drift"
 	}
-	return r.refuse(t.vendor, t.path, status, reason, repair)
+	return r.refuse(t.vendor, t.path, status, reason, r.withoutCommand(t.vendor))
 }
 
 // entryPlan says what happens to the entries of a shared file.
 type entryPlan struct {
 	set, drop []string
-	changed   []string       // MCPScope's own, but somebody changed them: it must not write them
-	foreign   []string       // somebody else's under a name that MCPScope needs
-	kept      []string       // once MCPScope's own, now somebody else's
-	equal     []string       // somebody else's, and just what MCPScope would write
-	others    map[string]any // everything that is not MCPScope's
+	changed   []string                   // MCPScope's own, but somebody changed them: it must not write them
+	foreign   []string                   // somebody else's under a name that MCPScope needs
+	kept      []string                   // once MCPScope's own, now somebody else's
+	equal     []string                   // somebody else's, and just what MCPScope would write
+	unsure    []string                   // the same while cleaning, when nothing tells whose they are
+	others    map[string]json.RawMessage // everything that is not MCPScope's
 }
 
 func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []string, entries map[string]json.RawMessage, desired map[string]any) entryPlan {
-	plan := entryPlan{others: map[string]any{}}
+	plan := entryPlan{others: map[string]json.RawMessage{}}
 	served := r.served(t.vendor)
 	for _, name := range names {
 		value := decodeEntry(entries[name])
@@ -200,7 +215,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			if mine = author != theirs || r.Takeover; !mine {
 				plan.equal = append(plan.equal, name)
 			}
-		case author == ours, r.Takeover && served[name]:
+		case author == ours, r.Takeover && served[name], r.clean && leadsHere(value):
 			if mine = true; wanted {
 				plan.set = append(plan.set, name)
 			} else {
@@ -209,8 +224,10 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 		case author == theirs:
 			if wanted {
 				plan.foreign = append(plan.foreign, name)
+			} else if rec.SHA == "" && r.forgot(t.vendor) && r.writes(t, name, value) {
+				plan.unsure = append(plan.unsure, name)
 			}
-		case pointsHere(r.m, name, value) && (r.clean || r.Takeover):
+		case r.Takeover && pointsHere(r.m, name, value):
 			mine = true
 			plan.drop = append(plan.drop, name)
 		case wanted || pointsHere(r.m, name, value):
@@ -219,7 +236,7 @@ func (r *reconciler) planEntries(t sharedJSON, rec receipt, old []byte, names []
 			plan.kept = append(plan.kept, name)
 		}
 		if !mine {
-			plan.others[name] = value
+			plan.others[name] = entries[name]
 		}
 	}
 	for _, name := range sortedKeys(desired) {
@@ -260,21 +277,70 @@ func (r *reconciler) author(t sharedJSON, rec receipt, old []byte, name string, 
 	if _, foreign := passed[name]; foreign {
 		return theirs
 	}
-	// An old version wrote this file as a whole.
-	whole := t.note && !rec.ByEntry && (rec.SHA != "" || marked(t.vendor, t.path, old))
-	switch {
-	case t.whole, whole && rec.SHA == digest(old), pointsHere(r.m, name, value):
+	whole := rec.whole(t.key)
+	if t.whole || whole && rec.SHA == digest(old) {
 		return ours
-	case whole: // somebody changed it since, so the receipt no longer tells: compare
-		if srv, ok := r.m.Servers[name]; ok && entryHash(value) == entryHash(r.entry(t.wt, t.vendor, name, srv)) {
-			return ours
-		}
-	case r.forgot(t.vendor):
-		if want, ok := r.servers(t.wt, t.vendor)[name]; ok && entryHash(value) == entryHash(want) {
-			return ours
+	}
+	own := r.ownPart(t, rec, name, value) // somebody changed the file since, so compare
+	switch {
+	case !pointsHere(r.m, name, value) && !((whole || t.unknown) && r.writes(t, name, own)):
+		return theirs
+	case entryHash(own) != entryHash(value):
+		return changed
+	}
+	return ours
+}
+
+// writes reports whether an entry is just as MCPScope writes it for a server that it knows.
+func (r *reconciler) writes(t sharedJSON, name string, value any) bool {
+	srv, known := r.m.Servers[name]
+	want := r.entry(t.wt, t.vendor, name, srv)
+	if entry, _ := value.(map[string]any); t.vendor == "agy" && want["command"] != nil {
+		if want["cwd"] = entry["cwd"]; entry["cwd"] == nil { // version 0.3 wrote no folder, and all variables
+			delete(want, "cwd")
+			if _, _, env := r.stdio(name, srv); len(env) > 0 {
+				want["env"] = env
+			}
 		}
 	}
-	return theirs
+	return known && entryHash(value) == entryHash(want)
+}
+
+// ownNames are the names that MCPScope writes into an entry, and into the headers in it. What Codex saves about
+// tools stays with every change, so it counts here too.
+var ownNames = map[string][]string{
+	"claude":   {"type", "url", "headers", "command", "args", "env"},
+	"codex":    {"enabled", "url", "http_headers", "command", "args", "env", "env_vars", "startup_timeout_sec", "tools"},
+	"agy":      {"url", "headers", "command", "args", "env", "cwd"},
+	"opencode": {"type", "url", "headers", "oauth", "command", "environment"},
+	"headers":  {"Authorization", "X-MCPScope-Worktree"},
+}
+
+// ownPart returns an entry without what somebody added to it, such as a timeout.
+func (r *reconciler) ownPart(t sharedJSON, rec receipt, name string, value any) any {
+	own := only(value, ownNames[t.vendor])
+	own["headers"], own["http_headers"] = only(own["headers"], ownNames["headers"]), only(own["http_headers"], ownNames["headers"])
+	if srv, known := r.m.Servers[name]; known {
+		variables := sortedKeys(srv.Env)
+		own["env"], own["environment"] = only(own["env"], variables), only(own["environment"], variables)
+	}
+	if rec.whole(t.key) && own["cwd"] != any(t.wt) { // version 0.3 wrote no folder
+		delete(own, "cwd")
+	}
+	maps.DeleteFunc(own, func(_ string, value any) bool { group, ok := value.(map[string]any); return ok && len(group) == 0 })
+	return own
+}
+
+// only returns a group of settings without other names than these.
+func only(value any, names []string) map[string]any {
+	all, _ := value.(map[string]any)
+	group := map[string]any{}
+	for _, name := range names {
+		if all[name] != nil {
+			group[name] = all[name]
+		}
+	}
+	return group
 }
 
 func decodeEntry(raw []byte) (value any) {
@@ -286,40 +352,45 @@ func decodeEntry(raw []byte) (value any) {
 
 func entryHash(value any) string { return digest(encodeNoEscape(value)) }
 
-// pointsHere reports whether an entry sends its agent to MCPScope under this name. Nobody
-// else writes such an entry, so it is MCPScope's own even when no receipt tells.
-func pointsHere(m *manifest.Manifest, name string, value any) bool {
-	_, here := leadsTo(m, name, value)
+// pointsHere reports whether an entry sends its agent to MCPScope for a server. Nobody else writes such an
+// entry, so under the name of the server it is MCPScope's own even when no receipt tells.
+func pointsHere(m *manifest.Manifest, server string, value any) bool {
+	_, id, here := leadsTo(value)
+	return here && (id == server || id == m.Servers[server].EffectiveBrokerID(server))
+}
+
+// leadsHere reports whether an entry sends its agent to MCPScope at all. Its owner can have given it any
+// name, and the access token is in it.
+func leadsHere(value any) bool {
+	_, _, here := leadsTo(value)
 	return here
 }
 
 // forAnother reports whether an entry sends its agent to MCPScope for another repository. MCPScope
 // wrote that one too, when the folder had its own entry in the manifest or another name.
 func (r *reconciler) forAnother(name string, value any) bool {
-	slug, here := leadsTo(r.m, name, value)
-	return here && slug != "" && slug != r.slug
+	slug, _, _ := leadsTo(value)
+	return pointsHere(r.m, name, value) && slug != "" && slug != r.slug
 }
 
-// leadsTo returns the repository that an entry names when it sends its agent to MCPScope. Very old
-// entries name none.
-func leadsTo(m *manifest.Manifest, name string, value any) (slug string, here bool) {
-	found := scanner.ExtractJSONServerMap(map[string]any{name: value})
-	if len(found) != 1 || !found[0].AlreadyBrokered {
-		return "", false
+// leadsTo returns the repository and the server that an entry names when it sends its agent to MCPScope. Very
+// old entries name no repository.
+func leadsTo(value any) (slug, server string, here bool) {
+	found := scanner.ExtractJSONServerMap(map[string]any{"": value})
+	if len(found) != 1 {
+		return "", "", false
 	}
-	if found[0].Transport != "http" { // the wrapper command names the server itself
-		slug, _, _ = scanner.ParseStdioShimArgs(found[0].Command, found[0].Args)
-		return slug, true
+	if found[0].Transport != "http" {
+		return scanner.ParseStdioShimArgs(found[0].Command, found[0].Args)
 	}
 	u, err := url.Parse(found[0].URL)
-	if err != nil {
-		return "", false
+	if err != nil || !found[0].AlreadyBrokered {
+		return "", "", false
 	}
 	if slug, gateway := manifest.ParseGatewayPath(u.Path); gateway {
-		return slug, name == manifest.GatewayServerName
+		return slug, manifest.GatewayServerName, true
 	}
-	slug, id, ok := manifest.ParseBrokerPath(u.Path)
-	return slug, ok && (id == name || id == m.Servers[name].EffectiveBrokerID(name))
+	return manifest.ParseBrokerPath(u.Path)
 }
 
 // served returns the names that MCPScope answers for in the config of an agent, also when a
@@ -430,41 +501,31 @@ func openCodeEntry(entry map[string]any) map[string]any {
 	return out
 }
 
-// legacyPassthrough reads the entries that an old version kept beside its generated file,
-// because they were not its own.
-func legacyPassthrough(link string) (map[string]any, error) {
+// passthrough returns the file with the entries that an old version kept beside its generated file,
+// because they were not its own. link leads to the generated file.
+func passthrough(link string) string {
 	target, err := filepath.EvalSymlinks(link)
-	if err != nil {
-		return nil, nil // a link to nothing
+	if err != nil { // a link to nothing
+		target = link
 	}
-	path := filepath.Join(filepath.Dir(target), "claude.passthrough.json")
-	raw, err := readFile(path)
-	if raw == nil || err != nil {
-		return nil, err
-	}
-	var entries map[string]any
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	return entries, nil
+	return filepath.Join(filepath.Dir(target), "claude.passthrough.json")
 }
 
-// pluginServers reads the MCP entries of an AGY plugin folder. A plugin without
-// a config has none. An unreadable config is an error, so takeover never drops
-// servers that it could not read.
-func pluginServers(dir string) (map[string]any, error) {
-	path := filepath.Join(dir, "mcp_config.json")
+// takeOver reads the MCP entries of a file that goes away, so that they move into the one of MCPScope.
+// It is not ok when nobody can read them, because they would be lost.
+func (r *reconciler) takeOver(v, path string, object ...string) (servers map[string]json.RawMessage, ok bool, err error) {
 	raw, err := readFile(path)
-	if raw == nil || err != nil {
-		return nil, err
+	if err != nil {
+		return nil, false, r.unreadable(v, path, err)
 	}
-	var doc struct {
-		Servers map[string]any `json:"mcpServers"`
+	doc, err := ParseJSON(raw)
+	if err == nil {
+		_, servers, err = doc.Entries(object...)
+	} else {
+		err = fmt.Errorf("it is %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	if err != nil {
+		return nil, false, r.refuse(v, path, "refused_foreign", err.Error()+", so MCPScope cannot take over the servers in it", r.withoutCommand(v))
 	}
-	return doc.Servers, nil
+	return servers, true, nil
 }

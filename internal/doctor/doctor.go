@@ -66,22 +66,39 @@ func Run(ctx context.Context, m *manifest.Manifest) *Report {
 	}
 	counts := fmt.Sprintf("%d servers, %d repos", len(m.Servers), len(m.Repos))
 	rep.add(CheckResult{"manifest.validate", "ok", counts, fmt.Sprintf("The settings file is fine. Servers: %d, repositories: %d.", len(m.Servers), len(m.Repos)), ""})
-	rep.checkKeyStore()
 	rep.checkService(ctx, m)
-	rep.checkFiles(m)
+	outdated := rep.checkFiles(m)
+	rep.checkLost(m)
 	rep.checkCodexTrust(m)
+	rep.checkCodexStart(m, outdated)
 	rep.checkClaudeCache()
 	rep.checkT3Code(m)
 	return rep
 }
 
-// checkKeyStore finds out why a service does not start, which only its log says.
-func (r *Report) checkKeyStore() {
-	if d := oauth.FindDamage(""); d.Err != nil {
-		r.add(CheckResult{"vault.open", "fail", d.Err.Error(), d.Why + ", so the service does not start.", d.Way + ": " + d.Command})
-		return
+// checkKeyStore finds out why a service does not start, which only its log says, or why it saves nothing. It
+// reports whether a service can start with this key store.
+func (r *Report) checkKeyStore(running bool) bool {
+	d := oauth.FindDamage("")
+	found := func(name, result, effect string) {
+		if d.Hidden { // from this program, and not from the service
+			result, effect = "warn", "."
+		}
+		r.add(CheckResult{name, result, d.Err.Error(), d.Why + effect, d.Way + ": " + d.Command})
 	}
-	r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+	switch {
+	case d.Err != nil && running:
+		found("vault.open", "fail", ". "+status.GoesOn)
+	case d.Err != nil:
+		found("vault.open", "fail", ", so the service does not start.")
+	default:
+		r.add(CheckResult{"vault.open", "ok", "the encrypted store opens", "MCPScope can open its key store.", ""})
+		if d = oauth.CannotSave(""); d.Err != nil {
+			found("vault.save", "warn", ", so nobody can sign in or save a key.")
+		}
+		return true
+	}
+	return d.Hidden
 }
 
 // badSettings says why MCPScope cannot use its settings file, and the way back.
@@ -140,12 +157,16 @@ func savedSettings(path string) (saved, when string) {
 }
 
 // checkFiles compares the config files with the settings. The message names everything that is wrong,
-// the worst first, and the remediation is the first step.
-func (r *Report) checkFiles(m *manifest.Manifest) {
+// the worst first, and the remediation is the first step. It returns the files that a render repairs.
+func (r *Report) checkFiles(m *manifest.Manifest) (repairs []string) {
 	rep, err := renderer.Render(m, renderer.Options{CheckOnly: true})
 	if err != nil {
-		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", "See what you can do with: mcpscope audit"})
-		return
+		next := "See what you can do with: mcpscope audit"
+		if errors.Is(err, renderer.ErrRecord) { // the review stops there too, and the message has the repair
+			next = "Then check again with: mcpscope doctor"
+		}
+		r.add(CheckResult{"render.drift", "fail", err.Error(), "MCPScope could not check the config files: " + err.Error() + ".", next})
+		return nil
 	}
 	var blocked, changed, outdated, refused, gone found
 	for _, a := range rep.Actions {
@@ -160,6 +181,7 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 			}
 		case a.Status == "drift":
 			outdated.add(file, "mcpscope render")
+			repairs = append(repairs, a.Path)
 		case strings.HasPrefix(a.Status, "refused"):
 			refused.add(file+" ("+a.Detail+")", "mcpscope audit "+folder)
 		case a.Status == "skipped_missing":
@@ -193,6 +215,19 @@ func (r *Report) checkFiles(m *manifest.Manifest) {
 		c = CheckResult{"render.drift", g.status, g.detail, message, g.remediation + words.Some(g.commands)}
 	}
 	r.add(c)
+	return repairs
+}
+
+// checkLost names servers of the user that went away with a config file: see internal/migrate/lost.go.
+func (r *Report) checkLost(m *manifest.Manifest) {
+	var notes []string
+	list := migrate.Lost(m, "")
+	for _, lost := range list {
+		notes = append(notes, lost.Note)
+	}
+	if len(list) > 0 {
+		r.add(CheckResult{"render.lost", "warn", "config files with servers of their owner were replaced or deleted", strings.Join(notes, " "), list[0].Repair})
+	}
 }
 
 // look reviews a connected folder.
@@ -264,6 +299,25 @@ func (r *Report) checkCodexTrust(m *manifest.Manifest) {
 		c.Message = "Codex does not trust these folders yet, so it ignores their settings: " + words.Some(open) + "."
 	}
 	r.add(c)
+}
+
+// checkCodexStart names the config files that stop Codex, except those that a render repairs: see
+// renderer.CodexHalves. In a folder that it does not trust, Codex does not read them.
+func (r *Report) checkCodexStart(m *manifest.Manifest, repairs []string) {
+	trust := audit.LoadCodexTrust()
+	var files, paths []string
+	for _, dir := range migrate.CodexFolders(m, "") {
+		path, tables := renderer.ConfigFile(dir, "codex"), renderer.CodexHalves(dir, renderer.Options{})
+		if len(tables) > 0 && trust.In(dir) == audit.Trusted && !slices.Contains(repairs, path) {
+			files = append(files, words.Path(path)+" ("+strings.Join(tables, ", ")+")")
+			paths = append(paths, path)
+		}
+	}
+	if len(files) > 0 {
+		r.add(CheckResult{"codex.start", "fail", "server tables without url or command in: " + strings.Join(paths, ", "),
+			"Codex does not start where a config file has something about a server and not how to reach it: " + words.Some(files) + ".",
+			"Delete these tables there, or the whole file when it has nothing else."})
+	}
 }
 
 // folder returns the real path of a connected folder that exists.

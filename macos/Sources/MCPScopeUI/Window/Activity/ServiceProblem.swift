@@ -62,4 +62,10 @@ extension AttentionItem {
     var keepsServiceFromStarting: Bool {
         action == nil && server == nil && repo == nil && (severity == .critical || code == "key_store_damaged")
     }
+
+    /// What a restart would do to a service that still works. Its key store can open, but nobody can save in it. The status has
+    /// the same code for that, but another title, and the command line tool refuses that restart too.
+    var afterRestart: String {
+        code == "key_store_damaged" && title.contains("cannot save") ? "a new one could miss sign-ins" : "it could not start again"
+    }
 }

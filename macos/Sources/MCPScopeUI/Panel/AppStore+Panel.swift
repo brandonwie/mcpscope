@@ -178,7 +178,7 @@ extension AppStore {
     /// Where the window shows more about a failed action.
     package func place(of notice: Notice) -> Route {
         switch notice.item {
-        case let .serverInRepo(_, slug)?, let .repo(slug)?: return .repos(slug)
+        case let .serverInRepo(_, slug)?, let .repo(slug)?, let .codexTrust(slug)?: return .repos(slug)
         case let .server(name)?: return .servers(name)
         default: return .health
         }

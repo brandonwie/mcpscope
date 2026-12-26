@@ -130,21 +130,18 @@ func setupAudit(fs *flag.FlagSet) action {
 			return err
 		}
 		audit.AddBlockedFiles(rep, m)
+		gone := migrate.AddLost(rep, m, target == "")
 		if *asJSON {
 			return printJSON(rep)
 		}
 		p := term.New(os.Stdout)
-		if len(rep.Repos) == 0 {
+		if len(rep.Repos)+len(gone) == 0 {
 			p.Printf("No repository is connected. Check one before you connect it: mcpscope audit <folder>\n")
 			return nil
 		}
-		for _, r := range rep.Repos {
-			p.Printf("%s  %s\n  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)), r.Explanation)
-			if next := nextStep(m, r); next != "" {
-				p.Printf("  Next: %s\n", next)
-			}
+		list := func(conflicts []audit.ShadowConflict) {
 			var rows [][]string
-			for _, c := range r.Conflicts {
+			for _, c := range conflicts {
 				rows = append(rows, []string{mark(p, map[string]string{"critical": "fail", "warning": "warn"}[c.Severity]), agentName(c.Vendor), c.Message})
 				if c.Remediation != "" {
 					rows = append(rows, []string{"", "", c.Remediation})
@@ -152,6 +149,14 @@ func setupAudit(fs *flag.FlagSet) action {
 			}
 			p.Table("  ", rows)
 		}
+		for _, r := range rep.Repos {
+			p.Printf("%s  %s\n  %s\n", p.Bold(r.Slug), p.Dim(tilde(r.RepoPath)), r.Explanation)
+			if next := nextStep(m, r); next != "" {
+				p.Printf("  Next: %s\n", next)
+			}
+			list(r.Conflicts)
+		}
+		list(gone)
 		p.Printf("%s, %s.\n", count(rep.Summary.CriticalCount, "problem", "problems"), count(rep.Summary.WarningCount, "warning", "warnings"))
 		return nil
 	}
@@ -399,8 +404,8 @@ func setupDoctor(fs *flag.FlagSet) action {
 }
 
 var checkNames = map[string]string{
-	"manifest.validate": "settings", "vault.open": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
-	"render.drift": "config files", "codex.trust": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
+	"manifest.validate": "settings", "vault.open": "key store", "vault.save": "key store", "broker.config": "service", "broker.health": "service", "service.program": "service", "broker.servers": "servers",
+	"render.drift": "config files", "render.lost": "config files", "codex.trust": "Codex", "codex.start": "Codex", "claude.needs_auth_cache": "Claude Code", "t3code.servers": "T3 Code",
 }
 
 func printHealth(p *term.Printer, rep *doctor.Report) {

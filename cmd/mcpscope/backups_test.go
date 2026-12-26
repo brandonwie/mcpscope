@@ -173,10 +173,55 @@ func TestRestoreAChangeThatDidNotFinish(t *testing.T) {
 	succeeds(t, "backups", "connected mobile-app  did not finish, taken back\n")
 	refuses(t, "restore "+failed, "there is nothing to restore. This change did not finish (", ": connected mobile-app), and it is taken back already")
 
+	later := restoreID(t, succeeds(t, "adopt mobile-app"))
 	edit(func(rec map[string]any) { delete(rec, "restored_at") })
-	refuses(t, "restore "+failed, "there is nothing to restore. ", "and a later one worked (", "Take that one back with: mcpscope restore ")
+	refuses(t, "restore "+failed, "there is nothing to restore. ", "and a later one worked (", "Take that one back with: mcpscope restore "+later)
 	if m := readManifest(t, path); m.Repos["mobile-app"].Path == "" {
 		t.Errorf("%+v", m.Repos)
+	}
+	succeeds(t, "restore "+later)
+	succeeds(t, "restore "+failed, "Put mobile-app back")
+}
+
+// Nobody saw what a change replaced when somebody stopped it. So each next change of the repository says it.
+func TestTheNextChangeAfterAStop(t *testing.T) {
+	const own = `{"mcpServers":{"notion":{"command":"my-notion"}}}`
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	stopped := func(repo string) {
+		t.Helper()
+		writeFile(t, repo+"/.mcp.json", own)
+		id := restoreID(t, succeeds(t, "adopt "+repo+" --servers notion --takeover-foreign"))
+		receipt := filepath.Join(manifest.BackupsDir(manifest.DefaultStateDir()), id, "receipt.json")
+		rec := decode[map[string]any](t, readFile(t, receipt))
+		delete(rec, "completed_at")
+		text, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, receipt, string(text))
+	}
+	stopped("mobile-app")
+	gone := "note: The last change of this folder was stopped in the middle, and since then this is gone: the server notion in ~/mobile-app/.mcp.json."
+	succeeds(t, "add-repo mobile-app --servers linear", gone)
+	if out := succeeds(t, "add-repo mobile-app --servers sentry"); strings.Contains(out, "stopped in the middle") {
+		t.Errorf("it says it again: %s", out)
+	}
+	back := "note: The last change of this folder was stopped in the middle, so MCPScope took it back first."
+	stopped("api-server")
+	id := restoreID(t, succeeds(t, "adopt api-server", "Connected api-server.\n", back))
+	if text := readFile(t, "api-server/.mcp.json"); !strings.Contains(text, "my-notion") {
+		t.Errorf("the connect does not keep it: %s", text)
+	}
+	succeeds(t, "restore "+id)
+	if text := readFile(t, "api-server/.mcp.json"); text != own {
+		t.Errorf("after one undo: %s", text)
+	}
+	stopped("api-server")
+	succeeds(t, "remove-repo api-server --clean", "Disconnected api-server and removed what MCPScope wrote into it.\n", back)
+	if text := readFile(t, "api-server/.mcp.json"); text != own {
+		t.Errorf("after the disconnect: %s", text)
 	}
 }
 

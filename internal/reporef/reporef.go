@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/brandonwie/mcpscope/internal/gitrepo"
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
@@ -55,27 +56,25 @@ type root struct {
 	info os.FileInfo
 }
 
-// knownRoots returns the folders that are there. The repos stand before the worktrees, so each
-// repo keeps its own folder.
+// knownRoots returns the folders that are there. A folder belongs to the repo that keeps its config files.
 func knownRoots(m *manifest.Manifest) (roots []root) {
 	add := func(slug, folder string) {
 		if info, err := os.Stat(folder); err == nil {
 			roots = append(roots, root{slug, info})
 		}
 	}
-	folders := map[string]string{}
 	for _, slug := range slugs(m) {
-		if folder, err := manifest.ExpandHome(m.Repos[slug].Path); err == nil && folder != "" {
-			folders[slug] = folder
+		for _, folder := range renderer.Folders(m, slug) {
 			add(slug, folder)
 		}
 	}
+	// The worktrees that nobody keeps still lead to their main folder.
 	for _, slug := range slugs(m) {
-		// In a folder that is not a Git root, git would list the outer repo's worktrees.
-		if _, err := os.Stat(filepath.Join(folders[slug], ".git")); folders[slug] == "" || err != nil {
+		folder, err := manifest.ExpandHome(m.Repos[slug].Path)
+		if common, linked := gitrepo.CommonDir(folder); err != nil || folder == "" || common == "" || linked {
 			continue
 		}
-		for _, wt := range renderer.LinkedWorktrees(folders[slug]) {
+		for _, wt := range renderer.LinkedWorktrees(folder) {
 			add(slug, wt)
 		}
 	}

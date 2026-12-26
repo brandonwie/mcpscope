@@ -9,6 +9,7 @@ extension AppStore {
     public func startService() -> Task<Void, Never> {
         runService("Could not start the service") { [self] in
             // The app starts its own service, but only launchd starts the one in the background.
+            try? await findService()
             if daemon == nil || keepsRunning { _ = try await backend.restartService() }
         }
     }
@@ -18,6 +19,7 @@ extension AppStore {
     public func restartService() -> Task<Void, Never> {
         runService("Could not restart the service") { [self] in
             try await checkThatItCanStart()
+            try await findService()
             if let daemon, !keepsRunning {
                 try await daemon.stopForHandoff()
             } else {
@@ -26,8 +28,17 @@ extension AppStore {
         }
     }
 
-    /// The service runs in the background, also when the app is closed. For a toggle in the settings.
+    /// The service runs in the background, also when the app is closed. For a toggle in the settings, which nobody should
+    /// use while `service` is nil: the first look can fail.
     public var keepsRunning: Bool { service?.installed ?? false }
+
+    /// Looks who runs the service when nobody has said so yet. A restart on a guess would leave the service of launchd as it is,
+    /// and say that it has worked.
+    private func findService() async throws {
+        guard canKeepRunning, service == nil else { return }
+        confirmed.service = try await backend.serviceStatus()
+        publish()
+    }
 
     /// Whether to offer that toggle. Not for an app on a private state folder.
     public var canKeepRunning: Bool { daemon?.supportsLaunchAgent ?? false }
@@ -74,12 +85,12 @@ extension AppStore {
     /// old: somebody has just repaired the problem, or has just made it, with a mistake in the settings file.
     private func checkThatItCanStart() async throws {
         guard let now = (try? await backend.status()) ?? snapshot, now.brokerReachable else { return }
-        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle.title) }
+        if let obstacle = now.attention.first(where: \.keepsServiceFromStarting) { throw WouldNotStart(problem: obstacle) }
     }
 
     private struct WouldNotStart: LocalizedError {
-        let problem: String
-        var errorDescription: String? { "\(problem). The service still works, but it could not start again." }
+        let problem: AttentionItem
+        var errorDescription: String? { "\(problem.title). The service still works, but \(problem.afterRestart)." }
     }
 
     private struct NoAnswer: LocalizedError {

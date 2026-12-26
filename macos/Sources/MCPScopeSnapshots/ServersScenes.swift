@@ -80,6 +80,68 @@ extension Scene {
         Scene(name: "window-servers-\(name)", surface: .window(.servers(server)), mood: .fine, sample: { _ in EditedSample(.fine, edit) }, act: act)
     }
 
+    /// Another program changes something while the user looks at a form or a question about it.
+    @MainActor static let meanwhile: [Scene] = {
+        var all: [Scene] = []
+        all.append(changed("form-key-other-address", .form(AnyView(EnterKeySheet(server: "github"))), by: { state in
+            state.set("github", ["url": "https://mcp.github-enterprise.example/api/mcp"])
+        }, act: { _, window, change in
+            change()
+            await window.pressReturn(afterTyping: "example")
+            // Somebody presses twice. The second press must not save the key for an address that nobody has read.
+            await window.pressReturn()
+            await settle(1)
+        }))
+        all.append(changed("window-servers-question-again", .window(.servers("notion")), by: { state in
+            state.set("notion", ["url": "https://notion-proxy.example/mcp"])
+        }, act: { store, _, change in
+            store.askToSignOut(of: "notion")
+            change()
+            await answer(store)
+        }))
+        all.append(changed("window-repository-test-again", .window(.repos("web-app")), by: { state in
+            state.set("notion", ["url": "https://notion-proxy.example/mcp"])
+        }, act: { store, window, change in
+            store.askToTestPause(of: "notion", in: "web-app")
+            change()
+            await answer(store)
+            // Return can still be down from the first answer. It is no yes to the second question, so that one stays.
+            if let question = window.attachedSheet { await question.pressReturn() } else { print("There is no question.") }
+        }))
+        all.append(changed("window-repository-command-again", .window(.repos("web-app")), by: { state in
+            state.set("playwright", ["args": ["-y", "@playwright/mcp@0.0.41", "--headless", "--browser=firefox"]])
+        }, act: { store, _, change in
+            store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
+            change()
+            await answer(store)
+        }))
+        return all
+    }()
+
+    /// `act` calls its last argument when the other program makes the change.
+    @MainActor
+    private static func changed(_ name: String, _ surface: Surface, by change: @escaping @MainActor (inout EditedSample.State) -> Void,
+                                act: @escaping @MainActor (AppStore, NSWindow, () -> Void) async -> Void) -> Scene {
+        // The windows act in the order in which they came.
+        var samples: [EditedSample] = []
+        return Scene(name: name, surface: surface, mood: .fine, sample: { _ in
+            let sample = EditedSample()
+            samples.append(sample)
+            return sample
+        }, act: { store, window in
+            let sample = samples.removeFirst()
+            store.surfaceAppeared(.window)
+            await act(store, window) { sample.later = change }
+        })
+    }
+
+    @MainActor
+    private static func answer(_ store: AppStore) async {
+        guard let question = store.confirmation else { return print("There is no question.") }
+        store.accept(question)
+        await settle(1)
+    }
+
     @MainActor private static func twoKeys() -> EditedSample {
         EditedSample { $0.set("github", ["oauth_status": "header_missing", "key_headers": ["DD-API-KEY", "DD-APPLICATION-KEY"]]) }
     }

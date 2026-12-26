@@ -40,10 +40,12 @@ extension BackupRecord {
         case .movedHome: return ("Moved the old data folders", "Moving the old data folders")
         case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")
         case .startedOver: return ("Started over", "Starting over")
+        case let .trustedRepo(slug): return ("Let Codex trust \(slug)", "Letting Codex trust \(slug)")
         case let .restoredRepo(name), let .restoredServer(name): return ("Restored \(name)", "Restoring \(name)")
         case .restoredImport: return ("Took back an import", "Taking back an import")
         case .restoredHome: return ("Took back the move of the old data", "Taking back the move of the old data")
         case .restoredSettings: return ("Brought the old settings back", "Bringing the old settings back")
+        case let .restoredTrust(slug): return ("Took back Codex’s trust in \(slug)", "Taking back Codex’s trust in \(slug)")
         case let .other(slug): return ("Changed \(slug ?? "the settings")", "Changing \(slug ?? "the settings")")
         }
     }
@@ -126,7 +128,7 @@ public struct BackedUpFile: Identifiable, Equatable, Sendable {
 
     init(_ item: BackupItem) {
         path = item.originalPath
-        isGlobal = item.kind == "global_config"
+        isGlobal = item.isGlobalConfig
         wasNew = item.entryType == "absent"
         let vendor = item.vendor.flatMap { $0.isEmpty ? nil : $0 } ?? BackedUpFile.vendor(of: path)
         agent = vendor.map(Agent.name(of:))

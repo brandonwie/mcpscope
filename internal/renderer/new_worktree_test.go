@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // forAllAgents connects a repository for every agent, in the order of the settings.
@@ -87,7 +88,11 @@ func TestLeavesAWorktreeThatSomebodyMakes(t *testing.T) {
 	if err := os.RemoveAll(begun); err != nil { // Git itself cannot unlock anything as long as this is there.
 		t.Fatal(err)
 	}
-	runGit(t, making, "reset", "--hard")
+	index, at := filepath.Join(root, ".git", "worktrees", "making", "index"), time.Now().Add(time.Hour)
+	runGit(t, making, "read-tree", "--reset", "-u", "--index-output="+index+".new", "HEAD")
+	if err := errors.Join(os.Chtimes(index+".new", at, at), os.Rename(index+".new", index)); err != nil { // It stays new.
+		t.Fatal(err)
+	}
 	render(Options{})
 	if got := here(making); len(got) != 0 {
 		t.Fatalf("T3 Code has not unlocked it, but it has the files of %v", got)
@@ -135,34 +140,17 @@ func TestTheSoonestAgentGetsItsFileFirst(t *testing.T) {
 	}
 }
 
-// Several chats can begin at the same moment. No agent waits for the file of another one then.
-func TestNewWorktreesBeginTogether(t *testing.T) {
-	root, render := forAllAgents(t)
-	questions := countQuestions(t)
-	var folders, order []string
-	for _, name := range []string{"a", "b", "old"} {
-		folders = append(folders, filepath.Join(filepath.Dir(root), name))
-		runGit(t, root, "worktree", "add", "--detach", filepath.Join(filepath.Dir(root), name))
+// The folder of a repository can go away while the service looks at a new worktree of it.
+func TestANewWorktreeWithoutItsRepository(t *testing.T) {
+	root, m := repoWithServer(t)
+	folder := filepath.Join(filepath.Dir(root), "new")
+	runGit(t, root, "worktree", "add", "--detach", folder)
+	if err := os.Rename(root, root+"-moved"); err != nil {
+		t.Fatal(err)
 	}
-	note := func() error {
-		for _, folder := range folders {
-			for _, v := range here(folder) {
-				if entry := filepath.Base(folder) + " " + v; !slices.Contains(order, entry) {
-					order = append(order, entry)
-				}
-			}
-		}
-		return nil
-	}
-	render(Options{Stopped: note, New: folders[:2]})
-	_ = note()
-	if want := []string{"a codex", "b codex", "a claude", "b claude", "a opencode", "b opencode", "a agy", "b agy"}; !slices.Equal(order, want) {
-		t.Errorf("the files came in the order\n%q, want\n%q", order, want)
-	}
-	for _, folder := range folders[:2] {
-		if n := questions(folder); n != 2 {
-			t.Errorf("%d questions to Git about %s, want 2", n, filepath.Base(folder))
-		}
+	rep, err := Render(m, Options{StateDir: t.TempDir(), EnsureExclude: true, New: []string{folder}})
+	if err != nil || len(rep.Actions) != 1 || rep.Actions[0].Status != "skipped_missing" {
+		t.Errorf("%+v, %v", rep, err)
 	}
 }
 

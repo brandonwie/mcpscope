@@ -134,7 +134,7 @@ func parseAge(age string) (time.Duration, error) {
 var changeWords = map[string]string{
 	"connect": "connected", "read_only": "connected read only:", "disconnect": "disconnected", "restore": "restored",
 	"import": "imported servers", "move": "moved the files of version 0.2", "start_over": "started over", "remove": "removed",
-	"agents": "changed the agents of", "trust": "let Codex trust",
+	"agents": "changed the agents of", "trust": "let Codex trust", "lost": "kept lost servers of",
 }
 
 // changeOf names the change that a restore of a backup takes back. all are the backups that there

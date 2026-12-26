@@ -18,7 +18,7 @@ import (
 
 // deepwikiIs is what the service says about that server. An account that is there also works.
 func deepwikiIs(account string) broker.ServerStatus {
-	return broker.ServerStatus{ID: "deepwiki", Name: "deepwiki", Enabled: true, OAuthStatus: account, AccountStatus: account, Authenticated: account != "sign_in_required"}
+	return broker.ServerStatus{ID: "deepwiki", Name: "deepwiki", URL: "https://deepwiki.example.com/mcp", Enabled: true, OAuthStatus: account, AccountStatus: account, Authenticated: account != "sign_in_required"}
 }
 
 // silentDeepwiki is the state of a server that did not answer the service so far.
@@ -56,6 +56,8 @@ func TestAddAServerThatNeedsNoSignIn(t *testing.T) {
 		open   = added + "It needs no sign-in.\nTurn it on in a repository with: mcpscope on deepwiki\n"
 		closed = added + "Sign in with: mcpscope login deepwiki\nThen turn it on in a repository with: mcpscope on deepwiki\n"
 	)
+	another := deepwikiIs("none")
+	another.URL = "https://another.example.com/mcp"
 	for name, tc := range map[string]struct {
 		says     []broker.ServerStatus
 		patience time.Duration
@@ -66,6 +68,7 @@ func TestAddAServerThatNeedsNoSignIn(t *testing.T) {
 		"does not answer":   {[]broker.ServerStatus{asksDeepwiki()}, 50 * time.Millisecond, closed},
 		"is new to nobody":  {nil, 20 * time.Second, closed}, // the service did not read the settings again
 		"is paused already": {[]broker.ServerStatus{pausedDeepwiki("sign_in_required")}, 20 * time.Second, closed},
+		"is another one":    {[]broker.ServerStatus{another}, 20 * time.Second, closed}, // the service uses other settings
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := testHome(t)

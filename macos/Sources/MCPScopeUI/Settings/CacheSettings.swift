@@ -11,6 +11,7 @@ struct CacheSettings: View {
                 OptionRow("Cache read-only results",
                           "The same question gets the same answer from memory for one minute, or until an agent changes something on that server.",
                           isOn: Binding { cache.tier2Enabled } set: { store.setCachesReadOnlyResults($0) })
+                    .disabled(store.settingsObstacle != nil).help(store.settingsObstacle ?? "")
                 HStack(alignment: .top) {
                     number(cache.hits.formatted(), "from the cache", "Answers from the cache since the service started")
                     number(cache.coalesced.formatted(), "shared \(cache.coalesced == 1 ? "request" : "requests")", "Equal requests at the same time, answered with one")
@@ -20,6 +21,7 @@ struct CacheSettings: View {
                 FactRow(cache.entries == 1 ? "1 answer in memory" : "\(cache.entries.formatted()) answers in memory", nil) {
                     LateProgress(isActive: store.isPending(.global(.cache)))
                     Button("Clear Cache") { store.clearCache() }
+                        .disabled(store.isPending(.global(.cache)) || store.settingsObstacle != nil).help(store.settingsObstacle ?? "")
                 }
             } else {
                 Text(whyEmpty).foregroundStyle(.detail)

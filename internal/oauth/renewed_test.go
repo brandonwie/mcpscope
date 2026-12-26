@@ -110,6 +110,54 @@ func TestRenewedSignInWaitsForTheLock(t *testing.T) {
 	}
 }
 
+// The time of a sign-in tells one account from the next. New tokens do not move it, whether they are in the file or not, and a new
+// sign-in does.
+func TestTimeOfASignIn(t *testing.T) {
+	st := signedIn(t, tokenServer(t, 3600, func() {}))
+	since := func(st *Store) time.Time {
+		rec, _ := st.Get("notion", notionURL)
+		return rec.Since()
+	}
+	first := since(st)
+	renew(t, st, false, "access-1")
+	release := holdLock(t, st)
+	renew(t, st, true, "access-2")
+	if now := since(st); !now.Equal(first) {
+		t.Errorf("before the new tokens are in the file, the sign-in is of %s, want %s", now, first)
+	}
+	release()
+	if err := save(t, st, "notion"); err != nil {
+		t.Fatal(err)
+	}
+	if now := since(another(t, st)); !now.Equal(first) {
+		t.Errorf("then it is of %s, want %s", now, first)
+	}
+	// MCPScope 0.3 only knew the time of the last change.
+	var last time.Time
+	if err := st.WithWriteLock(func(w *Writer) error {
+		key := BindingKey("notion", notionURL)
+		rec := st.records[key]
+		rec.SignedInAt, last = time.Time{}, rec.UpdatedAt
+		st.records[key] = rec
+		return st.saveLocked()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"access-3", "access-4"} {
+		renew(t, st, true, token)
+		if now := since(st); !now.Equal(last) {
+			t.Errorf("an older sign-in is of %s, want %s", now, last)
+		}
+	}
+	rec, _ := st.Get("notion", notionURL)
+	if err := st.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if now := since(st); !now.After(last) {
+		t.Errorf("a new sign-in is of %s, like the one before", now)
+	}
+}
+
 // What a person does in another process counts more than a renewed sign-in that waits.
 func TestChangesBeforeARenewedSignInIsSaved(t *testing.T) {
 	for name, tc := range map[string]struct {

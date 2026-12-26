@@ -35,8 +35,13 @@ final class FakeBackend: PartialBackend {
     var attention: [[String: Any]]?
     /// Servers that each agent signs in to on its own.
     var ownSignIn: Set<String> = []
-    /// More facts about a repo, such as `track_only`.
-    var repoFacts: [String: [String: Any]] = [:]
+    /// More facts about a repo, such as `track_only`, and about a server, such as `url`.
+    var repoFacts: [String: [String: Any]] = [:], serverFacts: [String: [String: Any]] = [:]
+    /// Whether Codex uses the settings of a repo, in the words of `adopt` and `trust`.
+    var codexTrust: [String: String] = [:]
+    private var codexTrustBefore: [String: String] = [:]
+    /// The worktrees of a repo. Codex trusts each like the repo, unless `codexTrust` has another answer for it.
+    var worktrees: [String: [String]] = [:]
 
     /// What the next change leaves behind: files, sentences, and the files that agents had.
     var left: [[String: Any]] = [], skipped: [String] = [], files: [[String: Any]] = []
@@ -58,8 +63,9 @@ final class FakeBackend: PartialBackend {
     nonisolated func events() -> AsyncStream<StreamEvent> { stream.stream }
     func send(_ event: StreamEvent) { stream.continuation.yield(event) }
 
-    func release() {
-        held = []
+    /// Lets the commands go on. Those that begin after it wait again when their name is in `names`.
+    func release(keeping names: Set<String> = []) {
+        held = names
         for command in waiting { command.resume() }
         waiting = []
     }
@@ -70,7 +76,9 @@ final class FakeBackend: PartialBackend {
         calls.append(command)
         let name = String(command.prefix { $0 != " " })
         if held.contains(name) { await withCheckedContinuation { waiting.append($0) } }
-        if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
+        // Only this command explains itself before it fails.
+        let explanation = name == "trust" ? "This lets Codex trust \(command.dropFirst(6)). Codex then uses all settings in its .codex folder.\n" : ""
+        if let text = failures[name] { throw CLIRunnerError.executionFailed(code: 1, stderr: "\(explanation)mcpscope: \(text)\n") }
     }
 
     private func answer<T: Decodable>(_ json: Any) throws -> T {
@@ -97,7 +105,7 @@ final class FakeBackend: PartialBackend {
                 : ["transport": "http", "auth_tier": "broker", "broker_id": "\(name)-id",
                    "oauth_status": !isRunning ? "daemon_offline" : isPaused ? "disabled" : account,
                    "account_status": isRunning ? account : "daemon_offline"]
-            return row.merging(kind) { $1 }
+            return row.merging(kind) { $1 }.merging(serverFacts[name] ?? [:]) { $1 }
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
@@ -120,6 +128,7 @@ final class FakeBackend: PartialBackend {
                 ["code": "server_paused", "severity": "info", "title": "\($0) is paused", "server": $0,
                  "action": "resume", "command": "mcpscope resume \($0)"]
             }
+            attention += ignoredByCodex.map(rowAboutCodex)
         }
         return try answer([
             "version": "0.4.0", "manifest_path": "/tmp/manifest.json", "has_legacy_home": hasLegacyHome,
@@ -145,9 +154,24 @@ final class FakeBackend: PartialBackend {
         return try answer([["timestamp": "2026-01-02T03:04:05Z", "server": "notion-id", "method": "tools/list"]])
     }
 
+    private func isIgnoredByCodex(_ slug: String) -> Bool { ["not_trusted", "refused"].contains(codexTrust[slug]) }
+
+    /// Only these repos have a server that Codex misses.
+    private var ignoredByCodex: [String] { on.keys.sorted().filter { isIgnoredByCodex($0) && on[$0]!.values.contains(true) } }
+
+    private func rowAboutCodex(_ slug: String) -> [String: Any] {
+        let detail = codexTrust[slug] == "refused" ? "You told Codex not to trust the folder, so it ignores the settings in it."
+            : "It ignores the settings of a folder that it does not trust. Codex asks for that in a terminal, and other apps do not."
+        return ["code": "codex_not_trusted", "severity": "info", "title": "Codex does not use the servers of \(slug)", "detail": detail,
+                "repo": slug, "command": "mcpscope trust \(slug)"]
+    }
+
     func doctor() async throws -> DoctorReport {
         try await run("doctor")
-        return try answer(["ok": true, "checks": []] as [String: Any])
+        let folders = ignoredByCodex.map { "/tmp/\($0)" }.joined(separator: ", ")
+        let check = ["name": "codex.trust", "status": "warn", "detail": "missing", "remediation": "",
+                     "message": "Codex does not trust these folders yet, so it ignores their settings: \(folders)."]
+        return try answer(["ok": true, "checks": folders.isEmpty ? [] : [check]] as [String: Any])
     }
 
     func backups() async throws -> [BackupRecord] {
@@ -183,11 +207,17 @@ final class FakeBackend: PartialBackend {
     }
 
     func logoutBroker(server: String) async throws { try await run("logout \(server)") }
+    func removeKeys(of server: String) async throws { try await run("no-key \(server)") }
+
+    func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
+        try await run("key \(server) \(header) \(key)" + (replacesSignIn ? " instead of a sign-in" : ""))
+    }
 
     func verify(repo: String, server: String, killTest: Bool) async throws -> VerifyReport {
         try await run("verify \(repo) \(server)" + (killTest ? " kill-test" : ""))
+        let conflicts = isIgnoredByCodex(repo) ? [["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "no trust"]] : []
         return try answer(["ok": false, "verdict": "broken", "repo_slug": repo, "server": server, "expected_endpoint": "",
-                           "failures": ["no answer"], "warnings": []] as [String: Any])
+                           "failures": ["no answer"], "warnings": conflicts.map { $0["message"]! }, "conflicts": conflicts] as [String: Any])
     }
 
     func setTier2Cache(enabled: Bool) async throws -> CacheStats {
@@ -211,12 +241,20 @@ final class FakeBackend: PartialBackend {
         let path = repoPath ?? "", slug = (path as NSString).lastPathComponent
         // The folder around the repos is in no repo itself.
         let gitRoot = ["api-server", "mobile-app"].contains(slug) ? path : ""
-        let copy = ["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
-                    "global_config_path": "/tmp/.claude.json", "message": ""]
+        var conflicts = [["severity": "critical", "code": "global_direct_shadows_or_duplicates", "vendor": "claude", "server": "linear",
+                          "global_config_path": "/tmp/.claude.json", "message": ""]]
+        let trees = worktrees[slug] ?? [], file = "/.codex/config.toml", folder = (path as NSString).deletingLastPathComponent + "/"
+        for name in [slug] + trees where isIgnoredByCodex(codexTrust[name] == nil ? slug : name) {
+            conflicts.append(["severity": "warning", "code": "codex_missing_trust_row", "vendor": "codex", "message": "",
+                              "repo_config_path": folder + name + file])
+        }
+        let sources = trees.map { name -> [String: Any] in
+            ["scope": "worktree", "vendor": "codex", "config_path": folder + name + file, "git_tracked": false, "servers": []]
+        }
         return try answer([
             "timestamp": "", "conflicts": [], "summary": ["global_sources": 0, "repos_audited": 1, "critical_count": 0,
                                                           "warning_count": 0, "direct_remote_hits": 0],
-            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": [copy], "sources": [],
+            "repos": [["repo_path": path, "slug": slug, "in_manifest": on[slug] != nil, "conflicts": conflicts, "sources": sources,
                        "git_root": gitRoot, "main_worktree": gitRoot,
                        "migration_state": on[slug] != nil ? "proxied" : "unmanaged_direct", "can_adopt_safe": true,
                        "requires_takeover": false, "recommended_action": "adopt", "explanation": "", "plan_sha256": planSHA] as [String: Any]],
@@ -236,9 +274,24 @@ final class FakeBackend: PartialBackend {
                 + "Look at them again with: mcpscope audit \(repoPath)")
         }
         if !dryRun { on[slug] = ["linear": true] }
-        return try answer(["mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
-                           "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
-                           "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes] as [String: Any])
+        var result: [String: Any] = [
+            "mode": shadowOnly ? "track_only" : "adopted", "slug": slug, "repo_path": repoPath, "plan_sha256": self.planSHA,
+            "backup_id": dryRun || shadowOnly ? "" : "backup-1", "adopted_servers": ["linear"], "preserved_direct": ["figma"],
+            "risks": risks.map { ["code": $0, "message": "This affects \($0)."] }, "notes": dryRun ? [] : notes,
+        ]
+        result["codex_trust"] = codexTrust[slug]
+        return try answer(result)
+    }
+
+    /// The settings of Codex are no change of MCPScope, so the revision stays as it is.
+    func trustCodex(repoPath: String) async throws -> TrustResult {
+        try await run("trust \(repoPath)")
+        guard let repo = on.keys.first(where: { repoFacts[$0]?["path"] as? String ?? "/tmp/\($0)" == repoPath }) else {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(repoPath) is not inside a connected repository")
+        }
+        let before = codexTrust[repo] ?? "unknown", isNew = isIgnoredByCodex(repo)
+        if isNew { (codexTrust[repo], codexTrustBefore[repo]) = ("trusted", before) }
+        return try answer(["repo": repo, "codex_trust": isNew ? "trusted" : before, "backup_id": isNew ? "backup-7" : ""])
     }
 
     func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult {
@@ -273,6 +326,7 @@ final class FakeBackend: PartialBackend {
     func restore(backupID: String) async throws -> RestoreResult {
         try await run("restore \(backupID)")
         on["mobile-app"] = nil
+        if backupID == "backup-7" { codexTrust.merge(codexTrustBefore) { $1 } }
         return try answer(["backup_id": backupID, "restored_items": ["/tmp/a"], "removed_paths": []] as [String: Any])
     }
 
@@ -312,7 +366,9 @@ final class FakeBackend: PartialBackend {
     }
 
     func serviceStatus() async throws -> ServiceStatus {
-        try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
+        // This is none of the `calls`: the store asks it with every look at the setup.
+        if let text = failures["service"] { throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: \(text)\n") }
+        return try answer(["platform": "darwin", "label": "x", "plist_path": "", "binary_path": "", "installed": isInstalled,
                     "loaded": isInstalled, "socket_alive": isRunning] as [String: Any])
     }
 

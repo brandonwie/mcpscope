@@ -42,7 +42,6 @@ func (d *Daemon) refusedCall(ctx context.Context, u upstream, method string, sta
 	call := failure.RefusedCall{Method: method, Tool: failure.Printable(clip(u.tool)), HTTPStatus: status, OffersSignIn: signIn}
 	words := d.describe(u.key.server).Refused(call)
 	d.changeServer(u.key.server, u.st, func() {
-		u.st.connected = true
 		u.st.refused = &refusedCall{RefusedCall: call, at: time.Now().Round(0)}
 		switch {
 		case u.st.worked == "" || u.st.worked == u.tool: // nobody knows whether agents can use anything there

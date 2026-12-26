@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,6 +88,68 @@ func TestOffWithAFileInTheWay(t *testing.T) {
 	}
 	if readManifest(t, path).Repos["docs-site"].Servers["linear"].Enabled {
 		t.Error("linear is still on")
+	}
+}
+
+// The settings come first. When a config file cannot follow, the words say what is true now and what helps.
+func TestASwitchWithAFolderThatCannotChange(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	folder := filepath.Join(home, "web-app", ".codex")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restore := readOnly(t, folder)
+	_, err := captureRun(t, "on", "notion", "--repo", "web-app")
+	for _, want := range []string{"the settings changed, but not every config file did: ", "~/web-app/.codex", "mcpscope render"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("it does not say %q: %v", want, err)
+		}
+	}
+	if !readManifest(t, path).Repos["web-app"].Servers["notion"].Enabled {
+		t.Error("the settings did not change")
+	}
+	restore()
+	succeeds(t, "render", "~/web-app/.codex/config.toml")
+}
+
+// Somebody can change a config file between the look at it and the write. The settings have changed by then,
+// so the command says that and names the file, and it does not end like a switch that worked.
+func TestASwitchWithAFileThatSomebodyChangesAtThatMoment(t *testing.T) {
+	home := testHome(t)
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "render")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "before"), readFile(t, path))
+	// This Git changes the entry of linear as soon as the settings are other ones. MCPScope asks two at the same
+	// time. Only one of them may do it, or the second one can read a file that the first one has just emptied.
+	script := "#!/bin/sh\n" +
+		"if ! cmp -s '" + path + "' '" + bin + "/before' && mkdir '" + bin + "/once' 2>/dev/null; then\n" +
+		"  sed 's#/linear#/changed#' '" + home + "/web-app/.mcp.json' > '" + bin + "/new' && cp '" + bin + "/new' '" + home + "/web-app/.mcp.json'\n" +
+		"fi\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := captureRun(t, "on", "notion", "--repo", "web-app", "--json")
+	for _, want := range []string{"the settings changed, but MCPScope may not change this file:", "~/web-app/.mcp.json: somebody changed the entry linear", "mcpscope adopt ~/web-app --takeover-foreign"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("it does not say %q: %v", want, err)
+		}
+	}
+	if render, _ := decode[map[string]any](t, out)["render"].(map[string]any); render["refused"] != true {
+		t.Errorf("the answer for a program is %s", out)
+	}
+	if !readManifest(t, path).Repos["web-app"].Servers["notion"].Enabled {
+		t.Error("the settings did not change")
+	}
+	if text := readFile(t, "web-app/.mcp.json"); !strings.Contains(text, "/changed") {
+		t.Errorf("the change of the other program is gone: %s", text)
 	}
 }
 

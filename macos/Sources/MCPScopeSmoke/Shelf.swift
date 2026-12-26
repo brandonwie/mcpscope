@@ -107,6 +107,11 @@ final class Shelf: PartialBackend {
 
     func logoutBroker(server: String) async throws { calls.append("logout \(server)") }
 
+    func addServer(_ server: NewServer) async throws {
+        calls.append("add \(server.name)")
+        catalog.append(Self.remote(server.name))
+    }
+
     func storeKey(server: String, header: String, key: String, replacesSignIn: Bool) async throws {
         calls.append("key \(server) \(header) \(key)" + (replacesSignIn ? " instead of a sign-in" : ""))
     }

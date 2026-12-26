@@ -59,9 +59,10 @@ func setupRestore(fs *flag.FlagSet) action {
 }
 
 // lastChange returns the backup of the newest change that is not a restore itself. Run twice, it
-// does not go on to the change before that: nobody who only wants to be sure expects this.
+// does not go on to the change before that: nobody who only wants to be sure expects this. A backup of
+// lost servers does not count: there is no change of MCPScope behind it, and the service can make one.
 func lastChange(backups []migrate.BackupRecord) (migrate.BackupRecord, error) {
-	i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.Kind != "restore" })
+	i := slices.IndexFunc(backups, func(b migrate.BackupRecord) bool { return b.Kind != "restore" && b.Kind != "lost" })
 	if i < 0 {
 		return migrate.BackupRecord{}, errors.New("there is no backup to restore. " + strings.TrimSuffix(backupMakers, "."))
 	}
@@ -90,6 +91,8 @@ func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups 
 	switch {
 	case same:
 		say("Nothing had to change. The backup is of %s: %s.\n", when, change)
+	case rec.Kind == "lost":
+		say("Put servers of %s back that had gone away with their file.\n", rec.RepoSlug)
 	case rec.RepoPath != "":
 		say("Put %s back to how it was before %s. This took back: %s.\n", rec.RepoSlug, when, change)
 	default:

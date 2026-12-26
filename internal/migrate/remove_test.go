@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/oauth"
@@ -102,8 +103,9 @@ func TestARemovalCanBeTakenBack(t *testing.T) {
 				t.Errorf("%+v", rep)
 			}
 			removed := s.tree(s.home)
+			had := regexp.MustCompile(`"had": \[[^]]*\]`) // the name stays there, for what an open Codex saves about the server later
 			for path, text := range removed {
-				if entryOf(name).MatchString(text) {
+				if entryOf(name).MatchString(had.ReplaceAllString(text, "")) {
 					t.Errorf("the server is still in %s:\n%s", path, text)
 				}
 			}
@@ -214,6 +216,76 @@ func TestARemovalForgetsTheSignIn(t *testing.T) {
 	s.must(store.Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "again"}))
 	if rep := s.takeBack(list[0].ID); len(rep.Skipped) > 0 {
 		t.Errorf("%q", rep.Skipped)
+	}
+}
+
+// removeMeanwhile takes sentry out while another process has the lock of the key store and saves this account.
+func (s *sandbox) removeMeanwhile(account oauth.TokenRecord) *RemoveReport {
+	s.Helper()
+	store := s.keys()
+	locked, removed, saved := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		saved <- store.WithWriteLock(func(w *oauth.Writer) error {
+			close(locked)
+			select {
+			case <-removed:
+			case <-time.After(200 * time.Millisecond): // the removal waits for this
+			}
+			none := func(oauth.TokenRecord) bool { return false }
+			return w.Swap(none, []oauth.TokenRecord{account})
+		})
+	}()
+	<-locked
+	rep := s.remove("sentry")
+	close(removed)
+	s.must(<-saved)
+	return rep
+}
+
+// The service can save a sign-in while the command takes the server out of the settings. Nobody would know of that account
+// afterwards, so it goes too. The report and the restore say so.
+func TestARemovalDuringTheEndOfASignIn(t *testing.T) {
+	s := newSandbox(t)
+	s.spread("sentry", sentry)
+	rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"})
+	if _, there := s.keys().Get("sentry", sentry.URL); there {
+		t.Error("the server is gone, and its sign-in is still there")
+	}
+	if !rep.SignedOut || !rep.SignIn || rep.Key {
+		t.Errorf("the report does not name the sign-in: %+v", rep)
+	}
+	s.says(s.takeBack(rep.BackupID), "sign-in of sentry did not come back", "mcpscope login sentry")
+}
+
+// The same for a key that somebody saves at this moment. The backup has it, unless another server needs it too.
+func TestARemovalWhileAKeyIsSaved(t *testing.T) {
+	for name, shared := range map[string]bool{"a key of its own": false, "a key of two servers": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			global := s.at(".claude.json")
+			s.write(global, `{}`)
+			s.importSentry(global)
+			if shared {
+				s.change(func(m *manifest.Manifest) {
+					second := m.Servers["sentry"]
+					second.BrokerID = "sentry-eu"
+					m.Servers["sentry-eu"] = second
+				})
+			}
+			s.must(s.keys().DeleteHeader(sentryRef, sentry.URL))
+			rep := s.removeMeanwhile(oauth.TokenRecord{ServerID: oauth.HeaderServerID(sentryRef), UpstreamURL: sentry.URL, AccessToken: "key-2"})
+			if rep.Key == shared || rep.SignedOut == shared || (len(rep.SharedWith) > 0) != shared {
+				t.Errorf("%+v", rep)
+			}
+			if _, there := s.keys().GetHeader(sentryRef, sentry.URL); there != shared {
+				t.Errorf("the key is still there: %v, want %v", there, shared)
+			}
+			back := s.takeBack(rep.BackupID)
+			if key, _ := s.keys().GetHeader(sentryRef, sentry.URL); key != "key-2" || len(back.Skipped) > 0 {
+				t.Errorf("after the restore the key is %q, and it says %q", key, back.Skipped)
+			}
+		})
 	}
 }
 
@@ -330,14 +402,29 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	s := newSandbox(t)
 	s.spread("sentry", sentry)
 	s.must(s.keys().Put(oauth.TokenRecord{ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"}))
-	key, away := filepath.Join(manifest.VaultDir(s.state), "vault.key"), s.at("vault.key")
-	s.must(os.Rename(key, away))
-	for _, dry := range []bool{true, false} {
+	vault := manifest.VaultDir(s.state)
+	key, away := filepath.Join(vault, "vault.key"), s.at("vault.key")
+	remove := func(dry bool, why string) {
+		t.Helper()
 		rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry", DryRun: dry})
 		s.must(err)
-		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it") {
+		if rep.SignedOut || len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0], "MCPScope cannot read its key store, so a sign-in or a key of sentry stays in it: "+why) {
 			t.Errorf("dry run %v: %+v", dry, rep)
 		}
+	}
+	if os.Geteuid() != 0 { // root can read everything
+		s.must(os.Chmod(vault, 0))
+		remove(true, "MCPScope may not read its key store in ~/.mcpscope/vault. ")
+		s.must(os.Chmod(vault, 0o700))
+	}
+	disk := s.at("disk")
+	s.must(os.Rename(vault, disk+"-away"))
+	s.must(os.Symlink(disk, vault))
+	remove(true, "MCPScope cannot find its key store: ~/.mcpscope/vault is a link to ~/disk, and nothing is there now. ")
+	s.must(os.Rename(disk+"-away", disk))
+	s.must(os.Rename(key, away))
+	for _, dry := range []bool{true, false} {
+		remove(dry, "The key store in ~/.mcpscope/vault is damaged, ")
 	}
 	if _, known := s.settings().Servers["sentry"]; known {
 		t.Error("the server is still there")
@@ -345,6 +432,61 @@ func TestARemovalWhenTheKeyStoreCannotBeRead(t *testing.T) {
 	s.must(os.Rename(away, key))
 	if _, there := s.keys().Get("sentry", sentry.URL); !there {
 		t.Error("the sign-in is gone, and nobody said so")
+	}
+}
+
+// Nobody signed in to this server, so its removal needs nothing of the key store, also when MCPScope may not write there. An
+// account that would stay is another matter.
+func TestARemovalWithoutTheRightToWriteKeys(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	for name, tc := range map[string]struct {
+		accounts []string // the servers that somebody signed in to
+		locked   string   // what nobody may write, in the folder of the key store
+	}{
+		"no account at all":          {nil, "."},
+		"the account of another one": {[]string{"notion"}, "vault.lock"},
+		"the account of this server": {[]string{"notion", "sentry"}, "vault.lock"},
+		"one of an older address":    {[]string{"notion", "sentry-old"}, "vault.lock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			s.spread("sentry", sentry)
+			accounts := map[string]oauth.TokenRecord{
+				"notion":     {ServerID: "notion", UpstreamURL: s.settings().Servers["notion"].URL, AccessToken: "signed-in"},
+				"sentry":     {ServerID: "sentry", UpstreamURL: sentry.URL, AccessToken: "signed-in"},
+				"sentry-old": {ServerID: "sentry", UpstreamURL: "https://old.sentry.dev/mcp", AccessToken: "older"},
+			}
+			store := s.keys()
+			for _, account := range tc.accounts {
+				s.must(store.Put(accounts[account]))
+			}
+			path := filepath.Join(manifest.VaultDir(s.state), tc.locked)
+			info, err := os.Stat(path)
+			s.must(err)
+			s.must(os.Chmod(path, info.Mode().Perm()&0o500))
+			t.Cleanup(func() { _ = os.Chmod(path, info.Mode()) })
+			before := s.read(s.path)
+
+			rep, err := RemoveServer(RemoveOptions{ManifestPath: s.path, StateDir: s.state, Server: "sentry"})
+			if len(tc.accounts) > 1 {
+				if err == nil || !strings.Contains(err.Error(), "chmod -R u+rwX") || s.read(s.path) != before {
+					t.Errorf("an account of sentry stays, and the removal says %v", err)
+				}
+				return
+			}
+			s.must(err)
+			if _, known := s.settings().Servers["sentry"]; known || rep.SignedOut {
+				t.Errorf("sentry is still there: %v, %+v", known, rep)
+			}
+			if len(tc.accounts) == 0 { // the restore of a removal needs no key store then either
+				s.takeBack(rep.BackupID)
+				if s.read(s.path) != before {
+					t.Error("sentry did not come back")
+				}
+			}
+		})
 	}
 }
 
@@ -520,7 +662,7 @@ func TestRestoreOfARemovalSaysWhatItLeavesAlone(t *testing.T) {
 		id := s.remove("sentry").BackupID
 		s.git(s.at("mobile-app"), "add", "-f", ".mcp.json")
 		shared := s.read(s.at("mobile-app/.mcp.json"))
-		s.says(s.takeBack(id), "~/mobile-app/.mcp.json", "Git")
+		s.says(s.takeBack(id), "~/mobile-app/.mcp.json", "Git", "Repair it with: mcpscope adopt ~/mobile-app")
 		if got := s.read(s.at("mobile-app/.mcp.json")); got != shared {
 			t.Errorf("a file that Git shares changed: %s", got)
 		}
@@ -736,29 +878,30 @@ var serverChanges = map[string]func(s *sandbox) (change func() error){
 func TestAChangeOfAServerThatStopsOrFails(t *testing.T) {
 	for name, prepare := range serverChanges {
 		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			change := prepare(s)
+			look := func() map[string]string {
+				files := s.work()
+				delete(files, filepath.Join(manifest.VaultDir(s.state), "tokens.enc")) // it differs after each write
+				return files
+			}
+			key := func() string { value, _ := s.keys().GetHeader(sentryRef, sentry.URL); return value }
+			had := key() // to open the key store creates it
+			before := look()
 			step, stopped := 0, true
-			for ; stopped; step++ {
-				s := newSandbox(t)
-				change := prepare(s)
-				look := func() map[string]string {
-					files := s.work()
-					delete(files, filepath.Join(manifest.VaultDir(s.state), "tokens.enc")) // it differs after each write
-					return files
-				}
-				key := func() string { value, _ := s.keys().GetHeader(sentryRef, sentry.URL); return value }
-				had := key() // to open the key store creates it
-				before := look()
-
+			for ; stopped; step++ { // each one begins where the last one ended
 				stopped = s.stopAt(step, func() { s.must(change()) })
 				s.hidden("after the stop", s.at("web-app"), s.at("api-server"))
 				last := s.last()
 				if (last.CompletedAt == "") != stopped {
 					t.Errorf("%+v", last)
 				}
-				if rep := s.takeBack(last.ID); len(rep.Skipped) > 0 {
+				rep := s.takeBack(last.ID)
+				if len(rep.Skipped) > 0 {
 					t.Errorf("%q", rep.Skipped)
 				}
 				s.same("after the stop and a restore", look(), before)
+				s.forget(last.ID, rep.UndoBackupID)
 
 				backups, err := ListBackups(s.state)
 				s.must(err)

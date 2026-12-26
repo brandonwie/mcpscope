@@ -112,6 +112,13 @@ private struct Words {
             effect = "The settings from before the restore come back. What you have added since then stays."
             parts = []
             kept = "Config files, sign-ins and keys stay as they are now."
+        case let .trustedRepo(slug):
+            effect = "Codex ignores the settings of \(slug) again."
+            kept = "Everything else stays as it is now."
+            done = effect
+        case let .restoredTrust(slug):
+            effect = "Codex uses the settings of \(slug) again."
+            kept = "Everything else stays as it is now."
         case .other:
             effect = "This app does not know this kind of change, so it cannot say what comes back."
             parts = []

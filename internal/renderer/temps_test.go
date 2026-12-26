@@ -4,37 +4,164 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
-	"time"
+
+	"github.com/brandonwie/mcpscope/internal/manifest"
 )
 
-// A write that never ended leaves its file, and the next write in that folder takes it away. A
-// write of this minute can be the one of another process.
-func TestOldTempFilesLeave(t *testing.T) {
-	root := t.TempDir()
-	dir, neighbour := filepath.Join(root, "web-app[1]"), filepath.Join(root, "web-app1") // the brackets are no pattern
-	old, fresh, other := filepath.Join(dir, ".mcpscope-1.tmp"), filepath.Join(dir, ".mcpscope-2.tmp"), filepath.Join(dir, "notes.tmp")
-	mine, next := filepath.Join(dir, ".mcpscope-notes.tmp"), filepath.Join(neighbour, ".mcpscope-3.tmp") // names that somebody else gave
-	for _, path := range []string{old, fresh, other, mine, next} {
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("Bearer fake"), 0o600)); err != nil {
-			t.Fatal(err)
+// left makes what commands leave that end in the middle of a write: files, and folders of a restore. Some are
+// beside the settings of an agent for all work, the hiding lines, the receipts and the settings of MCPScope.
+func (r *sharedRepo) left(repos ...string) (paths []string) {
+	r.t.Helper()
+	state := manifest.DefaultStateDir()
+	places := []string{r.home, filepath.Join(r.home, ".codex"), filepath.Join(r.home, ".gemini", "config"), filepath.Join(r.dir, ".git", "info"), state, manifest.ReceiptsDir(state)}
+	for _, dir := range repos {
+		for _, place := range []string{"", ".codex", ".opencode", ".agents/plugins", pluginDir} {
+			places = append(places, filepath.Join(dir, place))
 		}
 	}
-	yesterday := time.Now().Add(-24 * time.Hour)
-	for _, path := range []string{old, other, mine, next} {
-		if err := os.Chtimes(path, yesterday, yesterday); err != nil {
-			t.Fatal(err)
+	for _, place := range places {
+		file, folder := filepath.Join(place, ".mcpscope-17.tmp"), filepath.Join(place, ".mcpscope-bk-4.tmp")
+		r.must(os.MkdirAll(filepath.Join(folder, ".codex"), 0o755))
+		r.must(os.WriteFile(file, []byte("Bearer 1"), 0o600))
+		r.must(os.WriteFile(filepath.Join(folder, ".codex", "config.toml"), []byte("Bearer 1"), 0o600))
+		paths = append(paths, file, folder)
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// A command that ends in the middle of a write leaves a file with the access token in it. Git saw these files, and
+// they went away only with another write in the same folder, more than an hour later.
+func TestWhatAStoppedCommandLeaves(t *testing.T) {
+	r := newSharedRepo(t)
+	worktree := filepath.Join(r.home, "web-app-login")
+	runGit(t, r.dir, "worktree", "add", "-q", "-b", "login", worktree)
+	mine := []string{".mcpscope-notes.tmp", "docs/.mcpscope-1.tmp"} // another name, and another folder
+	for _, rel := range mine {
+		r.write(rel, "mine")
+	}
+	before, shown := r.files(), 0
+	_, err := Render(r.m, Options{EnsureExclude: true, Stopped: func() error {
+		for _, dir := range []string{r.dir, worktree} {
+			if files := r.shown(dir); len(files) > 0 {
+				t.Errorf("Git sees the access token in %v", files)
+			}
+		}
+		if temps, _ := filepath.Glob(filepath.Join(r.dir, ".mcpscope-[0-9]*.tmp")); len(temps) > 0 {
+			shown++
+		}
+		return nil
+	}})
+	if err != nil || shown == 0 {
+		t.Fatalf("no question while a new file was complete: %v", err)
+	}
+
+	for _, step := range []struct {
+		status string
+		run    func() (*Report, error)
+	}{
+		{"drift", func() (*Report, error) { return Render(r.m, Options{CheckOnly: true}) }},
+		{"removed", func() (*Report, error) { return Render(r.m, Options{EnsureExclude: true}) }},
+		{"removed", func() (*Report, error) { return CleanRepo(r.m, "web-app") }},
+	} {
+		left := r.left(r.dir, worktree)
+		if files := append(r.shown(r.dir), r.shown(worktree)...); len(files) > 0 {
+			t.Errorf("Git sees the access token in %v", files)
+		}
+		rep, err := step.run()
+		r.must(err)
+		var told []string
+		for _, a := range rep.Actions {
+			if a.Vendor == "all" && a.Status == step.status && strings.Contains(a.Detail, "stopped") {
+				told = append(told, a.Path)
+			}
+		}
+		if slices.Sort(told); !slices.Equal(told, left) {
+			t.Errorf("%s: it tells %v, want %v", step.status, told, left)
+		}
+		for _, path := range left {
+			if _, err := os.Lstat(path); os.IsNotExist(err) != (step.status == "removed") {
+				t.Errorf("%s: %s: %v", step.status, path, err)
+			}
+			r.must(os.RemoveAll(path))
 		}
 	}
-	if err := atomicWriteFile(filepath.Join(dir, ".mcp.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	r.same("after the clean", r.files(), before)
+	for _, rel := range mine {
+		r.read(rel)
 	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Errorf("the old file is still there: %v", err)
+}
+
+// When such a file cannot go away, it has to stay hidden from Git, and the report names it.
+func TestALeftoverThatCannotGoAway(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove everything")
 	}
-	for _, path := range []string{fresh, other, mine, next} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("%s is gone: %v", filepath.Base(path), err)
+	r := newSharedRepo(t)
+	r.render(Options{})
+	locked := filepath.Join(r.dir, ".mcpscope-bk-4.tmp", ".codex")
+	r.must(os.MkdirAll(locked, 0o755))
+	r.must(os.WriteFile(filepath.Join(locked, "config.toml"), []byte("Bearer 1"), 0o600))
+	r.must(os.Chmod(locked, 0o500))
+	defer os.Chmod(locked, 0o700)
+	rep := r.clean()
+	if i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Path == filepath.Dir(locked) }); i < 0 || rep.Actions[i].Status != "kept" || !strings.Contains(rep.Actions[i].Detail, "permission denied") {
+		t.Errorf("%+v", rep.Actions)
+	}
+	if files := r.shown(r.dir); len(files) > 0 {
+		t.Errorf("Git sees the access token in %v", files)
+	}
+	r.must(os.Chmod(locked, 0o700))
+	r.clean()
+	if text := r.read(".git/info/exclude"); strings.Contains(text, "mcpscope") {
+		t.Errorf("nothing needs these lines any more: %s", text)
+	}
+}
+
+// The next write takes away what an older one left beside other files, such as the settings of an agent.
+func TestAWriteRemovesOldTemps(t *testing.T) {
+	r := newSharedRepo(t)
+	dir := filepath.Join(r.home, "web-app[1]") // the brackets are no pattern
+	left, other := filepath.Join(dir, ".mcpscope-1.tmp"), filepath.Join(r.home, "web-app1", ".mcpscope-3.tmp")
+	mine, path := filepath.Join(dir, ".mcpscope-notes.tmp"), filepath.Join(dir, "settings.json")
+	for _, path := range []string{left, other, mine} {
+		r.must(os.MkdirAll(filepath.Dir(path), 0o700))
+		r.must(os.WriteFile(path, []byte("Bearer 1"), 0o600))
+	}
+	check := func(when string, there ...string) {
+		t.Helper()
+		for _, path := range []string{left, other, mine, path} {
+			if _, err := os.Lstat(path); os.IsNotExist(err) == slices.Contains(there, path) {
+				t.Errorf("%s: %s: %v", when, path, err)
+			}
 		}
+	}
+	if err := ReplaceFile(path, []byte("old"), []byte("{}"), 0o600); !errors.Is(err, ErrFileChanged) {
+		t.Error(err)
+	}
+	check("without a write", left, other, mine)
+	r.must(ReplaceFile(path, nil, []byte("{}"), 0o600))
+	check("after a write", other, mine, path)
+}
+
+// A restore that puts a whole folder in the place of a link completes it beside the link. When it was stopped, nobody
+// looked there for what it left, because the config of the agent is behind the link.
+func TestALeftoverBesideALinkGoes(t *testing.T) {
+	r := newSharedRepo(t)
+	plugins, shared := filepath.Join(r.dir, ".agents", "plugins"), filepath.Join(r.home, "shared")
+	left, mine := filepath.Join(plugins, ".mcpscope-bk-4.tmp"), filepath.Join(shared, ".mcpscope-bk-4.tmp")
+	r.must(os.RemoveAll(filepath.Join(r.dir, pluginDir)))
+	r.must(os.MkdirAll(left, 0o755))
+	r.must(os.MkdirAll(mine, 0o755))
+	r.must(os.Symlink(shared, filepath.Join(r.dir, pluginDir)))
+	RemoveTemps(Options{}, r.dir)
+	if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Lstat(mine); err != nil { // that folder belongs to the owner
+		t.Error(err)
 	}
 }

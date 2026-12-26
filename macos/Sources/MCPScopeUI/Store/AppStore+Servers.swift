@@ -19,23 +19,27 @@ extension AppStore {
     /// change.
     @discardableResult
     public func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure? = nil) -> Task<Void, Never> {
-        let row = repoServer(server, in: repo)
-        if exposure == .gateway, let row, !row.isRemote, row.allowDaemonStdio != true {
-            ask("Let MCPScope run \(server)?",
-                "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
-                    + "Allow it only when you know this command.",
-                command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
-                button: on ? "Allow and Turn On" : "Allow", about: .serverInRepo(server: server, repo: repo)) { [self] in
-                setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: true)
-            }
-            return Task {}
-        }
-        return setServer(server, in: repo, on: on, exposure: exposure, approvesCommand: false)
+        if exposure == .gateway, askToRun(server, in: repo, on: on) { return Task {} }
+        return setServer(server, in: repo, on: on, exposure: exposure, approved: nil)
     }
 
+    /// Asks before MCPScope may run the command of a local server. Returns false when nobody has to allow it.
+    private func askToRun(_ server: String, in repo: String, on: Bool, after news: String? = nil) -> Bool {
+        guard let row = repoServer(server, in: repo), !row.isRemote, row.allowDaemonStdio != true else { return false }
+        let item = PendingItem.serverInRepo(server: server, repo: repo), seen = seen(item)
+        ask("Let MCPScope run \(server)?",
+            "MCPScope will run this command on your Mac, in the folder of \(repo), so that running sessions can use it. "
+                + "Allow it only when you know this command.",
+            after: news, command: row.commandPreview.isEmpty ? "(command unavailable)" : row.commandPreview,
+            button: on ? "Allow and Turn On" : "Allow", about: item) { [self] in
+            setServer(server, in: repo, on: on, exposure: .gateway, approved: seen)
+        }
+        return true
+    }
+
+    /// - Parameter approved: The command that the user has allowed.
     @discardableResult
-    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?,
-                           approvesCommand: Bool) -> Task<Void, Never> {
+    private func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, approved: Seen?) -> Task<Void, Never> {
         let item = PendingItem.serverInRepo(server: server, repo: repo), key = ServerInRepo(server: server, repo: repo)
         let before = self.repo(repo)?.servers.first { $0.name == server }
         let isOnlyMode = before?.enabled == on && exposure != nil
@@ -52,8 +56,12 @@ extension AppStore {
             $0.snapshot?.setServer(server, in: repo, on: on, exposure: exposure)
         }) { [self] in
             do {
+                if let approved, let news = try await whatChanged(since: approved) {
+                    if !askToRun(server, in: repo, on: on, after: news) { post(.warning, news, about: item) }
+                    throw CancellationError()
+                }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
-                                                      approveStdio: approvesCommand)
+                                                      approveStdio: approved != nil)
                 guard result.appliesTo != "live" else { return }
                 newSessionSwitches.insert(key)
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
@@ -229,6 +237,8 @@ extension AppStore {
                 forget(undo)
                 throw error
             }
+            // The service has ended an open sign-in. No status shows a pause that the user takes back at once.
+            if paused { stopWaiting(for: server) }
         }
     }
 
@@ -254,7 +264,16 @@ extension AppStore {
     public func signIn(to server: String) -> Task<Void, Never> {
         change(.server(server), failure: "Could not start the sign-in to \(server)") { [self] in
             try checkKeyStore()
-            let start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            let start: LoginStart
+            do {
+                start = try await backend.loginBroker(server: self.server(server)?.brokerKey ?? server)
+            } catch {
+                // The service ends an older sign-in before it registers a new one, so that page can be dead by now. When it is not, the
+                // status still tells that the user has signed in.
+                stopWaiting(for: server)
+                throw error
+            }
+            stopWaiting(for: server)
             guard !start.isNotNeeded else { return postNoSignIn(at: server, refused: start.refusedCall) }
             if start.browserOpened == false { host?.open(try signInPage(start.authURL)) }
             waitForSignIn(to: server)
@@ -288,7 +307,8 @@ extension AppStore {
     /// The user has a sign-in page for this server open. Show "Waiting for your browser" and let them
     /// start again.
     public func isSigningIn(to server: String) -> Bool {
-        signIns.contains(server)
+        // A pause ends the sign-in, and in the app it shows at once.
+        signIns[server] != nil && self.server(server)?.isPaused == false
     }
 
     /// Whether to offer Sign In: the service runs and knows the server, which uses an account that is not signed in.
@@ -298,21 +318,28 @@ extension AppStore {
     }
 
     /// Asks if the saved sign-in of this server should be deleted. `askToRemoveKey(of:)` does the same for a key.
-    public func askToSignOut(of server: String) {
+    public func askToSignOut(of server: String, after news: String? = nil) {
+        let seen = seen(.server(server))
         ask("Sign out of \(server)?",
             // Some servers also work without an account.
             "MCPScope deletes the saved sign-in from this Mac. No repository and no agent on this Mac can use \(server) with your account "
                 + "until you sign in again.",
-            button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
+            after: news, button: "Sign Out", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not sign out of \(server)") { [self] in
                 try checkKeyStore()
+                if let news = try await whatChanged(since: seen) {
+                    // The same command would delete a key.
+                    guard self.server(server)?.authTier == "broker" else { return post(.warning, news, about: .server(server)) }
+                    return askToSignOut(of: server, after: news)
+                }
                 try await backend.logoutBroker(server: self.server(server)?.brokerKey ?? server)
+                stopWaiting(for: server)
                 post(.success, "Signed out of \(server).", about: .server(server))
             }
         }
     }
 
-    /// The service starts a sign-in also when it cannot save one. It then fails at its end, in the browser.
+    /// The service starts no sign-in that it cannot save, but it knows only when it tries. The status knows it before.
     private func checkKeyStore() throws {
         if let keyObstacle { throw NoKeyStore(errorDescription: keyObstacle) }
     }
@@ -322,23 +349,49 @@ extension AppStore {
     }
 
     private func waitForSignIn(to server: String) {
-        signIns.insert(server)
-        signInTimers[server]?.cancel()
+        signIns[server] = OpenSignIn()
         signInTimers[server] = Task {
             try? await Task.sleep(for: timing.signIn)
             guard !Task.isCancelled else { return }
-            signIns.remove(server)
+            signIns[server] = nil
         }
     }
 
-    /// The sign-in ends in the browser, so only the status can tell that it worked.
+    /// Nobody can finish the sign-in in the browser any more, or somebody has.
+    private func stopWaiting(for server: String) {
+        guard signIns.removeValue(forKey: server) != nil else { return }
+        signInTimers.removeValue(forKey: server)?.cancel()
+        // It says that the user has to finish the sign-in.
+        notices.removeAll { $0.item == .server(server) && $0.kind == .info }
+    }
+
+    /// The sign-in ends in the browser, so only the status can tell that it worked. The service also ends one when somebody
+    /// pauses, changes or removes the server or signs out of it, no matter where, and when it stops itself. Then the page in the
+    /// browser says why.
     func finishSignIns() {
-        for name in signIns where server(name)?.signIn == .signedIn {
-            signIns.remove(name)
-            signInTimers.removeValue(forKey: name)?.cancel()
-            post(.success, "Signed in to \(name).", about: .server(name))
+        for (name, start) in signIns {
+            let row = server(name), isRunning = snapshot?.brokerReachable == true
+            let now = OpenSignIn(server: seen(.server(name)), service: snapshot?.instanceID, hasOldAccount: row?.tokenExpiresAt != nil)
+            if row?.signIn == .signedIn {
+                stopWaiting(for: name)
+                post(.success, "Signed in to \(name).", about: .server(name))
+            } else if row?.isPaused != false || !isRunning || start.server != nil && start != now {
+                stopWaiting(for: name)
+            } else if start != now {
+                signIns[name] = now
+            }
         }
     }
+}
+
+/// A sign-in that the user has to finish in the browser.
+struct OpenSignIn: Equatable {
+    /// The server and the run of the service that it belongs to. The first status after the start tells both, because what the
+    /// page showed at the click can be older.
+    var server: Seen?
+    var service: String?
+    /// The server does not accept the saved account any more. A sign-out deletes that one.
+    var hasOldAccount = false
 }
 
 // MARK: - The new position of a switch

@@ -2,6 +2,8 @@ package migrate
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/renderer"
@@ -24,6 +26,10 @@ type DisconnectReport struct {
 	BackupID   string           `json:"backup_id"`   // a restore of it connects the repository again
 	Left       []FileNote       `json:"left"`        // files that still have its entries, worktrees that are away, and links that it replaced
 	WorktreeOf string           `json:"worktree_of"` // the repository that keeps this worktree up to date now, or ""
+	Notes      []string         `json:"notes"`       // sentences about a change before this one that was stopped
+
+	// Files of this worktree that WorktreeOf could not write, so their agents have none of its servers.
+	BlockedFiles []FileNote `json:"blocked_files"`
 }
 
 // Disconnect takes a repository out of MCPScope. Connecting it again could not bring back its
@@ -35,7 +41,7 @@ func Disconnect(opts DisconnectOptions) (*DisconnectReport, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = manifest.DefaultStateDir()
 	}
-	rep := &DisconnectReport{Removed: opts.Slug, Left: []FileNote{}}
+	rep := &DisconnectReport{Removed: opts.Slug, Left: []FileNote{}, Notes: []string{}, BlockedFiles: []FileNote{}}
 	err := manifest.WithLock(opts.ManifestPath, func() error { return disconnect(opts, rep) })
 	if err != nil {
 		return nil, err
@@ -52,6 +58,14 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 	if !ok {
 		return fmt.Errorf("unknown repo %q in manifest", opts.Slug)
 	}
+	stops, err := stoppedChanges(opts.StateDir, opts.ManifestPath, repoFolder(repo))
+	if err != nil {
+		return err
+	}
+	if len(stops) > 0 && stops[0].as && opts.Clean {
+		return stops[0].disconnect(opts, rep)
+	}
+	rep.Notes = append(rep.Notes, goneNotes(stops)...)
 	render := renderer.Options{StateDir: opts.StateDir, ClaudeConfigDir: opts.ClaudeConfigDir}
 	after := cloneManifest(m)
 	delete(after.Repos, opts.Slug)
@@ -79,20 +93,39 @@ func disconnect(opts DisconnectOptions, rep *DisconnectReport) error {
 		rep.Left = LeftFiles(rep.Clean)
 		rep.Cleaned = len(rep.Left) == 0
 	}
-	rep.WorktreeOf = handBack(after, rec.RepoPath, opts.Slug, render)
+	var blocked []FileNote
+	rep.WorktreeOf, blocked = handBack(after, rec.RepoPath, opts.Slug, render)
+	rep.BlockedFiles = append(rep.BlockedFiles, blocked...)
 	return nil
 }
 
 // handBack writes the config of a linked worktree that has no entry of its own any more, when its
 // main repository is connected: the worktree belongs to that one again. The service would see that
 // only after its next start. was is the name of the entry that is gone. handBack returns the name of
-// the repository. A file that MCPScope may not write is no error of this change, and `mcpscope
-// doctor` shows it.
-func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) string {
-	keeper := keeperOf(m, folder)
-	if keeper != "" && renderer.TakeReceipts(m, was, keeper, opts) == nil {
-		opts.RepoFilter, opts.EnsureExclude = keeper, true
-		_, _ = renderer.Render(m, opts)
+// the repository, and the files of the worktree that it could not write. That is no error of this change.
+func handBack(m *manifest.Manifest, folder, was string, opts renderer.Options) (keeper string, blocked []FileNote) {
+	if keeper = renderer.KeptBy(m, folder); keeper == "" {
+		return "", nil
 	}
-	return keeper
+	err := renderer.ForgetOutdated(m, keeper, folder, opts)
+	if err == nil {
+		err = renderer.TakeReceipts(m, was, keeper, opts)
+	}
+	if err == nil {
+		opts.RepoFilter, opts.EnsureExclude = keeper, true
+		var rep *renderer.Report
+		rep, err = renderer.Render(m, opts)
+		if rep != nil {
+			others := slices.DeleteFunc(renderer.Folders(m, keeper), func(dir string) bool { return dir == folder })
+			for _, a := range rep.Actions {
+				if strings.HasPrefix(a.Status, "refused") && (within([]string{folder}, a.Path) || !within(others, a.Path)) {
+					blocked = append(blocked, fileNote(a))
+				}
+			}
+		}
+	}
+	if err != nil {
+		blocked = append(blocked, FileNote{Path: folder, Reason: err.Error()})
+	}
+	return keeper, blocked
 }

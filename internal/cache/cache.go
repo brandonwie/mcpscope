@@ -167,7 +167,7 @@ func (c *Cache) GetOrLoad(
 	if serveFromCache {
 		if elem, ok := c.items[key]; ok {
 			ent := elem.Value.(*Entry)
-			if now.Before(ent.CreatedAt.Add(c.ttlLocked(ent))) {
+			if c.freshLocked(ent) {
 				c.lru.MoveToFront(elem)
 				c.stats.Hits++
 				c.stats.BytesSaved += int64(len(ent.Payload))
@@ -332,6 +332,18 @@ func (c *Cache) Stats() Stats {
 	st := c.stats
 	st.Entries = len(c.items)
 	return st
+}
+
+// Has reports whether GetOrLoad has a payload for key without its loader.
+func (c *Cache) Has(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.items[key]
+	return ok && c.freshLocked(elem.Value.(*Entry))
+}
+
+func (c *Cache) freshLocked(ent *Entry) bool {
+	return time.Now().Before(ent.CreatedAt.Add(c.ttlLocked(ent)))
 }
 
 // ttlLocked asks for the limit of now, so a shorter one also counts for entries from before it.

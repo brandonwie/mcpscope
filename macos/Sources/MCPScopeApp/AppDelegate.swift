@@ -43,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .milliseconds(20))
         }
         startAtConnect(from: place)
-        openWindow()
+        // A link or a click in the panel can have opened a window meanwhile, and that one stays in front.
+        if !activator.hasWindow { openWindow() }
         guard store.snapshot == nil else { return }
         await store.start().value
         startAtConnect(from: place)

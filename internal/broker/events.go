@@ -42,6 +42,13 @@ type DaemonInfo struct {
 	Revision   uint64 `json:"revision,omitempty"`
 
 	Unwritten []Unwritten `json:"unwritten,omitempty"`
+	OldKeys   []OldKey    `json:"old_keys,omitempty"`
+}
+
+// OldKey says that an agent of a repository came with a key that MCPScope does not have any more.
+type OldKey struct {
+	Repo string    `json:"repo"`
+	Last time.Time `json:"last"`
 }
 
 // Unwritten says that a repository misses config files, which the daemon could not write.

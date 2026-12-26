@@ -1,8 +1,6 @@
 package renderer
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/brandonwie/mcpscope/internal/manifest"
@@ -16,23 +14,8 @@ import (
 // A clash that was there before the change does not stop it, and settings that MCPScope cannot read
 // do not either.
 func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) []Action {
-	dir := opts.CodexHome
-	if dir == "" {
-		dir = os.Getenv("CODEX_HOME")
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		dir = filepath.Join(home, ".codex")
-	}
-	path := filepath.Join(dir, "config.toml")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	own, err := CodexServerTables(string(raw))
+	path := opts.forAllWork("codex")
+	own, err := opts.codexServers()
 	if err != nil {
 		return nil
 	}
@@ -50,6 +33,15 @@ func CodexClashes(before, after *manifest.Manifest, slug string, opts Options) [
 		})
 	}
 	return clashes
+}
+
+// codexServers returns the servers in the settings that Codex has for every folder.
+func (o Options) codexServers() (map[string]any, error) {
+	raw, err := readFile(o.forAllWork("codex"))
+	if err != nil {
+		return nil, err
+	}
+	return CodexServerTables(string(raw))
 }
 
 // codexForms tells what the tables have that MCPScope writes for Codex in a repository.

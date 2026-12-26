@@ -50,6 +50,8 @@ public protocol Backend: Sendable {
     func renderAll() async throws -> ConfigFilesReport
     /// Writes the config files of one repo and its worktrees again.
     func render(repo: String) async throws
+    /// Lets Codex use all settings in this folder of a connected repo. Until it trusts the folder, it ignores them.
+    func trustCodex(repoPath: String) async throws -> TrustResult
     func restore(backupID: String) async throws -> RestoreResult
 
     // MARK: Managing
@@ -133,6 +135,7 @@ extension PartialBackend {
     public func removeRepo(slug: String, clean: Bool) async throws -> RemoveRepoResult { throw unavailable }
     public func renderAll() async throws -> ConfigFilesReport { throw unavailable }
     public func render(repo: String) async throws { throw unavailable }
+    public func trustCodex(repoPath: String) async throws -> TrustResult { throw unavailable }
     public func restore(backupID: String) async throws -> RestoreResult { throw unavailable }
 
     public func addServer(_ server: NewServer) async throws { throw unavailable }

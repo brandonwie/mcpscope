@@ -22,7 +22,7 @@ import (
 
 // BackedUpItem records how one file, folder or link was before a change.
 type BackedUpItem struct {
-	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "codex_trust" | "referent"
+	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "codex_trust" | "referent" | "lost_servers"
 	Vendor        string        `json:"vendor,omitempty"`
 	OriginalPath  string        `json:"original_path"`
 	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
@@ -31,15 +31,19 @@ type BackedUpItem struct {
 	SymlinkTarget string        `json:"symlink_target,omitempty"`
 	SnapshotRel   string        `json:"snapshot_rel,omitempty"`
 	SHA256        string        `json:"sha256,omitempty"`
+	RealDir       string        `json:"real_dir,omitempty"` // the folder that it is in, without links
+	Moved         bool          `json:"moved,omitempty"`    // a config file of the repository that is behind a link of its owner. Like a global one, only entries of it change
 	PrunedServers []string      `json:"pruned_servers,omitempty"`
 
 	// What the change made of it, since version 0.4. A restore needs that to tell the change
 	// from later work.
 	NewFolders  int        `json:"new_folders,omitempty"`     // folders above an absent file that were absent too
 	AfterRel    string     `json:"after_rel,omitempty"`       // the settings of MCPScope after the change
-	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store, or a file or a folder of a repository, after the change
-	Removed     []EntryRef `json:"removed_entries,omitempty"` // servers that left a global agent config, or that the change was going to take out
-	Added       []EntryRef `json:"added_entries,omitempty"`   // servers of the owner that came into an agent config
+	AfterSHA256 string     `json:"after_sha256,omitempty"`    // the key store after the change, or an agent config: see sum. Empty when nobody noted it
+	AfterMode   uint32     `json:"after_mode,omitempty"`      // of an agent config in a repository
+	Removed     []EntryRef `json:"removed_entries,omitempty"` // entries that left an agent config, or that the change was going to take out
+	Added       []EntryRef `json:"added_entries,omitempty"`   // entries that came into an agent config
+	ByEntry     bool       `json:"by_entry,omitempty"`        // Removed and Added have all that the change did to the entries
 	StoredKeys  []KeyRef   `json:"stored_keys,omitempty"`     // keys that came into the key store
 	TrustFolder string     `json:"trust_folder,omitempty"`    // of kind codex_trust: the folder that Codex trusts more or less since then
 	TrustLevel  string     `json:"trust_level,omitempty"`     // of kind codex_trust: the level of that folder, empty when it has none
@@ -56,7 +60,7 @@ type KeyRef struct {
 type BackupRecord struct {
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
-	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "trust" | "restore"
+	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "trust" | "restore" | "lost"
 	RestoreOf     string         `json:"restore_of,omitempty"` // of kind restore: the backup that was restored
 	Server        string         `json:"server,omitempty"`     // of kind remove, and of the restore of one: the server that left all repositories
 	SignedOut     bool           `json:"signed_out,omitempty"` // of kind remove: a sign-in went away, and no restore brings it back
@@ -95,14 +99,17 @@ func (rec *BackupRecord) Finished() bool {
 }
 
 // Later returns the first change of the same thing that finished after a change that did not. A restore
-// of the older one would only break what works since then. It is nil when there is none.
+// of the older one would only break what works since then. It is nil when there is none. One that is taken back
+// does not count, and neither does the restore that did this. Lost servers are no change at all.
 func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 	if rec.Finished() {
 		return nil
 	}
+	after := func(b BackupRecord) bool { return b.CreatedAt > rec.CreatedAt }
 	for i, b := range all {
 		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
-		if same && b.Finished() && b.CreatedAt > rec.CreatedAt && (later == nil || b.CreatedAt < later.CreatedAt) {
+		undone := b.Kind == "lost" || b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
+		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) {
 			later = &all[i]
 		}
 	}
@@ -136,7 +143,7 @@ func newBackupID(slug string) string {
 func describe(path string) (item BackedUpItem, raw []byte, err error) {
 	item.OriginalPath = path
 	fi, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if noFile(err) {
 		item.EntryType = "absent"
 		return item, nil, nil
 	}
@@ -167,18 +174,51 @@ func (item *BackedUpItem) sameAs(now BackedUpItem) bool {
 	return item.EntryType == now.EntryType && item.SHA256 == now.SHA256 && item.SymlinkTarget == now.SymlinkTarget && sameMode
 }
 
-// sum tells what is at a path in one word, also for a link. It is empty when there is nothing.
+// sum tells what is at a path in one word, also for a link and for nothing.
 func (item *BackedUpItem) sum() string {
-	if item.EntryType == "symlink" {
+	switch item.EntryType {
+	case "absent":
+		return "absent"
+	case "symlink":
 		return digest([]byte("link to " + item.SymlinkTarget))
 	}
 	return item.SHA256
 }
 
+// touched reports whether the change behind the backup did something to a path, as far as the backup
+// knows it. The global config of an agent changes behind its link.
+func (item *BackedUpItem) touched() bool {
+	if item.Kind == "global_config" && item.Referent != nil {
+		return item.AfterSHA256 != item.Referent.sum()
+	}
+	return item.AfterSHA256 != item.sum() || item.AfterMode != 0 && item.AfterMode != item.Mode
+}
+
+// repo returns the name of the repository that a receipt is about.
+func (item *BackedUpItem) repo() string {
+	return strings.TrimSuffix(filepath.Base(item.OriginalPath), ".json")
+}
+
+// holds reports whether an item is a file that can have entries of MCPScope for an agent in a folder.
+func (item *BackedUpItem) holds(dir, agent string) bool {
+	if item.Vendor != agent {
+		return false
+	}
+	switch item.Kind {
+	case "repo_stub", "foreign_plugin":
+		return item.folder() == dir
+	case "global_config": // Claude Code's own settings for a folder
+		return agent == "claude" && (item.AfterSHA256 == "" || slices.ContainsFunc(slices.Concat(item.Removed, item.Added), func(e EntryRef) bool {
+			return len(e.Object) > 1 && e.Object[1] == dir
+		}))
+	}
+	return false
+}
+
 // snapshotPath captures the exact pre-change state of origPath into bundleDir/objects/.
 func snapshotPath(bundleDir, kind, vendor, origPath string) (BackedUpItem, error) {
 	item, raw, err := describe(origPath)
-	item.Kind, item.Vendor = kind, vendor
+	item.Kind, item.Vendor, item.RealDir = kind, vendor, realPath(filepath.Dir(origPath))
 	var file *os.PathError
 	if errors.Is(err, os.ErrPermission) && errors.As(err, &file) {
 		err = fmt.Errorf("nothing was changed, because MCPScope may not read %s for the backup. Repair it with: %s", renderer.Tilde(file.Path), renderer.OpenCommand(file.Path))
@@ -303,10 +343,16 @@ func readReceipt(stateDir, backupID string) (*BackupRecord, error) {
 // readFile returns the text of a file, or nil when there is none.
 func readFile(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if noFile(err) {
 		return nil, nil
 	}
 	return raw, err
+}
+
+// noFile reports whether an error says that nothing is at a path. A file can also be in the place of a
+// folder above it.
+func noFile(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func writePrivateFile(path string, data []byte, mode os.FileMode) error {
@@ -444,8 +490,8 @@ func (rec *BackupRecord) restoreItems(includeSources bool) []BackedUpItem {
 		items = append(items, it)
 		if it.Referent != nil {
 			behind := *it.Referent
-			if it.Kind == "global_config" {
-				behind.Kind = it.Kind
+			if !slices.Contains([]string{"repo_stub", "foreign_plugin", "legacy"}, it.Kind) {
+				behind.Kind = it.Kind // such a file changes behind its link
 			}
 			items = append(items, behind)
 		}

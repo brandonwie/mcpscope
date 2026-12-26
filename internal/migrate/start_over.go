@@ -29,27 +29,19 @@ func StartOver(stateDir, path string, m *manifest.Manifest) (backupID string, er
 // old settings come back, and work with the new ones stays beside them. undoTrust takes back what
 // TrustCodex did.
 func Undo(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
-	rec, err := readReceipt(stateDir, backupID)
+	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	item, trust := rec.item("manifest"), rec.item("codex_trust")
-	if trust == nil && (rec.RepoSlug != startOver || rec.RepoPath != "" || item == nil) {
+	item, trust := r.rec.item("manifest"), r.rec.item("codex_trust")
+	if trust == nil && (r.rec.RepoSlug != startOver || r.rec.RepoPath != "" || item == nil) {
 		return RestoreBackup(stateDir, backupID)
-	}
-	r := &restoration{
-		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
-		rep:  &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
-		gone: map[string]manifest.ServerConfig{}, back: map[string]manifest.ServerConfig{},
 	}
 	undo := func() error { return r.undoStartOver(item) }
 	if trust != nil {
 		undo = func() error { return r.undoTrust(trust) }
 	}
-	if err := manifest.WithLock(rec.ManifestPath, undo); err != nil {
+	if err := manifest.WithLock(r.rec.ManifestPath, undo); err != nil {
 		return nil, err
 	}
 	return r.rep, nil
@@ -62,12 +54,12 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	if err := r.readAround(item); err != nil {
 		return err
 	}
-	now, _, err := describe(item.OriginalPath)
+	now, text, err := describe(realPath(item.OriginalPath)) // a link of the user to the settings stays
 	if err != nil {
 		return err
 	}
-	write := func() error { return item.putBack(r.bundle, now) } // word for word
-	if item.AfterRel != filepath.Join("objects", now.SHA256) {   // somebody worked with the new settings
+	write := func() error { return item.putTextBack(r.bundle, now, text) } // word for word
+	if item.AfterRel != filepath.Join("objects", now.SHA256) {             // somebody worked with the new settings
 		if err := r.mergeSettings(); err != nil {
 			return err
 		}
@@ -83,7 +75,7 @@ func (r *restoration) undoStartOver(item *BackedUpItem) error {
 	if err != nil {
 		return fmt.Errorf("the restore failed: %w", err)
 	}
-	if after, _, err := describe(item.OriginalPath); err == nil && !after.sameAs(now) {
+	if after, _, err := describe(realPath(item.OriginalPath)); err == nil && !after.sameAs(now) {
 		r.rep.RestoredItems = append(r.rep.RestoredItems, item.OriginalPath)
 		r.noteOldFiles(item.OriginalPath)
 	}

@@ -64,7 +64,7 @@ func TestConfirmAFolder(t *testing.T) {
 	fix := s.worktree(web, "web-app-fix")
 	m := catalog()
 	for dir, asks := range map[string]bool{web: false, fix: true} {
-		f, err := CheckFolder(m, dir, "", false)
+		f, err := CheckFolder(m, "", dir, "", false)
 		s.must(err)
 		if err := f.Confirm(nil); asks != errors.Is(err, ErrNeedsConfirmation) {
 			t.Errorf("%s: %v", dir, err)
@@ -72,7 +72,7 @@ func TestConfirmAFolder(t *testing.T) {
 		s.must(f.Confirm([]string{"worktree"}))
 	}
 	m.Repos["web-app-fix"] = manifest.RepoConfig{Path: fix}
-	f, err := CheckFolder(m, fix, "", false)
+	f, err := CheckFolder(m, "", fix, "", false)
 	s.must(err)
 	s.must(f.Confirm(nil)) // it is connected already
 }
@@ -86,17 +86,17 @@ func TestTheHomeFolderIsNoRepositoryToConnect(t *testing.T) {
 	notes := filepath.Join(s.home, "notes")
 	s.must(os.MkdirAll(notes, 0o755))
 	for dir, says := range map[string]string{s.home: "one by one", notes: "Run `git init` there first"} {
-		if _, err := CheckFolder(catalog(), dir, "", false); !errors.Is(err, ErrWrongFolder) || !strings.Contains(err.Error(), says) {
+		if _, err := CheckFolder(catalog(), "", dir, "", false); !errors.Is(err, ErrWrongFolder) || !strings.Contains(err.Error(), says) {
 			t.Errorf("%s: %v", dir, err)
 		}
 		if _, err := Adopt(AdoptOptions{ManifestPath: s.path, StateDir: s.state, RepoPath: dir}); !errors.Is(err, ErrWrongFolder) {
 			t.Errorf("connect %s: %v", dir, err)
 		}
-		_, err := CheckFolder(catalog(), dir, "", true) // read only it writes nothing
+		_, err := CheckFolder(catalog(), "", dir, "", true) // read only it writes nothing
 		s.must(err)
 	}
 	web := s.newRepo("web-app")
-	if _, err := CheckFolder(catalog(), web, "", false); err != nil {
+	if _, err := CheckFolder(catalog(), "", web, "", false); err != nil {
 		t.Errorf("a repository below it: %v", err)
 	}
 	if text := s.read(filepath.Join(s.home, ".codex", "config.toml")); text != "model = \"mine\"\n" {

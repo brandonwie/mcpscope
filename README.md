@@ -1,88 +1,232 @@
+<p align="center"><img src="macos/Resources/AppIcon.svg" width="112" alt=""></p>
+
 # MCPScope
 
-**Standalone, vendor-neutral MCP proxy, OAuth 2.1 coordinator, RAM response cache, and per-repository / linked-worktree manager — shipped as one native macOS menu bar app + zero-dependency Go binary (MIT).**
+MCPScope is a Mac app and a command line tool for the MCP servers of your coding agents.
+You sign in to each server once for Claude Code, Codex, Antigravity and OpenCode 2, and you choose which repositories can use it.
+One small service on your own computer passes on the requests, and the menu bar, the window and the terminal always show the same state.
 
-No external proxy daemon to install. No third-party runtime. Install **one app** (`MCPScope.app`), sign in **once** per remote MCP account, and share that session cleanly across **Claude Code**, **Codex CLI**, **Antigravity (AGY)**, and **OpenCode 2**.
+<p align="center"><img src="docs/images/window-repository.png" width="800" alt="The window of MCPScope with one repository: a switch for each server, the agents that get these servers, and the worktrees"></p>
 
----
+## Install
 
-## What MCPScope Does
+There is no signed release. You build the app on your own Mac, or only the command line tool on macOS or Linux.
 
-1. **Built-in Standalone Proxy, Live SSE Toggle & Single Sign-In (`mcpscope serve`):**
-   - Exposes repo-scoped native Streamable HTTP endpoints (`http://127.0.0.1:8787/mcp/r/<repo>/s/<server>`) protected by a local `Authorization: Bearer` token (`~/.mcpscope/run/local.token`) plus strict loopback `Host`/`Origin` checks, preserving each vendor's native tool names and permission rules.
-   - Keeps all control/admin routes (`/api/v1/*`) exclusively on the `0600` Unix domain socket (`~/.mcpscope/run/mcpscope.sock`) — never reachable from TCP or browser tabs.
-   - Handles RFC 9728 / RFC 8414 `.well-known` discovery, RFC 7591 Dynamic Client Registration, PKCE `S256` browser login, **singleflight** refresh-token rotation (preventing concurrent-session revocation storms), and AES-256-GCM encrypted local token storage (`~/.mcpscope/vault/tokens.enc`).
-   - **Live mid-session add/remove across all 3 vendors (Disjoint Dual-Plane):**
-     - **Plane A (Default native per-server):** Always registers repo-scoped entries (`/mcp/r/<repo>/s/<server>`) so `mcpscope toggle` causes zero repo-file churn; toggles push `notifications/tools/list_changed` immediately over Streamable HTTP `GET` SSE and enforce repo grants / persistent global kills (`~/.mcpscope/state/kills.json`) in real time, returning `HTTP 200 OK` with `{"tools": []}` when disabled or awaiting login (avoiding Claude Code `401` OAuth storms and stale `mcp-needs-auth-cache.json` blockers).
-     - **Plane B (Permanent 3-tool dynamic gateway `mcpscope`):** Exposes `/mcp/r/<repo>/gateway` (`mcpscope_list`, `mcpscope_search_tools`, `mcpscope_call_tool`) so brand-new mid-session server additions and Codex CLI sessions gain live add/remove with zero restarts and zero git diff — strictly disjoint from Plane A (Plane B rejects calls to native Plane A servers, and `mcpscope_call_tool` never uses `readOnlyHint` as an authorization boundary).
-   - **Optional background service (`mcpscope service`):** Run `mcpscope serve` persistently via `launchd` on macOS or a `systemd` user unit on Linux (`dev.brandonwie.mcpscope.daemon`), or let `MCPScope.app` manage it cleanly with automatic handoff.
-2. **Built-in Two-Tier RAM-Only Response Cache:**
-   - **Tier 1 (Default ON):** Caches `tools/list`, `resources/list`, `resources/templates/list`, and `prompts/list` per `(server, account, protocol, params)` with singleflight coalescing.
-   - **Tier 2 (Opt-In Read-Only `tools/call`):** Strictly caches only tools annotated `readOnlyHint: true` (and `destructiveHint != true`), with **Shadow Mode hit telemetry** when off, an automatic **write-invalidation barrier** on any non-read-only call, `X-MCPScope-Cache: bypass`, and memory zeroization on clear/shutdown.
-3. **Per-Repository & Linked-Worktree Config Renderer:**
-   - Single opinionated home at **`~/.mcpscope/`** (`MCPSCOPE_HOME` override) with zero-secret `$HOME`-relative `manifest.json` (supporting safe secret-store references `secret:/...`, `op://...`, `vault://...`, `${ENV_VAR}` while rejecting raw inline credentials), AES-256-GCM encrypted `vault/`, `0600` UDS `run/mcpscope.sock`, SHA-256 ownership `state/receipts/`, and `backups/`.
-   - Reconciles tiny, git-clean **physical** per-repo and linked-worktree configs (zero symlinks, zero `.local/mcpscope/` clutter): Claude Code (`/.mcp.json`, plus opt-in `~/.claude.json` local-project fallback for git-tracked `.mcp.json`), Codex CLI (real `.codex/` dir with structural in-place patching of `/.codex/config.toml` across every worktree), AGY (`/.agents/plugins/mcpscope-repo/`), and OpenCode 2 (`/.opencode/opencode.json`, which overrides same-name servers in your own `opencode.json` without editing it), hidden via root-anchored `<git-common-dir>/info/exclude` instead of mutating `.gitignore`.
-   - **Automatic new-worktree propagation:** `mcpscope serve` watches each managed repo's `.git/worktrees` metadata directory (low-overhead, no recursive scans) and automatically attaches `.mcp.json`, `.codex/config.toml`, AGY plugin files, and `.opencode/opencode.json` seconds after any `git worktree add`.
-   - **Live local `stdio` MCP control (`mcpscope stdio-shim` + opt-in isolated daemon bridge):**
-     - **Default (`stdio_mode: "shim"`):** Client spawns `mcpscope stdio-shim --repo <slug> --server <name> -- <cmd...>` directly inside the client's exact shell environment and working directory, lazily starting the child only when enabled, toggling live via UDS SSE (`notifications/tools/list_changed`), and reaping the full child process group (`-pgid`) on disable/kill/EOF.
-     - **Opt-in isolated daemon bridge (`allow_daemon_stdio: true`, for Plane B live mid-session add or `stdio_mode: "daemon_managed"`):** Requires explicit user approval (`--approve-stdio` or UI confirmation card), isolates processes and caches per `(repo, worktree, config_gen)` validated via `X-MCPScope-Worktree`, bounds rotated stderr logs (`256 KiB` × 2), and reaps `-pgid` on revoke or idle expiry.
-     - **Escape hatch (`stdio_mode: "direct"`):** Renders the raw command verbatim with zero shim overhead.
-4. **Safe Migration (`audit` → `adopt` → `verify` → `restore`):**
-   - Never deletes existing configs first and never mutates git-tracked team files.
-   - Detects global vs per-repo shadowing by **both server name and canonical upstream URL**.
-   - Backs up original files, symlinks (with referents), and manifest into `~/.mcpscope/backups/<id>/`, preserves all unadopted servers verbatim (Slack, local stdio with env, inline-secret servers), rolls back with full error reporting on failure, and proves live routing via `mcpscope verify [--kill-test]`.
+### Mac app
 
----
+You need macOS 14 or newer, Go 1.24 or newer, and Xcode or the Command Line Tools (`xcode-select --install`).
 
-## Quickstart
-
-```bash
-# Run Go unit & E2E tests (with race detector)
-nice -n 10 go test -race -p 2 ./...
-
-# Build and install /Applications/MCPScope.app + ~/.local/bin/mcpscope CLI symlink
+```sh
+git clone https://github.com/brandonwie/mcpscope.git
+cd mcpscope
 bash scripts/build-app.sh --install
-
-# Launch MCPScope (auto-starts the built-in daemon and surfaces Zero-TCC global MCP onboarding on first launch)
-open /Applications/MCPScope.app
 ```
 
-On Linux, build the CLI and install the `systemd` user service. Sign-ins stay on each host, so run the sign-in from a computer with a browser:
+The script puts MCPScope into `/Applications` and the command `mcpscope` into `~/.local/bin`. Then open MCPScope from
+the Applications folder. If you have no admin rights, use `--install-dir ~/Applications` in place of `--install`.
+If your terminal does not find `mcpscope`, add the line `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`, and open
+a new terminal window.
 
-```bash
-go build -o ~/.local/bin/mcpscope ./cmd/mcpscope && mcpscope init --empty && mcpscope service install
-mcpscope broker login notion --ssh my-linux-host   # on the computer with the browser
+Your agents need the service, and the app runs it only while the app is open. To keep it running, turn on **Keep the
+service running when MCPScope is closed** in the settings of the app.
+
+### Only the command line tool, on macOS or Linux
+
+You need Go 1.24 or newer, and `~/.local/bin` in your `PATH`.
+
+```sh
+git clone https://github.com/brandonwie/mcpscope.git
+cd mcpscope
+go build -o ~/.local/bin/mcpscope ./cmd/mcpscope
+mcpscope service install
 ```
 
-When installed by dragging `MCPScope.app` to `/Applications`, first launch automatically runs a read-only Zero-TCC check of your existing global MCP setups (Claude, Codex, AGY, Cursor, VS Code, Claude Desktop) and offers one-click **Install CLI** (`~/.local/bin/mcpscope`, no `sudo`) and **Keep daemon alive** (LaunchAgent) controls inside the menu bar app.
+The last command starts the service now and each time you log in. The service is a LaunchAgent on macOS and a systemd
+user service on Linux.
 
----
+- **Linux without systemd**, such as a container: skip the last command, and start `mcpscope serve` from your own
+  start-up script.
+- **Linux that you use only over SSH:** run `loginctl enable-linger` once. Without it, systemd stops the service when
+  you log out.
+- **Linux without a browser:** sign in from another computer that has MCPScope and a browser:
+  `mcpscope login notion --ssh my-linux-host`.
 
-## CLI Reference
+## First steps
 
-| Command | Description |
+In the window:
+
+1. Open **Connect**. Choose the servers that your agents already have, and import them.
+2. Drop a repository on the same page. MCPScope shows what will change. Then press **Connect**.
+3. Open the page of the repository. In **Add Server…**, choose a server and then **In New Sessions**. This turns it on.
+4. Press **Sign In** where MCPScope asks for it. One sign-in is enough for all agents. A server that needs none works
+   without it.
+5. Start a new session of your agent in that repository.
+
+The same steps in the terminal:
+
+```sh
+mcpscope onboard
+mcpscope onboard --apply
+mcpscope adopt ~/dev/web-app --dry-run
+mcpscope adopt ~/dev/web-app
+cd ~/dev/web-app
+mcpscope on notion
+mcpscope login notion
+```
+
+`onboard` shows the servers in the global settings of your agents, and `--apply` copies them to MCPScope. `--dry-run`
+only shows what would change. `adopt` connects the repository, after a backup. `on` turns a server on in it, and `login`
+opens your browser. Then `mcpscope status` shows what a new session gets:
+
+```text
+Everything works.
+
+web-app  ~/dev/web-app  all agents
+  on  notion  signed in  3 tools
+```
+
+- **Your agents ask once.** Claude Code asks if it may use the servers in `.mcp.json`. Codex asks if you trust the
+  folder. The servers work only after you agree. If Codex runs in a program that does not ask, use `mcpscope trust`.
+- **The import copies.** The servers also stay in the global settings of your agents, so every repository still has
+  them. `mcpscope onboard --apply --prune-global` also removes the remote servers from Claude Code, Codex and
+  Antigravity, after a backup. Local servers stay there until you remove them yourself. Later,
+  `mcpscope adopt ~/dev/web-app --prune-global` does this for the remote servers of one repository. It first says what
+  the other repositories lose.
+- **The import does not take everything.** It reads Claude Code, Codex, Antigravity, Cursor, VS Code and Claude
+  Desktop, but not OpenCode. It takes a remote server with a key only if you add `--vault-headers`, and then stores
+  the key encrypted. It never takes a local server with a key. You can add any server yourself:
+  `mcpscope add notion https://mcp.notion.com/mcp`.
+- **A repository can have its own remote servers.** Then `adopt` stops and changes nothing. With `--takeover-foreign`
+  it makes a backup and moves them to MCPScope. Local servers, and servers with a key in the file, stay as they are.
+
+## Everyday use
+
+<p align="center">
+  <img src="docs/images/panel.png" align="top" width="270" alt="The panel in the menu bar: the state in the first line, and below it the repositories with a switch for each server">
+  <img src="docs/images/window-overview.png" align="top" width="540" alt="The Overview page of the window: the state of MCPScope and the last requests of your agents">
+</p>
+
+| You want to | Panel in the menu bar | Window | Terminal |
+| --- | --- | --- | --- |
+| see if everything works | the first line | **Overview** | `mcpscope status` |
+| turn a server on or off in a repository | its switch | its switch, on the page of the repository | `mcpscope on linear`<br>`mcpscope off linear` |
+| stop a server in every repository | **Pause a Server Everywhere** | **Servers** > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
+| sign in again | **Sign In** | **Servers** > **Sign In** | `mcpscope login notion` |
+| add a server to MCPScope, or remove it | | **Servers** > **Add Server…** or **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
+| choose the agents of a repository | | **Agents**, on the page of the repository | `mcpscope agents claude codex` |
+| disconnect a repository | | the three dots on its page > **Disconnect and Remove Entries…** | `mcpscope remove-repo web-app --clean` |
+| see what your agents ask for | | **Activity** | `mcpscope activity --follow` |
+| find out what is wrong | | **Health** | `mcpscope doctor` |
+| take back a switch | **Undo** | **Undo** | turn it the other way |
+| take back a connection, an import or a removal | | **Backups** > **Restore…** | `mcpscope restore --last` |
+
+In the panel, type a name to find a server, and press Return to turn it on or off. In the terminal, `on`, `off` and
+`agents` change the repository around the current folder. Add `--repo web-app` to name another one. `mcpscope help`
+lists all commands, and `mcpscope help add` explains one of them.
+
+### When your agents notice a change
+
+| You | What happens |
 | --- | --- |
-| `mcpscope serve [--listen 127.0.0.1:8787]` | Run the built-in standalone proxy, OAuth 2.1, and RAM cache daemon |
-| `mcpscope init [--manifest PATH] [--force]` | Create a starter zero-secret manifest |
-| `mcpscope import-b3 <b3-manifest.json> [--catalog-only] [--force]` | Read-only import of servers/repos from B3 |
-| `mcpscope onboard [--apply] [--plan-sha SHA] [--vault-headers] [--prune-global] [--json]` | Zero-TCC global MCP inventory across Claude/Codex/AGY/Cursor/VS Code/Claude Desktop with reversible backup & encrypted header vaulting |
-| `mcpscope vault <set-header\|clear-headers> <server> [header] [--value-stdin\|--from-env VAR]` | Store or clear URL-bound static HTTP headers in `~/.mcpscope/vault/tokens.enc` (zero plaintext in `manifest.json`) |
-| `mcpscope scan [--depth N] [--json] <root>...` | Read-only TCC-safe recursive MCP config discovery |
-| `mcpscope audit [--repo PATH] [--json]` | Cross-scope global + repo collision & ownership audit |
-| `mcpscope adopt [--plan-sha SHA] [--claude-local-fallback] [--takeover-foreign] [--prune-global] [--shadow] [--confirm RISKS] <repo>` | Safe backed-up migration preserving all unadopted servers. It refuses a risky effect (`worktree`, `untrack`, `prune`) until `--confirm` names it; `--dry-run` lists them |
-| `mcpscope trust [repo] [--yes] [--json]` | Let Codex use the settings of a repository. Codex ignores the settings of a folder that it does not trust, and other programs that start it do not ask |
-| `mcpscope migrate-home [--dry-run] [--json]` | Backed-up migration from legacy `~/.config/mcpscope`, `~/.local/state/mcpscope`, and `.local/mcpscope` into `~/.mcpscope/` |
-| `mcpscope restore <backup-id>` | Restore original files, symlinks, referents, and manifest from a SHA-256 backup bundle |
-| `mcpscope verify [--kill-test] <repo> <server>` | 4-stage live proxy proof + opt-in self-restoring kill-switch falsification |
-| `mcpscope render [--repo S] [--dry-run] [--check]` | Reconcile physical per-repo & linked-worktree configs with SHA-256 drift guards |
-| `mcpscope toggle <repo> <server> <on\|off> [--exposure native\|gateway] [--approve-stdio]` | Persist per-repo toggle/exposure and apply live via SSE (Plane A), `stdio-shim`, or Plane B gateway with zero repo-file churn |
-| `mcpscope stdio-shim --repo R --server S -- <cmd...>` | Client-spawned policy-aware stdio MCP shim preserving exact client CWD/env with live UDS SSE toggling and `-pgid` reaping |
-| `mcpscope kill <server> <on\|off>` | Persistent global kill switch (`0` tools, live SSE push, zero git diff) |
-| `mcpscope service <status\|install\|uninstall> [--json]` | Inspect, install, or remove the background service: a `launchd` LaunchAgent on macOS, a `systemd` user unit on Linux |
-| `mcpscope cache <stats\|clear\|mode --tier2 on\|off>` | Inspect/clear RAM cache or toggle Tier 2 read-only `tools/call` cache |
-| `mcpscope broker <status\|login\|logout\|activity> [server]` | Control built-in daemon exclusively over the `0600` Unix domain socket. `login <server> --ssh <host>` signs in the daemon on another host with the local browser |
-| `mcpscope doctor [--json]` | Validate manifest, daemon OAuth, drift, Codex worktree trust, and stale caches |
+| turn a server off, or pause it | its tools stop working at once, also in running sessions. Claude Code and Codex still list them there, but MCPScope refuses each call |
+| turn it on again | Claude Code, Antigravity and OpenCode have it with the next message, and Codex in the next session |
+| turn on a server that is new in the repository | your agents have it in new sessions |
+| turn a **Live** server on or off | your agents have it, or lose it, at once, also in running sessions |
 
-## License
+On the page of a repository, each server has a menu with two choices. With **In New Sessions**, your agent loads the
+tools of the server when a session starts. With **Live**, your agent has three tools from the entry `mcpscope`, and it
+uses them to find and call the tools of all **Live** servers. In the terminal, `mcpscope on` uses **In New Sessions**
+for a new server, and `mcpscope toggle web-app linear on --exposure gateway` uses **Live**.
 
-MIT — see [`LICENSE`](LICENSE).
+### What MCPScope writes in a repository
+
+| Agent | File |
+| --- | --- |
+| Claude Code | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Antigravity | `.agents/plugins/mcpscope-repo/` |
+| OpenCode 2 | `.opencode/opencode.json` |
+
+- **Your own entries stay.** MCPScope changes only its entries in these files. The entry with the name `mcpscope` is
+  for all **Live** servers together.
+- **Git does not show the files.** MCPScope lists them in `.git/info/exclude`.
+- **A file that Git tracks does not change.** If your team shares `.mcp.json` in Git, `adopt` stops and names a way
+  around it: `--claude-local-fallback` uses your private `~/.claude.json`. If another file is shared, `adopt` leaves
+  out the agent of that file and says so.
+- **Worktrees get the same servers**, a new one before the first agent starts there. To give a worktree its own
+  switches, use `mcpscope adopt ~/dev/web-app-hotfix --confirm worktree`.
+- **Read only:** `mcpscope adopt ~/dev/docs-site --shadow` shows the servers of a repository and changes no file there.
+
+### Local servers
+
+Your agent starts a local server itself, such as `npx -y @playwright/mcp`. For **Live**, the service must run it, and
+you must allow that: `mcpscope toggle web-app playwright on --exposure gateway --approve-stdio`. To take the permission
+back, use `mcpscope disallow playwright`. The service finds programs such as `npx` in the `PATH` that your terminal had
+when the service was installed or started. After you change your `PATH`, run `mcpscope service restart` in a new
+terminal window. If the app runs the service, quit the app and open it again.
+
+### In T3 Code
+
+T3 Code starts the same agents, so they find the servers of MCPScope by themselves. There is nothing to add there.
+
+- **A server is missing in a chat:** look at `mcpscope status` first. It also says when T3 Code leaves a server out.
+- **Do not press Remove** in a warning of T3 Code. It turns the server off for all repositories, in Claude Code and
+  Codex. To turn it on again there, open **Settings** > **Tools** > **Found in your agents**.
+- **Do not add a server there too.** Chats in T3 Code then use that one, and the switches of MCPScope do not count.
+- **The service did not run for a while:** start a new chat. A chat that rested for a few minutes works again too.
+- **Codex has no servers in a repository:** it uses them only in a folder that it trusts, and T3 Code does not ask.
+  `mcpscope trust` does it for the repository and its worktrees, and `mcpscope restore` takes it back.
+- **Chats without servers:** a chat without a project, a folder without Git, and the first message to Antigravity.
+
+## Update
+
+In the folder that you cloned, get the new version and build it again:
+
+```sh
+git pull
+bash scripts/build-app.sh --install
+```
+
+The script starts the app again if it was open. For only the command line tool, the second line is
+`go build -o ~/.local/bin/mcpscope ./cmd/mcpscope`. A service that starts at login still runs the old version: restart
+it with `mcpscope service restart`. If you start `mcpscope serve` yourself, end it and start it again.
+
+## Remove it without a trace
+
+1. Take back what MCPScope changed: restore each backup that says `connected` or `imported servers`, the newest first.
+   In the window, use **Backups** > **Restore…**. In the terminal, `mcpscope backups` lists them, and
+   `mcpscope restore <backup-id>` takes one back. Your repositories and the global settings of your agents are then as
+   before. Your own later changes stay. If MCPScope names a file that stays, delete it if you do not need it.
+2. Turn off **Open at login** in the settings of the app, and quit the app.
+3. Stop the service with `mcpscope service uninstall`. If your own script starts `mcpscope serve`, change the script.
+4. Delete `~/.mcpscope`, `~/.local/bin/mcpscope`, MCPScope in the Applications folder, and the folder that you cloned.
+   On a Mac, also delete what the build script left in `/tmp`: `mcpscope-build-*` and `MCPScope.app.backup-*`. The
+   command `defaults delete dev.brandonwie.mcpscope` deletes the choices of the app. On Linux,
+   `loginctl disable-linger` takes back `loginctl enable-linger`.
+5. In your accounts at Notion, Linear and other providers, remove MCPScope from the connected apps.
+
+## Where the data is
+
+| Path | Holds |
+| --- | --- |
+| `~/.mcpscope/manifest.json` | your servers, repositories and switches, without keys |
+| `~/.mcpscope/vault/` | your sign-ins and keys, encrypted, beside the key that opens them |
+| `~/.mcpscope/backups/` | your config files from before a connection, an import or a removal, with the keys in them, not encrypted |
+| `~/.mcpscope/run/`, `state/` and `logs/` | what the service needs to run, what is paused, notes on your config files that can hold the same keys, and the messages of the service |
+| `~/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist` | the installed service on macOS |
+| `~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service` | the installed service on Linux |
+
+The service listens on `127.0.0.1:8787`, only for your own computer. MCPScope has no account and no telemetry.
+
+## Not in version 0.4
+
+- MCPScope does not control other computers. Only `login --ssh` reaches one, to sign in there.
+- No switch turns a server on in all repositories. You turn it on in each one.
+
+## More
+
+- [Security](SECURITY.md): what MCPScope stores, opens, runs and changes, and how to report a problem.
+- [Architecture](docs/ARCHITECTURE.md): how the parts work together.
+- [Changes](CHANGELOG.md): what is different from version 0.3.
+- Work on the code: `go test ./...` runs the tests, and `bash scripts/build-app.sh` builds the app without an install.
+- [MIT license](LICENSE)

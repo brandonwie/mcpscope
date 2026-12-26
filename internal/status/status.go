@@ -23,6 +23,7 @@ import (
 	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/migrate"
 	"github.com/brandonwie/mcpscope/internal/oauth"
+	"github.com/brandonwie/mcpscope/internal/renderer"
 	"github.com/brandonwie/mcpscope/internal/stdio"
 	"github.com/brandonwie/mcpscope/internal/t3code"
 	"github.com/brandonwie/mcpscope/internal/version"
@@ -54,12 +55,14 @@ type Snapshot struct {
 	newer     bool   // a newer MCPScope wrote the manifest, so nothing in it is wrong
 	oldData   bool   // the folders of an older version wait for migrate-home
 	keys      oauth.Damage
+	opens     bool   // the key store opens, and keys says why nobody can save into it
 	stuck     bool   // the daemon runs but does not answer
 	lastWords string // the error with which it ended
 	blocked   bool   // the system does not let this process connect to the daemon
 	installed bool   // launchd or systemd runs the daemon
 	byHand    bool   // nothing on this computer can keep the daemon running
 	unwritten []broker.Unwritten
+	oldKeys   []broker.OldKey
 	t3        *t3code.Settings // nil when T3 Code has nothing to say
 	hasT3     bool             // T3 Code is on this computer
 }
@@ -123,6 +126,8 @@ type Repo struct {
 	Servers        []RepoServer `json:"servers"`
 
 	unwritten broker.Unwritten // the config files that the daemon cannot write
+	oldKey    bool             // an agent there has an old key
+	repair    string           // for its config files, which have an old key too. A new start alone does not help then
 	trust     string           // whether Codex uses its config files, in the words of audit.CodexTrust.Of
 }
 
@@ -186,6 +191,11 @@ func snapshot(ctx context.Context, manifestPath string) (*Snapshot, error) {
 	}
 	if !s.BrokerReachable {
 		s.lastWords = WhyItEnded(context.WithoutCancel(ctx))
+	} else if s.keys.Err == nil {
+		s.keys, s.opens = oauth.CannotSave(""), true
+	}
+	if s.keys.Hidden { // from this program, and not from the service
+		s.keys = oauth.Damage{}
 	}
 	s.addServers(m, live)
 	s.addRepos(m)
@@ -212,7 +222,7 @@ func (s *Snapshot) askDaemon(ctx context.Context, client *broker.Client) map[str
 	s.BrokerReachable = true
 	s.DaemonVersion, s.DaemonCommit = info.Version, info.Commit
 	s.DaemonOutdated = OtherBuild(info, version.Commit())
-	s.InstanceID, s.Revision, s.unwritten = info.InstanceID, info.Revision, info.Unwritten
+	s.InstanceID, s.Revision, s.unwritten, s.oldKeys = info.InstanceID, info.Revision, info.Unwritten, info.OldKeys
 	if stats, err := client.CacheStats(ctx); err == nil {
 		s.Cache = stats
 	}
@@ -401,6 +411,9 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		if i := slices.IndexFunc(s.unwritten, func(u broker.Unwritten) bool { return u.Repo == slug }); i >= 0 {
 			row.unwritten = s.unwritten[i]
 		}
+		if slices.ContainsFunc(s.oldKeys, func(k broker.OldKey) bool { return k.Repo == slug }) {
+			row.oldKey, row.repair = true, repairOfOldKeys(m, slug)
+		}
 		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
 			row.Servers = append(row.Servers, RepoServer{
 				ServerInfo: servers[name],
@@ -411,6 +424,28 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		}
 		s.Repos = append(s.Repos, row)
 	}
+}
+
+// repairOfOldKeys returns the command that gives the config files of a repository the key of now, or "" when they have
+// it. The status comes often, so only a folder with an old key gets a whole check.
+func repairOfOldKeys(m *manifest.Manifest, slug string) (command string) {
+	_, _ = renderer.Render(m, renderer.Options{RepoFilter: slug, CheckOnly: true, EachFolder: func(dir string, check func() ([]renderer.Action, error)) error {
+		if !renderer.HasOldKey(m, slug, dir) {
+			return nil
+		}
+		actions, err := check()
+		for _, a := range actions {
+			if a.Repair != "" { // render refuses this file
+				command = a.Repair
+				return fs.SkipAll
+			}
+			if a.Status != "unchanged" {
+				command = "mcpscope render --repo " + slug
+			}
+		}
+		return err
+	}})
+	return command
 }
 
 // locate returns the absolute path of a repo and whether its folder is there. Status tells

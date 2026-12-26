@@ -51,11 +51,15 @@ func (r *reconciler) askGit(wt string) *gitAnswers {
 			g.seen, g.seenErr = seenByGit(wt)
 		}()
 	}
+	r.knowGit(wt, g)
+	return g
+}
+
+func (r *reconciler) knowGit(wt string, g *gitAnswers) {
 	if r.git == nil {
 		r.git = map[string]*gitAnswers{}
 	}
 	r.git[wt] = g
-	return g
 }
 
 // shares reports whether Git shares the config of an agent, a file in its folder, or a link in the place of a

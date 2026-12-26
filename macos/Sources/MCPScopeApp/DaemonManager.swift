@@ -7,14 +7,20 @@ import MCPScopeUI
 @MainActor
 final class BundledDaemonManager: DaemonManaging {
     private var child: Process?
+    private var takeover: Task<Void, Never>?
     private let home = FileManager.default.homeDirectoryForCurrentUser.path
     private let env = ProcessInfo.processInfo.environment
     private var stateOverride: String? { env["MCPSCOPE_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } }
     private var stateDir: String {
-        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.mcpscope"
+        stateOverride ?? env["MCPSCOPE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? usualDir
     }
+    private var usualDir: String { "\(home)/.mcpscope" }
     private var sockPath: String { "\(stateDir)/run/mcpscope.sock" }
-    var supportsLaunchAgent: Bool { stateOverride == nil }
+    /// There is one LaunchAgent for each user, and it serves the usual folder, no matter how its path is written.
+    var supportsLaunchAgent: Bool { Self.place(of: stateDir) == Self.place(of: usualDir) }
+    private static func place(of folder: String) -> String {
+        URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+    }
     private var hasLaunchAgent: Bool {
         supportsLaunchAgent && FileManager.default.fileExists(
             atPath: "\(home)/Library/LaunchAgents/dev.brandonwie.mcpscope.daemon.plist"
@@ -31,7 +37,8 @@ final class BundledDaemonManager: DaemonManaging {
         if afterUninstall {
             await waitForSocket(alive: false)
         }
-        guard child?.isRunning != true, !isSocketAlive(path: sockPath) else { return }
+        guard child?.isRunning != true else { return }
+        guard !isSocketAlive(path: sockPath) else { return takeOverWhenItEnds() }
         // Give launchd time to bind. Never race it with a second server.
         if hasLaunchAgent {
             await waitForSocket()
@@ -95,12 +102,29 @@ final class BundledDaemonManager: DaemonManaging {
         }
     }
 
+    /// The app can have quit a moment ago. Its service needs up to six seconds to end, and it can answer until then. So this looks
+    /// for some seconds whether the one that runs now stays. After it nobody else would start one.
+    private func takeOverWhenItEnds() {
+        guard !hasLaunchAgent else { return }
+        takeover?.cancel()
+        takeover = Task {
+            // Not more often: a service that hangs has room for 128 connections, and each look takes one.
+            for _ in 0..<32 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                if !isSocketAlive(path: sockPath) { return await ensureRunning() }
+            }
+        }
+    }
+
     func stopForHandoff() async throws {
+        takeover?.cancel()
         if let proc = child, proc.isRunning {
             proc.terminate()
-            // Allow the daemon's five-second graceful shutdown to finish.
-            for _ in 0..<60 {
-                if !proc.isRunning { break }
+            // Allow the daemon's five-second graceful shutdown to finish. One that hangs never gets that far, and it would
+            // keep its address: every other try would wait in vain too.
+            for tenth in 0..<80 where proc.isRunning {
+                if tenth == 60 { kill(proc.processIdentifier, SIGKILL) }
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard !proc.isRunning else {
@@ -142,10 +166,17 @@ final class BundledDaemonManager: DaemonManaging {
         return ["The service did not start again.", whyItEnded].compactMap { $0 }.joined(separator: " ")
     }
 
+    /// The app that quits waits for nothing. A small shell looks after the service: one that hangs would keep its address, and
+    /// the app could not start its own the next time.
     func stopIfOwned() {
+        takeover?.cancel()
         guard let proc = child, proc.isRunning else { return }
         proc.terminate()
         child = nil
+        let pid = proc.processIdentifier, shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "for i in 1 2 3 4 5 6; do sleep 1; kill -0 \(pid) 2>/dev/null || exit 0; done; kill -9 \(pid)"]
+        try? shell.run()
     }
 
     private func isSocketAlive(path: String) -> Bool {

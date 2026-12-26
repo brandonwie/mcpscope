@@ -26,6 +26,7 @@ import (
 type fakeService struct {
 	*sandbox
 	mu      sync.Mutex
+	name    string // what it calls itself for an agent
 	paused  bool
 	stuck   bool          // it cannot end a pause, and calls do not wait
 	waiting chan struct{} // gets a value for each call during the pause
@@ -34,7 +35,7 @@ type fakeService struct {
 // newFakeService also connects a repository to it.
 func newFakeService(t *testing.T) *fakeService {
 	t.Helper()
-	f := &fakeService{sandbox: newSandbox(t), waiting: make(chan struct{}, 8)}
+	f := &fakeService{sandbox: newSandbox(t), name: broker.NameForAgents("notion"), waiting: make(chan struct{}, 8)}
 	dir, err := os.MkdirTemp("/tmp", "mcpscope-p-*") // the path of a socket has to be short
 	f.must(err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -92,7 +93,7 @@ func (f *fakeService) agent(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&call)
 	f.mu.Lock()
-	paused, stuck := f.paused, f.stuck
+	name, paused, stuck := f.name, f.paused, f.stuck
 	f.mu.Unlock()
 	if paused {
 		if !stuck {
@@ -105,7 +106,7 @@ func (f *fakeService) agent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-MCPScope-Instance", "test")
 	result := map[string]any{"tools": []map[string]any{{"name": "search"}}}
 	if call.Method == "initialize" {
-		result = map[string]any{"protocolVersion": "2025-11-25", "serverInfo": map[string]any{"name": "mcpscope", "version": "1"}}
+		result = map[string]any{"protocolVersion": "2025-11-25", "serverInfo": map[string]any{"name": name, "version": "1"}}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": result})
 }
@@ -178,5 +179,20 @@ func TestThePauseTestSaysHowToResume(t *testing.T) {
 	f.must(err)
 	if rep.OK || rep.KillTest == nil || rep.KillTest.RestoredEnabled || !strings.Contains(rep.KillTest.Detail, "failed to re-enable notion") || !strings.Contains(rep.KillTest.Detail, "still paused. Resume it with: mcpscope resume notion") {
 		t.Errorf("%+v %+v", rep, rep.KillTest)
+	}
+}
+
+// An older service has one name for all servers. A program with another name is not the service.
+func TestVerifyKnowsBothNamesOfAServer(t *testing.T) {
+	f := newFakeService(t)
+	for name, ok := range map[string]bool{"mcpscope": true, "notion (MCPScope)": true, "other": false} {
+		f.mu.Lock()
+		f.name = name
+		f.mu.Unlock()
+		rep, err := Verify(context.Background(), VerifyOptions{RepoRef: "web-app", Server: "notion"})
+		f.must(err)
+		if rep.OK != ok || ok != (len(rep.Failures) == 0) {
+			t.Errorf("a service with the name %q: %+v", name, rep)
+		}
 	}
 }

@@ -253,12 +253,9 @@ func TestSilentServerIsAskedAgain(t *testing.T) {
 				t.Errorf("%d changes that nobody can see", got-1)
 			}
 
-			up.requests()
+			noErr(t, d.Shutdown(context.Background()))
+			up.now.Store(&answers{}) // before the next start, because the first check can come at once
 			d, client = restart(t, d, 10*time.Millisecond, 40*time.Millisecond)
-			d.proxy.retries.mu.Lock()
-			d.proxy.retries.limit = 0
-			d.proxy.retries.mu.Unlock()
-			up.now.Store(&answers{})
 			waitFor(t, "the server that answers", func() bool { return serverStatus(t, client, "deepwiki").Status == "ready" })
 			nobodyKnows(t, client, false)
 			waitFor(t, "the end of the plan", func() bool { return len(planned(d)) == 0 })

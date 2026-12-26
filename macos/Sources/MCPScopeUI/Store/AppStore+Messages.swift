@@ -16,9 +16,12 @@ extension AppStore {
     /// made before the change. The task ends when the question is there.
     @discardableResult
     public func askToUndo(_ notice: Notice) -> Task<Void, Never> {
-        Task {
-            guard let id = notice.backupID else { return }
+        // The first click still looks for the backup, or the restore runs already.
+        guard let id = notice.backupID, !isPending(.backup(id)) else { return Task {} }
+        begin(.backup(id))
+        return Task {
             if backup(id) == nil { await loadBackups().value }
+            end(.backup(id))
             askToRestore(id, backup(id).map { RestoreQuestion($0, isUndo: true) } ?? .undo)
         }
     }
@@ -83,10 +86,11 @@ extension AppStore {
         }
     }
 
-    /// The text of an error without the "mcpscope:" that the CLI puts in front.
+    /// The text of an error without the "mcpscope:" that the CLI puts in front. A change can explain itself before that line,
+    /// and the user has read the explanation in the question.
     func describe(_ error: any Error) -> String {
         let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.hasPrefix("mcpscope: ") ? String(text.dropFirst("mcpscope: ".count)) : text
+        return text.firstMatch(of: #/^mcpscope: /#.anchorsMatchLineEndings()).map { String(text[$0.range.upperBound...]) } ?? text
     }
 }
 
@@ -98,27 +102,41 @@ extension AppStore {
     public func accept(_ question: Confirmation) {
         guard question.id != acceptedConfirmation else { return }
         acceptedConfirmation = question.id
-        if confirmation?.id == question.id { confirmation = nil }
+        if confirmation?.id == question.id { cancelConfirmation() }
         question.action()
     }
 
     /// Closes the open question without its action.
     public func cancelConfirmation() {
         confirmation = nil
+        askNext()
     }
 
-    func ask(_ title: String, _ message: String, command: String? = nil, button: String, isDestructive: Bool = false,
-             about item: PendingItem, action: @escaping @MainActor () -> Void) {
+    /// A question can come late, when the CLI has answered. While a form or the folder picker is open, macOS keeps it back until
+    /// that is closed. While another question is open, it waits here.
+    /// - Parameter news: What `whatChanged(since:)` has found after the last answer. The question then comes once more.
+    func ask(_ title: String, _ message: String, after news: String? = nil, command: String? = nil, button: String,
+             isDestructive: Bool = false, about item: PendingItem, action: @escaping @MainActor () -> Void) {
         // The panel cannot show a question: a dialog takes the focus from the panel, and that closes it.
         let isInWindow = visible.contains(.window) && !visible.contains(.panel)
-        guard isInWindow || show(place(of: item)) else { return }
-        confirmation = Confirmation(title: title, message: message, command: command, button: button,
-                                    isDestructive: isDestructive, item: item, action: action)
+        if !isInWindow { show(place(of: item)) }
+        let open = [confirmation].compactMap { $0 } + waitingQuestions
+        guard !open.contains(where: { $0.title == title && $0.item == item }) else { return }
+        waitingQuestions.append(Confirmation(title: title, message: (news.map { $0 + "\n\n" } ?? "") + message, command: command, button: button,
+                                             isDestructive: isDestructive, hasNews: news != nil, item: item, action: action))
+        askNext()
+    }
+
+    /// Only when the window has let go of the last question. Otherwise macOS keeps the text of that one on the screen and gives it
+    /// the button of the new one.
+    func askNext() {
+        guard confirmation == nil, drawnQuestion == nil, !waitingQuestions.isEmpty else { return }
+        confirmation = waitingQuestions.removeFirst()
     }
 
     private func place(of item: PendingItem) -> Route {
         switch item {
-        case let .serverInRepo(_, slug): return .repos(slug)
+        case let .serverInRepo(_, slug), let .codexTrust(slug): return .repos(slug)
         case let .server(name): return .servers(name)
         case let .repo(id): return repo(id) == nil ? .connect : .repos(id)
         case let .backup(id): return .backups(id)
@@ -134,6 +152,7 @@ extension AppStore {
     /// Repairs a problem with one click: starts the service, signs in, resumes the server. For a problem
     /// that needs more from the user it opens the window at the right place.
     public func fix(_ item: AttentionItem) {
+        if let slug = item.ignoredByCodex { return askToLetCodexUse(slug, about: item) }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _): startService()
         case (.restartService, _, _): restartService()
@@ -150,9 +169,11 @@ extension AppStore {
 
     /// True while `fix(_:)` works on this item.
     public func isFixing(_ item: AttentionItem) -> Bool {
+        if let slug = item.ignoredByCodex { return isPending(.codexTrust(slug)) }
         guard !item.isRemark else { return false }
         switch (item.action, item.server, item.repo) {
         case (.startService, _, _), (.restartService, _, _): return isPending(.global(.service))
+        case (.moveData, _, _): return isPending(.global(.migration))
         case let (_, server?, _): return isPending(.server(server)) || isSigningIn(to: server)
         case let (_, _, repo?): return isPending(.repo(repo))
         default: return false
@@ -211,6 +232,7 @@ extension AppStore {
             return "mcpscope \(server.isPaused ? "resume" : server.signIn == .required ? "login" : "pause") \(name)"
         case let .repo(id):
             return repo(id) == nil ? "mcpscope adopt '\(id.replacingOccurrences(of: "'", with: "'\\''"))'" : "mcpscope status --repo \(id)"
+        case let .codexTrust(slug): return "mcpscope trust \(slug)"
         case let .backup(id): return "mcpscope restore \(id)"
         case .global(.refresh): return "mcpscope status"
         case .global(.service): return "mcpscope service restart"
@@ -226,6 +248,7 @@ extension AppStore {
 extension AttentionItem {
     /// What a try to repair this can be about. When the try fails, the error has one of these items.
     var pendingItems: [PendingItem] {
+        if let ignoredByCodex { return [.codexTrust(ignoredByCodex)] }
         if isRemark { return [] }
         if let server { return [.server(server)] }
         if let repo { return [.repo(repo)] }
@@ -245,7 +268,7 @@ extension AttentionItem {
         case .setHeader: return "Enter Key…"
         case .removeRepo: return "Disconnect…"
         case .moveData: return "Move Data…"
-        case nil: return "Show Details"
+        case nil: return ignoredByCodex == nil ? "Show Details" : "Let Codex Use It…"
         }
     }
 }

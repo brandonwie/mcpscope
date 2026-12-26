@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -67,15 +68,10 @@ type LoginOptions struct {
 	CallbackPort int
 	CallbackPath string
 	Scopes       []string
+	// Wanted tells whether the settings still have the server as it was at the start. A sign-in asks before each step, also
+	// with the lock of the key store. Nil says yes.
+	Wanted func() bool
 }
-
-type pendingLogin struct {
-	cancel    context.CancelFunc
-	listeners []net.Listener
-}
-
-// lastAnswer is how long the browser has to load the page that says what came of a sign-in.
-const lastAnswer = 2 * time.Second
 
 // Manager coordinates OAuth 2.1 discovery, PKCE browser login, and singleflight token refresh.
 type Manager struct {
@@ -85,7 +81,9 @@ type Manager struct {
 
 	mu            sync.Mutex
 	refreshFlight map[string]*refreshCall
-	activeLogins  map[string]*pendingLogin
+	activeLogins  map[string][]*pendingLogin // by server, the oldest first
+	closed        bool
+	pages         sync.WaitGroup // of the sign-ins, until the browser has the last one
 }
 
 // NewManager creates an OAuth manager backed by store.
@@ -94,7 +92,7 @@ func NewManager(store *Store) *Manager {
 		Store:         store,
 		HTTPClient:    &http.Client{Timeout: 15 * time.Second},
 		refreshFlight: map[string]*refreshCall{},
-		activeLogins:  map[string]*pendingLogin{},
+		activeLogins:  map[string][]*pendingLogin{},
 	}
 }
 
@@ -272,8 +270,20 @@ func (m *Manager) StartLogin(ctx context.Context, serverID, upstreamURL string, 
 }
 
 // StartLoginWithOptions initiates an OAuth 2.1 PKCE S256 browser login with explicit static client or DCR options.
-func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamURL string, opts LoginOptions) (*LoginStartResult, error) {
-	meta, err := m.Discover(ctx, upstreamURL)
+func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamURL string, opts LoginOptions) (_ *LoginStartResult, err error) {
+	login, older, err := m.begin(serverID, opts.Wanted)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { login.end(context.Cause(ctx)) }) // until it waits for the browser
+	defer stop()
+	defer func() {
+		if err != nil {
+			login.end(err)
+			err = context.Cause(login.ctx) // who ended it, and not the request that failed because of that
+		}
+	}()
+	meta, err := m.Discover(login.ctx, upstreamURL)
 	if err != nil {
 		return nil, err
 	}
@@ -281,33 +291,43 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	if staticClientID == "" && meta.RegistrationEndpoint == "" {
 		return nil, fmt.Errorf("server %s (%s) does not advertise Dynamic Client Registration (registration_endpoint missing; configure oauth.client_id for static public PKCE clients)", serverID, meta.Issuer)
 	}
-
-	// Cancel any prior pending login for this server FIRST so a fixed callback port is freed cleanly.
-	m.CancelLogin(serverID)
+	// Before a person signs in for nothing. A server that needs no sign-in has its own answer above.
+	if err := m.Store.CanSave(); err != nil {
+		return nil, fmt.Errorf("MCPScope did not start this sign-in, because it could not save it: %w", err)
+	}
 
 	// Bind loopback callback listener (fixed port when configured for static OAuth apps, else ephemeral).
 	listenAddr := "127.0.0.1:0"
 	if opts.CallbackPort > 0 {
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", opts.CallbackPort)
 	}
-	ln4, err := net.Listen("tcp4", listenAddr)
-	if err != nil {
-		return nil, fmt.Errorf("bind oauth callback listener (%s): %w", listenAddr, err)
+	endOlder := func() {
+		for _, l := range older {
+			l.end(newerLogin)
+		}
 	}
-	listeners := []net.Listener{ln4}
-	boundPort := ln4.Addr().(*net.TCPAddr).Port
+	var boundPort int
+	if err := login.step(func() error {
+		if opts.CallbackPort > 0 { // an older sign-in to this server can have this port
+			endOlder()
+		}
+		ln4, err := net.Listen("tcp4", listenAddr)
+		if err != nil {
+			return fmt.Errorf("bind oauth callback listener (%s): %w", listenAddr, err)
+		}
+		login.listeners = append(login.listeners, ln4)
+		boundPort = ln4.Addr().(*net.TCPAddr).Port
 
-	// Also listen on IPv6 loopback [::1]:<port> when using localhost redirect URIs so browsers
-	// preferring IPv6 localhost connect with zero fallback latency.
-	if opts.CallbackPort > 0 {
-		if ln6, err6 := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", boundPort)); err6 == nil {
-			listeners = append(listeners, ln6)
+		// Also listen on IPv6 loopback [::1]:<port> when using localhost redirect URIs so browsers
+		// preferring IPv6 localhost connect with zero fallback latency.
+		if opts.CallbackPort > 0 {
+			if ln6, err6 := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", boundPort)); err6 == nil {
+				login.listeners = append(login.listeners, ln6)
+			}
 		}
-	}
-	closeAllListeners := func() {
-		for _, l := range listeners {
-			_ = l.Close()
-		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	cbPath := strings.TrimSpace(opts.CallbackPath)
@@ -328,27 +348,23 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	clientID := staticClientID
 	if clientID == "" {
 		// Perform Dynamic Client Registration (RFC 7591).
-		clientID, err = m.registerClient(ctx, meta.RegistrationEndpoint, redirectURI)
+		clientID, err = m.registerClient(login.ctx, meta.RegistrationEndpoint, redirectURI)
 		if err != nil {
-			closeAllListeners()
 			return nil, fmt.Errorf("dynamic client registration for %s: %w", serverID, err)
 		}
 	}
 
 	verifier, challenge, err := generatePKCE()
 	if err != nil {
-		closeAllListeners()
 		return nil, err
 	}
 	state, err := randomURLSafe(24)
 	if err != nil {
-		closeAllListeners()
 		return nil, err
 	}
 
 	authU, err := url.Parse(meta.AuthorizationEndpoint)
 	if err != nil {
-		closeAllListeners()
 		return nil, err
 	}
 	q := authU.Query()
@@ -371,7 +387,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 	authU.RawQuery = q.Encode()
 	authURL := authU.String()
 
-	loginCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	time.AfterFunc(5*time.Minute, func() { login.end(tooLate) })
 	mux := http.NewServeMux()
 	var finishOnce sync.Once
 
@@ -385,13 +401,13 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		// and would get the code here that opens the account there.
 		if iss := r.URL.Query().Get("iss"); iss != "" && strings.TrimRight(iss, "/") != strings.TrimRight(meta.Issuer, "/") {
 			http.Error(w, "This sign-in page belongs to another server, so MCPScope did not finish the sign-in.", http.StatusBadRequest)
-			go m.CancelLogin(serverID)
+			login.end(nil)
 			return
 		}
 		if errCode := r.URL.Query().Get("error"); errCode != "" {
 			desc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("OAuth error: %s (%s)", errCode, desc), http.StatusBadRequest)
-			go m.CancelLogin(serverID)
+			login.end(nil)
 			return
 		}
 		code := r.URL.Query().Get("code")
@@ -402,20 +418,32 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		var rec *TokenRecord
 		var exchErr error
 		finishOnce.Do(func() {
-			rec, exchErr = m.exchangeCode(loginCtx, meta, serverID, upstreamURL, clientID, redirectURI, code, verifier)
+			rec, exchErr = m.exchangeCode(login.ctx, meta, serverID, upstreamURL, clientID, redirectURI, code, verifier)
 		})
 		if exchErr != nil {
-			http.Error(w, fmt.Sprintf("Token exchange failed: %v", exchErr), http.StatusBadGateway)
-			go m.CancelLogin(serverID)
+			login.end(exchErr)
+			http.Error(w, fmt.Sprintf("Token exchange failed: %v", context.Cause(login.ctx)), http.StatusBadGateway)
 			return
 		}
 		if rec == nil {
 			http.Error(w, "OAuth callback already processed.", http.StatusOK)
 			return
 		}
-		if saveErr := m.Store.Put(*rec); saveErr != nil {
-			http.Error(w, fmt.Sprintf("Failed to store token: %v", saveErr), http.StatusInternalServerError)
-			go m.CancelLogin(serverID)
+		saveErr := m.Store.newSignIn(login.ctx, func(vault *Writer) error {
+			return login.step(func() error { return vault.put(*rec) })
+		})
+		if errors.As(saveErr, new(Ended)) {
+			http.Error(w, saveErr.Error(), http.StatusConflict)
+			return
+		}
+		if saveErr != nil {
+			// With `login --ssh`, the browser is on another computer, where the command in this text would do harm.
+			at := ""
+			if name, err := os.Hostname(); err == nil {
+				at = " on " + name
+			}
+			http.Error(w, fmt.Sprintf("MCPScope%s could not save this sign-in: %v", at, saveErr), http.StatusInternalServerError)
+			login.end(saveErr)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -427,10 +455,7 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		if m.OnAuthReady != nil {
 			go m.OnAuthReady(serverID)
 		}
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			m.CancelLogin(serverID)
-		}()
+		time.AfterFunc(500*time.Millisecond, func() { login.end(nil) })
 	}
 	mux.HandleFunc(cbPath, cbHandler)
 	if cbPath != "/callback" {
@@ -440,43 +465,20 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		mux.HandleFunc("/oauth/callback", cbHandler)
 	}
 
-	servers := make([]*http.Server, 0, len(listeners))
-	for range listeners {
-		servers = append(servers, &http.Server{Handler: mux})
-	}
-	pl := &pendingLogin{cancel: cancel, listeners: listeners}
-	m.mu.Lock()
-	m.activeLogins[serverID] = pl
-	m.mu.Unlock()
-
-	for i, l := range listeners {
-		srv := servers[i]
-		ln := l
+	login.pages.Handler = mux
+	for _, ln := range login.listeners {
 		go func() {
-			_ = srv.Serve(ln)
+			_ = login.pages.Serve(ln)
 		}()
 	}
-	go func() {
-		<-loginCtx.Done()
-		m.mu.Lock()
-		if cur, ok := m.activeLogins[serverID]; ok && cur == pl {
-			delete(m.activeLogins, serverID)
-		}
-		m.mu.Unlock()
-		ctx, done := context.WithTimeout(context.Background(), lastAnswer)
-		defer done()
-		for _, srv := range servers {
-			if srv.Shutdown(ctx) != nil {
-				_ = srv.Close()
-			}
-		}
-	}()
 
 	browserOpened := false
-	if !opts.NoBrowser {
-		if err := OpenBrowser(authURL); err == nil {
-			browserOpened = true
-		}
+	if err := login.step(func() error {
+		endOlder() // and not before, because until here the server can refuse this one
+		browserOpened = !opts.NoBrowser && OpenBrowser(authURL) == nil
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	return &LoginStartResult{
@@ -486,20 +488,6 @@ func (m *Manager) StartLoginWithOptions(ctx context.Context, serverID, upstreamU
 		BrowserOpened: browserOpened,
 		Message:       fmt.Sprintf("OAuth sign-in started for %s. Complete authentication in your browser.", serverID),
 	}, nil
-}
-
-// CancelLogin ends a sign-in that waits for its person.
-func (m *Manager) CancelLogin(serverID string) {
-	m.mu.Lock()
-	pl, ok := m.activeLogins[serverID]
-	delete(m.activeLogins, serverID)
-	m.mu.Unlock()
-	if ok && pl != nil {
-		for _, l := range pl.listeners {
-			_ = l.Close() // The next sign-in can need the same port at once.
-		}
-		pl.cancel()
-	}
 }
 
 func (m *Manager) registerClient(ctx context.Context, regEndpoint, redirectURI string) (string, error) {
@@ -701,9 +689,10 @@ func (m *Manager) HasValidOrRefreshableToken(serverID, upstreamURL string) (auth
 	return true, expiresAt
 }
 
-// Logout removes stored tokens and cancels any pending login flow.
+// Logout cancels any pending login flow and removes stored tokens, in this order. So nothing comes back that a login saves at
+// this moment.
 func (m *Manager) Logout(serverID, upstreamURL string) error {
-	m.CancelLogin(serverID)
+	m.endLogins(serverID, signedOut)
 	return m.Store.Delete(serverID, upstreamURL)
 }
 

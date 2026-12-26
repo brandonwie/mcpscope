@@ -14,8 +14,9 @@ extension AppStore {
     ///   `scan` and asks the user to review it once more. It never connects files that the user has not seen.
     @discardableResult
     public func connect(_ repo: FoundRepo) -> Task<Void, Never> {
-        // It uses up the plan of the scan, so a second click could only fail.
-        guard repo.canConnect, !isPending(.repo(repo.root)) else { return Task {} }
+        // It uses up the plan of the scan, so a second click could only fail. And a plan that is read again is not the one that
+        // the user has seen.
+        guard repo.canConnect, !isPending(.repo(repo.root)), self[found: repo.root]?.isBeingChecked != true else { return Task {} }
         return connect(repo, accepted: [])
     }
 
@@ -36,6 +37,7 @@ extension AppStore {
                 }
                 isDryRun = false
                 let result = try await adopt(repo, confirm: accepted, dryRun: false)
+                expireFoundRepos(except: repo.root)
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
@@ -48,11 +50,11 @@ extension AppStore {
                 Task { await checkFoundRepos(except: repo.root) }
             } catch {
                 // An old plan can never succeed again.
-                await checkAgain(repo.root)
+                let now = await checkAgain(repo.root)?.audit
                 // The dry run changes nothing, so somebody else has changed the files, no matter how the CLI says it. After the
                 // real run only the CLI knows what has happened to them.
-                guard isDryRun, let now = self[found: repo.root]?.audit, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
-                post(.warning, "The MCP settings of \(repo.name) changed since you looked.",
+                guard isDryRun, let now, now.planSHA256 != repo.audit?.planSHA256 else { throw error }
+                post(.warning, "The MCP settings changed since you looked at \(repo.name).",
                      detail: "Here is the current state. Please check it and confirm again.", about: item)
             }
         }
@@ -91,8 +93,8 @@ extension AppStore {
     ///
     /// - Parameter removingFiles: Also deletes what MCPScope wrote in the repo and its worktrees. Without
     ///   it the files stay, but their servers stop working. Has no effect on a read-only repo.
-    public func askToDisconnect(_ slug: String, removingFiles: Bool) {
-        let isReadOnly = repo(slug)?.isReadOnly ?? false
+    public func askToDisconnect(_ slug: String, removingFiles: Bool, after news: String? = nil) {
+        let isReadOnly = repo(slug)?.isReadOnly ?? false, seen = seen(.repo(slug))
         let message: String
         if repo(slug)?.isMissing == true {
             message = "MCPScope forgets this repository. Its folder is not there any more."
@@ -105,9 +107,12 @@ extension AppStore {
             message = "The config files stay in the repository, but their MCPScope servers stop working until you connect it again."
         }
         let removesFiles = removingFiles && !isReadOnly
-        ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message,
+        ask(removesFiles ? "Disconnect \(slug) and remove its MCPScope files?" : "Disconnect \(slug)?", message, after: news,
             button: removesFiles ? "Disconnect and Remove" : "Disconnect", isDestructive: true, about: .repo(slug)) { [self] in
             change(.repo(slug), failure: "Could not disconnect \(slug)") { [self] in
+                if let news = try await whatChanged(since: seen) {
+                    return askToDisconnect(slug, removingFiles: removingFiles, after: news)
+                }
                 let result = try await backend.removeRepo(slug: slug, clean: removesFiles)
                 connectionTests = connectionTests.filter { $0.key.repo != slug }
                 if preferences.lastOpenedRepo == slug { preferences.lastOpenedRepo = nil }

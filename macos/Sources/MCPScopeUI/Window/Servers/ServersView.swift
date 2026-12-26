@@ -71,7 +71,8 @@ struct ServersView: View {
                 Button("Import Servers…") { store.show(.connect) }
             }
             .accessibilityLabel("Add")
-            .help("Add a server")
+            .disabled(store.settingsObstacle != nil)
+            .help(store.settingsObstacle ?? "Add a server")
         }
     }
 

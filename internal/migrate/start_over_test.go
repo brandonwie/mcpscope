@@ -62,7 +62,8 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 	web := s.newRepo("web-app")
 	s.connect(web, with("notion", "linear"))
 	s.connect(s.newRepo("api-server"), with("sentry"))
-	s.connect(s.newRepo("one/shop"), with("sentry"))
+	shop := s.newRepo("one/shop")
+	s.connect(shop, with("sentry"))
 	started := catalog("notion", "figma")
 	started.Servers["github"] = manifest.ServerConfig{Transport: "http", URL: "https://mcp.example.com/mcp", BrokerID: "sentry", AuthTier: "broker"}
 	id := s.startOver(started)
@@ -74,7 +75,9 @@ func TestStartOverKeepsLaterWork(t *testing.T) {
 	m.Broker.BaseURL = "http://127.0.0.1:18787" // the usual port is taken
 	s.save(m)
 	s.connect(web, with("notion"))
+	s.must(os.Rename(shop, shop+"-away")) // else its files keep the name
 	s.connect(s.newRepo("two/shop"), with("figma"))
+	s.must(os.Rename(shop+"-away", shop))
 	s.connect(s.newRepo("mobile-app"), with("github"))
 	rep := s.undo(id)
 	m = s.settings()

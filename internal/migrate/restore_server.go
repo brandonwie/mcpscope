@@ -29,25 +29,19 @@ type serverRestore struct {
 
 // RestoreBackup takes back the change behind a backup of any kind.
 func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
-	if stateDir == "" {
-		stateDir = manifest.DefaultStateDir()
-	}
-	rec, err := readReceipt(stateDir, backupID)
+	r, err := newRestoration(stateDir, backupID)
 	if err != nil {
 		return nil, err
 	}
-	settings := rec.item("manifest")
-	if rec.Server == "" || settings == nil {
+	switch settings := r.rec.item("manifest"); {
+	case r.rec.item(lostServers) != nil:
+		err = r.restoreServers()
+	case r.rec.Server != "" && settings != nil:
+		err = manifest.WithLock(settings.OriginalPath, serverRestore{r, r.rec.Server}.withKeys)
+	default:
 		return Restore(stateDir, backupID)
 	}
-	r := serverRestore{name: rec.Server, restoration: &restoration{
-		rec: rec, state: stateDir, bundle: filepath.Join(backupsRoot(stateDir), backupID),
-		rep:   &RestoreReport{BackupID: backupID, RestoredItems: []string{}, RemovedPaths: []string{}, Skipped: []string{}},
-		gone:  map[string]manifest.ServerConfig{},
-		back:  map[string]manifest.ServerConfig{},
-		notes: map[string]string{},
-	}}
-	if err := manifest.WithLock(settings.OriginalPath, r.withKeys); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return r.rep, nil
@@ -56,12 +50,12 @@ func RestoreBackup(stateDir, backupID string) (*RestoreReport, error) {
 // withKeys opens the key store and holds its lock, because a key of the server can come or go. A store
 // that cannot be read stays as it is, and everything else can still go back.
 func (r serverRestore) withKeys() (err error) {
-	if r.rec.KeysRel == "" && !hasKeyStore(r.state) {
+	if r.rec.KeysRel == "" && !oauth.HasStore(r.state) {
 		return r.run()
 	}
 	if r.live, err = oauth.NewStore(r.state); err != nil {
 		r.live = nil
-		r.skip("MCPScope cannot read its key store, so all keys stay in it.")
+		r.skip("MCPScope cannot read its key store, so all keys stay in it: %v", err)
 		return r.run()
 	}
 	store, err := oauth.NewStore(r.state)
@@ -83,7 +77,9 @@ func (r serverRestore) run() error {
 	}
 	rec := BackupRecord{Kind: "restore", RestoreOf: r.rec.ID, Server: r.name, ManifestPath: r.rec.ManifestPath}
 	id, err := withBackup(r.state, rec, r.capture, func() error {
-		return inOrder(r.hideFiles, r.putFilesBack, r.putReceiptsBack, r.saveSettings, r.writeEntries, r.showFiles)
+		return inOrder(slices.Concat(
+			[]func() error{r.hideFiles, r.putReceiptsBack}, r.fileSteps(), []func() error{r.saveSettings, r.writeEntries, r.showFiles},
+		)...)
 	})
 	if err == nil {
 		err = r.changeKeys(id)
@@ -230,13 +226,14 @@ func (r serverRestore) planFiles() {
 	}
 	for _, slug := range sortedKeys(r.next.Repos) {
 		folders := renderer.Folders(r.next, slug)
-		known := slices.ContainsFunc(r.repos, func(repo restoredRepo) bool { return repo.slug == slug })
-		if !known && !touched(folders) {
+		n := slices.IndexFunc(r.repos, func(repo restoredRepo) bool { return repo.slug == slug })
+		if n < 0 && !touched(folders) {
 			continue
 		}
-		if !known { // the change was stopped, or the switch is the same by now
-			r.repos = append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
+		if n < 0 { // the change was stopped, or the switch is the same by now
+			n, r.repos = len(r.repos), append(r.repos, restoredRepo{settings: r.next, slug: slug, entry: slug})
 		}
+		r.repos[n].folders = folders
 		r.folders = append(r.folders, folders...)
 	}
 	for i := range r.rec.Items {
@@ -301,6 +298,7 @@ func (r serverRestore) writeEntries() error {
 		if err != nil {
 			return err
 		}
+		r.rep.Skipped = append(r.rep.Skipped, rep.News()...)
 		for _, a := range rep.Actions {
 			switch {
 			case a.Status == "updated":
@@ -308,7 +306,7 @@ func (r serverRestore) writeEntries() error {
 			case a.Status == "removed":
 				r.rep.RemovedPaths = append(r.rep.RemovedPaths, a.Path)
 			case strings.HasPrefix(a.Status, "refused") && !slices.Contains(r.inPlace, a.Path):
-				r.notes[a.Path] = fmt.Sprintf("%s: %s.", renderer.Tilde(a.Path), a.Detail)
+				r.refused(a, false)
 			}
 		}
 	}

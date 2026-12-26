@@ -10,23 +10,32 @@ public struct EnterKeySheet: View {
 
     public var body: some View {
         let row = store.server(server)
-        KeyForm(server: server, question: KeyQuestion(for: server, row), entries: KeyEntries(headers: row?.keyHeaders ?? []))
+        KeyForm(server: server, seen: store.seen(.server(server)), question: KeyQuestion(for: server, row),
+                entries: KeyEntries(headers: row?.keyHeaders ?? []))
     }
 }
 
 private struct KeyForm: View {
     @Environment(AppStore.self) private var store
     let server: String
-    // Both are as they were when the form came. The first saved key changes what the store says.
+    // All three are as they were when the form came. The first saved key changes what the store says, and so can another program.
+    @State var seen: Seen
     @State var question: KeyQuestion
     @State var entries: KeyEntries
+    @State private var news = 0
     @FocusState private var isAtKey: Bool
 
     var body: some View {
         let hasSeveral = entries.headers.count > 1
         FormSheet(title: question.title, explanation: question.explanation, button: question.button,
-                  item: .server(server), missing: store.keyObstacle ?? entries.missing, submit: save) {
+                  item: .server(server), news: news, missing: store.keyObstacle ?? entries.missing, submit: save) {
             Section {
+                // A key is only for this address.
+                if let address = seen.address {
+                    LabeledContent("Address") {
+                        Text(address.shortAddress).foregroundStyle(.detail).lineLimit(1).truncationMode(.middle).help(address)
+                    }
+                }
                 if hasSeveral {
                     ForEach(entries.headers, id: \.self) { header in
                         SecureField(header, text: $entries[header], prompt: entries.saved.contains(header) ? Text("Saved") : nil)
@@ -52,10 +61,22 @@ private struct KeyForm: View {
     }
 
     private func save() async -> Bool {
-        while let next = entries.takeNext() {
-            guard await store.storeKey(next.key, header: next.header, for: server, replacesSignIn: question.replacesSignIn).value else { return false }
-            entries.markSaved(next.header)
+        for entry in entries.entered where !Task.isCancelled {
+            guard await store.storeKey(entry.key, header: entry.header, for: server, replacesSignIn: question.replacesSignIn, seen: seen,
+                                       update: showNewState).value else { return false }
+            entries.markSaved(entry)
+            // The first key can take the place of a sign-in.
+            seen.account = store.seen(.server(server)).account
         }
-        return true
+        // The user can have typed another key meanwhile. The form stays open with it.
+        return entries.entered.isEmpty
+    }
+
+    /// What the user has typed stays when the server still wants the same headers.
+    private func showNewState() {
+        let row = store.server(server), headers = row?.keyHeaders ?? []
+        (seen, question) = (store.seen(.server(server)), KeyQuestion(for: server, row))
+        if headers != entries.headers { entries = KeyEntries(headers: headers) }
+        news += 1
     }
 }

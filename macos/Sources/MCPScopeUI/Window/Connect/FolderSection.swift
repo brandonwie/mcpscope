@@ -27,8 +27,7 @@ struct FolderSection: View {
             header
         } footer: {
             if !hasNews {
-                Text("MCPScope only reads MCP settings files there. It never searches your whole home folder.")
-                    .font(.detail).foregroundStyle(.detail)
+                Text("MCPScope only reads MCP settings files there. It never searches your whole home folder.").detailText()
             }
         }
         // What is open belongs to one folder.
@@ -107,7 +106,7 @@ struct FolderSection: View {
         FactRow("MCPScope could not look through \(folderName)", [error, FolderScan.wayToAllow([error])].compactMap { $0 }.joined(separator: "\n"),
                 glyph: .problem) {
             // The home folder can only fail again.
-            if let folder = store.scannedFolder, folder.standardizedFileURL.path != NSHomeDirectory() {
+            if let folder = store.scannedFolder, !AppStore.isHome(folder) {
                 Button("Try Again") { store.scan(folder: folder) }
             }
         }

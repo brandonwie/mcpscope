@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brandonwie/mcpscope/internal/manifest"
 	"github.com/brandonwie/mcpscope/internal/status"
 )
 
@@ -59,6 +60,11 @@ func TestLinuxWithoutSystemd(t *testing.T) {
 	fails("install", "this host has no systemd user services, so start `mcpscope serve` from its own startup script")
 	fails("restart", "MCPScope did not start the service that runs now (process 4711), so it cannot restart it. End it with: kill 4711. "+
 		"Then start `mcpscope serve` as before, if your start-up script does not do that.")
+	breakKeyStore(t, home) // then whoever ends it by hand has none any more
+	fails("restart", cannotStart+goesOn+damagedStore)
+	if err := os.Rename(manifest.VaultDir(home), manifest.VaultDir(home)+"-damaged"); err != nil {
+		t.Fatal(err)
+	}
 	info = `{"version":"0.3.2","instance_id":"one"}`
 	fails("restart", "MCPScope did not start the service that runs now, so it cannot restart it. "+
 		"End it, and then start `mcpscope serve` as before, if your start-up script does not do that.")

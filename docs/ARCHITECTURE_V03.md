@@ -1,3 +1,5 @@
+> This page is the history of version 0.3. For version 0.4, read [ARCHITECTURE.md](ARCHITECTURE.md).
+
 # MCPScope v0.3 Architecture — Single Canonical Home, Physical Attachments, and Live Mid-Session Add/Remove
 
 > **Status:** Architecture blueprint synthesized from a 2-wave cross-vendor design council (`GPT-6.3 Astra high` + `Gemini 4 Neon high` + root source audit; `Claude Opus 5.5 xhigh` recorded as `probe_failed` gap due to expired CLI auth) and gated by live on-wire smoke tests against host clients (`Claude Code 2.1.353`, `codex-cli 0.179.0`, `agy 1.6.1`).
@@ -66,6 +68,11 @@ Once endpoints are permanent (toggles mutate daemon state rather than rewriting 
 - Always write **root-anchored** patterns (`/.mcp.json`, `/.codex/config.toml`, `/.agents/plugins/mcpscope-repo`) to `<git-common-dir>/info/exclude` (fixing un-anchored patterns at `internal/renderer/renderer.go:546-552,788-827`).
 - Fail closed on `git ls-files` errors (do not treat git failures as "untracked").
 - Track every rendered file's SHA-256 and pre-image in `~/.mcpscope/state/receipts/<repo-id>.json`; foreign user edits surface as drift conflicts instead of being silently overwritten.
+- Note in the receipt what a file is about to be before it is written (`next`), so that after a kill the next command knows whose text is in it. It also has the digest of the last text by somebody else (`from_sha256`): the next change takes a stopped one back only when nobody worked on its files since then. Unfinished files are called `.mcpscope-*.tmp`; one line in the exclude file hides them, and every render, clean and restore removes those that a stopped command left.
+- Remember the owner's own servers in these files (`passthrough`). Git replaces and deletes an ignored file without a question, and then the next render puts them into a backup of the kind `lost`.
+- Remember the servers that left a Codex file (`had`). Codex can write an answer about one of their tools later ("always allow"), and a table without a command or an address stops Codex in that folder, so the next render takes it out.
+- Leave a file alone when somebody added something to an entry of MCPScope, such as a timeout, also when no receipt tells about the entry. `--takeover-foreign` writes the entry again.
+- One connected folder keeps all worktrees of a common Git folder up to date, also when that one is bare: the first that was connected. A name stays taken while receipts under it belong to another folder. They follow the folder: when it is connected again under another name, that name takes them over.
 
 ---
 

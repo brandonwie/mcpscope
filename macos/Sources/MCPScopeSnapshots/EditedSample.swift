@@ -64,6 +64,8 @@ final class EditedSample: PartialBackend {
     private var looks = 0
     /// Half of the requests are from yesterday.
     var hasOldRequests = false
+    /// What another program changes while the user looks at a question or a form.
+    var later: @MainActor (inout State) -> Void = { _ in }
     private let sample: Sample
     private let edit: @MainActor (inout State) -> Void
 
@@ -75,7 +77,10 @@ final class EditedSample: PartialBackend {
         looks += 1
         return try changed(await sample.status()) { json in
             if hasJustStarted, looks == 1 { json["broker_reachable"] = false }
-            State.edit(&json, edit)
+            State.edit(&json) {
+                edit(&$0)
+                later(&$0)
+            }
         }
     }
 

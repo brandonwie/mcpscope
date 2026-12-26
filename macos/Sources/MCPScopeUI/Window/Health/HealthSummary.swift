@@ -50,8 +50,11 @@ extension AppStore {
         var findings = lines.map(finding), fine: [String] = []
         var known = Set(findings.map(\.id))
         for check in checks {
+            let subject = HealthSummary.subject(of: check)
             // The status says it already, or the server is gone since the check.
-            guard known.insert(HealthSummary.subject(of: check)).inserted, check.server.map({ server($0) != nil }) ?? true else { continue }
+            guard !known.contains(subject), check.server.map({ server($0) != nil }) ?? true else { continue }
+            // A key store that opens is fine, but the next check can find that nobody can save in it.
+            if check.result != .ok { known.insert(subject) }
             let found = self.findings(from: check)
             findings += found
             if found.isEmpty, check.result == .ok { fine.append(check.message ?? check.title) }
@@ -111,8 +114,10 @@ extension AppStore {
             // A restore of a backup needs settings that MCPScope can read, so the user has to repair the file.
             return [HealthFinding(id: "settings", glyph: .critical, title: "MCPScope cannot use its settings file", detail: check.wholeText,
                                   repair: settingsFile, command: check.advisedCommand)]
-        case "vault.open":
-            return [HealthFinding(id: "key store", glyph: .critical, title: "MCPScope cannot open its key store", detail: check.wholeText,
+        case "vault.open", "vault.save":
+            // It is a warning while the service can work, and when only this program may not see the store.
+            return [HealthFinding(id: "key store", glyph: check.result == .failure ? .critical : .problem,
+                                  title: "MCPScope cannot \(check.name == "vault.open" ? "open" : "save into") its key store", detail: check.wholeText,
                                   command: check.advisedCommand)]
         // The service has started since the check. While it does not run, the status says so, with the right button, or it
         // says what has to be repaired first.
@@ -127,7 +132,7 @@ extension AppStore {
         // The status has a row for each server and for each repository that this is about.
         case "t3code.servers":
             return []
-        case "codex.trust" where attention.contains { $0.code == "codex_not_trusted" }:
+        case "codex.trust" where attention.contains { $0.ignoredByCodex != nil }:
             return []
         // The status calls it a note too. It leaves out the worktrees, and a repository where nothing is on.
         case "codex.trust" where check.detail.hasPrefix("missing"):
@@ -175,7 +180,7 @@ extension HealthSummary {
         if let server = check.server { return "server \(server)" }
         switch check.name {
         case "manifest.validate": return "settings"
-        case "vault.open": return "key store"
+        case "vault.open", "vault.save": return "key store"
         case "broker.health", "broker.config": return "service"
         default: return check.name
         }

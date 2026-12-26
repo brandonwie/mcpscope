@@ -18,50 +18,86 @@ import (
 
 // The global config of an agent, such as ~/.claude.json, is a big file that the agent and its
 // owner change all day. So MCPScope never puts an old copy of it back. It takes single servers
-// out of the file as it is now, or puts them in.
+// out of the file as it is now, or puts them in. A restore treats the config files in a repository
+// in the same way.
 
-// EntryRef names one server in the global config of an agent.
+// configFile is a config file of an agent. A global one belongs to its agent, so only the servers in it
+// count. In one of a repository all that a change can take away counts: also the other keys at the top, and
+// the comments by which MCPScope and B3 know their own tables in the config of Codex.
+type configFile struct {
+	path  string
+	whole bool
+}
+
+// config says how to read an item that is a config file.
+func (item *BackedUpItem) config() configFile {
+	return configFile{item.OriginalPath, item.Kind != "global_config" || item.Moved}
+}
+
+// EntryRef names one entry in a config file.
 type EntryRef struct {
-	Object []string `json:"object"` // the keys that lead to its group, such as ["mcpServers"]
+	Object []string `json:"object"` // the keys that lead to its group, such as ["mcpServers"], or [] at the top
 	Name   string   `json:"name"`
 	SHA256 string   `json:"sha256"` // of the entry
 }
 
 func (e EntryRef) key() string { return strings.Join(append(slices.Clone(e.Object), e.Name), "\x00") }
 
-// globalEntry is a server with its text.
+func (e EntryRef) is(o EntryRef) bool { return e.key() == o.key() && e.SHA256 == o.SHA256 }
+
+// takenEntries are the entries that a change took out of a config file, or put into it.
+type takenEntries struct{ removed, added []EntryRef }
+
+func (t takenEntries) any() bool { return len(t.removed)+len(t.added) > 0 }
+
+// globalEntry is an entry with its text.
 type globalEntry struct {
 	EntryRef
 	text string
 }
 
-// globalConfig is the text of a global agent config, seen as groups of servers. The files in a
-// repository have the same form.
+// globalConfig is the text of a config file, seen as groups of entries.
 type globalConfig struct {
-	doc  *renderer.JSONDoc // nil for Codex, which has TOML
-	toml string
+	doc    *renderer.JSONDoc // nil for Codex, which has TOML
+	toml   string            // without the marks
+	marks  string            // see renderer.CodexMarks
+	atRoot bool              // the entries at the top count
 }
 
 func parseGlobal(path string, raw []byte) (*globalConfig, error) {
-	if filepath.Ext(path) == ".toml" {
-		_, err := renderer.CodexServerEntries(string(raw))
-		return &globalConfig{toml: string(raw)}, err
+	return configFile{path: path}.parse(raw)
+}
+
+func (f configFile) parse(raw []byte) (g *globalConfig, err error) {
+	g = &globalConfig{atRoot: f.whole}
+	if filepath.Ext(f.path) != ".toml" {
+		g.doc, err = renderer.ParseJSON(raw)
+		return g, err
 	}
-	doc, err := renderer.ParseJSON(raw)
-	return &globalConfig{doc: doc}, err
+	if g.toml = string(raw); f.whole {
+		g.marks, g.toml = renderer.CodexMarks(g.toml)
+	}
+	_, err = renderer.CodexServerEntries(g.toml)
+	return g, err
 }
 
 func (g *globalConfig) bytes() []byte {
 	if g.doc == nil {
-		return []byte(g.toml)
+		return []byte(g.marks + g.toml)
 	}
 	return g.doc.Bytes()
 }
 
-// entries lists all servers in the order of the file.
+// serverGroups are the keys at the top of a JSON config that hold servers.
+var serverGroups = []string{"mcpServers", "servers", "mcp", "projects"}
+
+// entries lists all entries in the order of the file.
 func (g *globalConfig) entries() []globalEntry {
 	var out []globalEntry
 	if g.doc == nil {
+		if g.marks != "" {
+			out = append(out, globalEntry{EntryRef{[]string{}, "the comment of the tool that writes it", digest([]byte(g.marks))}, g.marks})
+		}
 		tables, _ := renderer.CodexServerEntries(g.toml)
 		for _, name := range sortedKeys(tables) {
 			sum := digest([]byte(strings.TrimSpace(tables[name])))
@@ -72,10 +108,14 @@ func (g *globalConfig) entries() []globalEntry {
 	add := func(doc *renderer.JSONDoc, object []string, below ...string) {
 		names, values, _ := doc.Entries(below...)
 		for _, name := range names {
-			var text bytes.Buffer
-			_ = json.Compact(&text, values[name])
-			out = append(out, globalEntry{EntryRef{object, name, digest(text.Bytes())}, string(values[name])})
+			if len(object) == 0 && slices.Contains(serverGroups, name) {
+				continue
+			}
+			out = append(out, globalEntry{EntryRef{object, name, entrySum(values[name])}, string(values[name])})
 		}
+	}
+	if g.atRoot {
+		add(g.doc, []string{})
 	}
 	add(g.doc, []string{"mcpServers"}, "mcpServers")
 	add(g.doc, []string{"servers"}, "servers")
@@ -87,6 +127,16 @@ func (g *globalConfig) entries() []globalEntry {
 		}
 	}
 	return out
+}
+
+// entrySum is the digest of what an entry in JSON says. Its layout and the order of its keys say nothing: version
+// 0.3 gave the entries of the owner new ones.
+func entrySum(text []byte) string {
+	var said bytes.Buffer
+	enc := json.NewEncoder(&said)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(decodeJSON(text))
+	return digest(bytes.TrimSpace(said.Bytes()))
 }
 
 func (g *globalConfig) byKey() map[string]globalEntry {
@@ -102,6 +152,10 @@ func (g *globalConfig) drop(e EntryRef) error {
 		g.doc.Drop(e.Object, e.Name)
 		return nil
 	}
+	if len(e.Object) == 0 {
+		g.marks = ""
+		return nil
+	}
 	text, err := renderer.RemoveCodexServers(g.toml, map[string]bool{e.Name: true})
 	if err == nil {
 		g.toml = text
@@ -115,6 +169,10 @@ func (g *globalConfig) put(e globalEntry, order []string) error {
 		_, err := g.doc.Set(e.Object, e.Name, json.RawMessage(e.text), order...)
 		return err
 	}
+	if len(e.Object) == 0 {
+		g.marks = e.text
+		return nil
+	}
 	text, err := renderer.AddCodexServers(g.toml, map[string]string{e.Name: e.text})
 	if err == nil {
 		g.toml = text
@@ -122,12 +180,38 @@ func (g *globalConfig) put(e globalEntry, order []string) error {
 	return err
 }
 
-// same reports whether two configs say the same, whatever their layout is.
+// same reports whether two configs say the same, whatever their layout is. A group with nothing in it
+// says nothing.
 func (g *globalConfig) same(o *globalConfig) bool {
 	if g.doc == nil || o.doc == nil {
-		return g.toml == o.toml
+		return g.marks == o.marks && strings.TrimSpace(g.toml) == strings.TrimSpace(o.toml)
 	}
-	return reflect.DeepEqual(decodeJSON(g.doc.Bytes()), decodeJSON(o.doc.Bytes()))
+	return reflect.DeepEqual(g.content(), o.content())
+}
+
+// empty reports whether nothing is in a config but the groups around its servers.
+func (g *globalConfig) empty() bool {
+	if g.doc == nil {
+		return g.marks == "" && strings.TrimSpace(g.toml) == ""
+	}
+	return len(g.content()) == 0
+}
+
+// content returns what a JSON config says, without empty groups.
+func (g *globalConfig) content() map[string]any {
+	top, _ := decodeJSON(g.doc.Bytes()).(map[string]any)
+	dropEmpty(top)
+	return top
+}
+
+func dropEmpty(group map[string]any) {
+	for name, member := range group {
+		if inner, ok := member.(map[string]any); ok {
+			if dropEmpty(inner); len(inner) == 0 {
+				delete(group, name)
+			}
+		}
+	}
 }
 
 func decodeJSON(raw []byte) (value any) {
@@ -137,24 +221,39 @@ func decodeJSON(raw []byte) (value any) {
 	return value
 }
 
-// compareGlobals returns the servers that are only in the first text, or different there, and
-// those that are only in the second one. A text that is not a config has none.
-func compareGlobals(path string, before, after []byte) (removed, added []globalEntry) {
-	old, errOld := parseGlobal(path, before)
-	now, errNow := parseGlobal(path, after)
+// compare returns the entries that are only in the first text, or different there, and those that are
+// only in the second one. It is not ok when one of the texts is not a config.
+func (f configFile) compare(before, after []byte) (removed, added []globalEntry, ok bool) {
+	old, errOld := f.parse(before)
+	now, errNow := f.parse(after)
 	if errOld != nil || errNow != nil {
-		return nil, nil
+		return nil, nil, false
 	}
-	missing := func(from, in *globalConfig) (out []globalEntry) {
-		there := in.byKey()
-		for _, e := range from.entries() {
-			if there[e.key()].SHA256 != e.SHA256 {
-				out = append(out, e)
-			}
+	return old.without(now.byKey()), now.without(old.byKey()), true
+}
+
+// hasAll reports whether a text has all entries of a saved one.
+func (f configFile) hasAll(saved, now []byte) bool {
+	missing, _, ok := f.compare(saved, now)
+	return ok && len(missing) == 0
+}
+
+// without returns the entries that others do not have, or that are different there.
+func (g *globalConfig) without(others map[string]globalEntry) (out []globalEntry) {
+	for _, e := range g.entries() {
+		if others[e.key()].SHA256 != e.SHA256 {
+			out = append(out, e)
 		}
-		return out
 	}
-	return missing(old, now), missing(now, old)
+	return out
+}
+
+// refsOf returns the entries without their text.
+func refsOf(entries []globalEntry) (refs []EntryRef) {
+	for _, e := range entries {
+		refs = append(refs, e.EntryRef)
+	}
+	return refs
 }
 
 // server describes an entry. It has no transport when the entry is not a server.
@@ -177,26 +276,32 @@ func (e globalEntry) server() (s scanner.DiscoveredServer) {
 // entry for a folder.
 func (e globalEntry) leadsToMCPScope() bool { return len(e.Object) > 1 && e.server().AlreadyBrokered }
 
-// takeBack returns the text of a global config without a change that MCPScope made: servers that
-// went out come back, and servers that came in go away. All other changes since then stay. notes
-// has a sentence for each server that it left alone.
-func takeBack(path string, saved, now []byte, removed, added []EntryRef) (text []byte, notes []string, err error) {
-	old, err := parseGlobal(path, saved)
+// takeBack returns the text of a config file without a change that MCPScope made: entries that went
+// out come back, and entries that came in go away. All other changes since then stay. notes has a
+// sentence for each entry that it left alone. saved is nil when there was no file, and then the text
+// is nil too when nothing else is in it.
+func (f configFile) takeBack(saved, now []byte, taken takenEntries) (text []byte, notes []string, err error) {
+	old, err := f.parse(saved)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: the one in the backup is %w", errNoGlobal, err)
 	}
-	g, err := parseGlobal(path, now)
+	g, err := f.parse(now)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: it is %w", errNoGlobal, err)
 	}
 	was, is := old.byKey(), g.byKey()
-	if replayed(path, saved, removed, added, is).same(g) {
+	removed := slices.DeleteFunc(slices.Clone(taken.removed), func(e EntryRef) bool {
+		return is[e.key()].SHA256 == was[e.key()].SHA256 // it is there already, or nowhere
+	})
+	if f.replayed(saved, takenEntries{removed, taken.added}, is).same(g) {
 		return saved, nil, nil // nothing else changed since then, so even the layout comes back
 	}
-	for _, e := range added {
+	for _, e := range taken.added {
 		there, ok := is[e.key()]
-		if ok && there.SHA256 != e.SHA256 {
-			notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(path)))
+		if _, had := was[e.key()]; ok && there.SHA256 != e.SHA256 {
+			if !had { // else the next loop says it
+				notes = append(notes, fmt.Sprintf("%s in %s changed since then, so it stays.", e.Name, renderer.Tilde(f.path)))
+			}
 		} else if ok {
 			if err := g.drop(e); err != nil {
 				return nil, nil, err
@@ -209,28 +314,30 @@ func takeBack(path string, saved, now []byte, removed, added []EntryRef) (text [
 		group := strings.Join(e.Object, "\x00")
 		order[group] = append(order[group], e.Name)
 	}
+	if old.doc != nil {
+		order[""], _, _ = old.doc.Entries() // with the groups
+	}
 	for _, e := range removed {
-		saved, ok := was[e.key()]
-		there, back := is[e.key()]
-		if back && there.SHA256 != saved.SHA256 {
-			notes = append(notes, fmt.Sprintf("%s is in %s again, so that entry stays as it is now.", e.Name, renderer.Tilde(path)))
-		} else if ok && !back {
-			if err := g.put(saved, order[strings.Join(e.Object, "\x00")]); err != nil {
-				return nil, nil, err
-			}
+		if _, back := is[e.key()]; back {
+			notes = append(notes, fmt.Sprintf("%s is in %s again, so that entry stays as it is now.", e.Name, renderer.Tilde(f.path)))
+		} else if err := g.put(was[e.key()], order[strings.Join(e.Object, "\x00")]); err != nil {
+			return nil, nil, err
 		}
+	}
+	if saved == nil && g.empty() {
+		return nil, notes, nil
 	}
 	return g.bytes(), notes, nil
 }
 
 // replayed makes the change once more in the saved text.
-func replayed(path string, saved []byte, removed, added []EntryRef, now map[string]globalEntry) *globalConfig {
-	g, _ := parseGlobal(path, saved)
-	for _, e := range removed {
+func (f configFile) replayed(saved []byte, taken takenEntries, now map[string]globalEntry) *globalConfig {
+	g, _ := f.parse(saved)
+	for _, e := range taken.removed {
 		_ = g.drop(e)
 	}
-	for _, e := range added {
-		if there, ok := now[e.key()]; ok {
+	for _, e := range taken.added {
+		if there := now[e.key()]; there.SHA256 == e.SHA256 {
 			_ = g.put(there, nil)
 		}
 	}
@@ -240,31 +347,62 @@ func replayed(path string, saved []byte, removed, added []EntryRef, now map[stri
 // errNoGlobal reports a global config that is gone, or that MCPScope cannot edit.
 var errNoGlobal = errors.New("the file cannot be changed")
 
-// editGlobal changes the servers in a global config. Its agent can write the file at the same
-// time, and then the edit starts again from the new text.
+// editGlobal changes the servers in a global config that is there.
 func editGlobal(path string, edit func(now []byte) ([]byte, error)) error {
+	return editFile(path, 0, func(now []byte) ([]byte, error) {
+		if now == nil {
+			return nil, fmt.Errorf("%w: it is gone", errNoGlobal)
+		}
+		return edit(now)
+	})
+}
+
+// editFile changes a config file in one write. The agent can write the file at the same time, and then
+// the edit starts again from the new text. The text is nil without a file: edit can make one, and it can
+// take one away. The file gets the given mode, and 0 keeps the one that it has.
+func editFile(path string, mode os.FileMode, edit func(now []byte) ([]byte, error)) error {
 	for try := 1; ; try++ {
 		target := realPath(path) // a write must not replace a link of the owner
 		file, now, err := describe(target)
 		if err != nil {
 			return err
 		}
-		if file.EntryType != "file" {
-			return fmt.Errorf("%w: it is gone", errNoGlobal)
+		switch file.EntryType {
+		case "dir":
+			return fmt.Errorf("%w: a folder is in its place", errNoGlobal)
+		case "symlink":
+			return fmt.Errorf("%w: it is a link to a file that is gone", errNoGlobal)
 		}
 		next, err := edit(now)
-		if err != nil || bytes.Equal(now, next) {
+		if err != nil {
 			return err
 		}
-		mode := os.FileMode(file.Mode)
-		if renderer.HasToken(next) {
-			mode = 0o600 // only the owner may read it
-		}
-		if err = renderer.ReplaceFile(target, now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
+		if err = file.replace(now, next, mode); !errors.Is(err, renderer.ErrFileChanged) || try == renderer.FileTries {
 			return err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// replace writes a new text for a file, unless it has that already. The item says how the file is now.
+func (item *BackedUpItem) replace(now, next []byte, mode os.FileMode) error {
+	keep := mode == 0
+	if keep {
+		mode = os.FileMode(item.Mode)
+	}
+	if mode == 0 || renderer.HasToken(next) {
+		mode = 0o600 // only the owner may read it
+	}
+	switch {
+	case next == nil && now == nil, next != nil && now != nil && bytes.Equal(now, next) && (keep || mode == os.FileMode(item.Mode)):
+		return nil
+	case next != nil:
+		return renderer.ReplaceFile(item.OriginalPath, now, next, mode)
+	}
+	if last, err := readFile(item.OriginalPath); err != nil || !bytes.Equal(last, now) {
+		return errors.Join(err, renderer.ErrFileChanged)
+	}
+	return os.Remove(item.OriginalPath)
 }
 
 // WriteGlobalConfigVerified writes a global config whose text is still old. It verifies that the resolved

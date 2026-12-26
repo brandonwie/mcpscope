@@ -21,9 +21,11 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case removedServer(String)
         /// New, empty settings took the place of the old ones.
         case startedOver
+        /// Codex uses the settings of the repo since then.
+        case trustedRepo(String)
         /// A restore took back a change of this repo, the removal of this server, an import, the move of the old data,
-        /// or a new start. Its own backup can bring that change back.
-        case restoredRepo(String), restoredServer(String), restoredImport, restoredHome, restoredSettings
+        /// a new start, or the trust of Codex in this repo. Its own backup can bring that change back.
+        case restoredRepo(String), restoredServer(String), restoredImport, restoredHome, restoredSettings, restoredTrust(String)
         /// A newer CLI knows more kinds of changes than this app. The slug is nil when the change was about no repo.
         case other(repo: String?)
     }
@@ -59,6 +61,10 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "restore" where items.contains(where: \.isLost): return .foundServers(repoSlug)
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
+        case "trust": return .trustedRepo(repoSlug)
+        // It names the repo, and like every backup of the trust it has no folder of it. The next restore gives the trust back.
+        case "restore" where items.contains { $0.isCodexTrust && $0.trustLevel == "trusted" }: return .trustedRepo(repoSlug)
+        case "restore" where items.contains(where: \.isCodexTrust): return .restoredTrust(repoSlug)
         case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason
         default: return .other(repo: isRepo ? repoSlug : nil)
         }
@@ -77,7 +83,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public var isNewKind: Bool { ![nil, "connect", "import", "move"].contains(kind) }
     /// The agents' config files in this backup, without MCPScope's own records and without files that never were.
     public var configFiles: [String] {
-        items.filter { ["repo_stub", "foreign_plugin", "global_config"].contains($0.kind) && !(isNewKind && $0.entryType == "absent") }
+        items.filter { ($0.isGlobalConfig || ["repo_stub", "foreign_plugin"].contains($0.kind)) && !(isNewKind && $0.entryType == "absent") }
             .map(\.originalPath)
     }
 
@@ -110,11 +116,19 @@ public struct BackupItem: Codable, Equatable, Sendable {
     public let originalPath: String
     /// `absent` means that the file did not exist, so a restore removes it.
     public let entryType: String
+    /// What Codex thinks of the folder since this change, in its own words. Nil when it has no answer about the folder.
+    let trustLevel: String?
+
+    /// The global settings of Codex, from before a change of the folders that it trusts.
+    var isCodexTrust: Bool { kind == "codex_trust" }
+    /// The global settings of an agent. A restore puts back single entries of them.
+    public var isGlobalConfig: Bool { kind == "global_config" || isCodexTrust }
 
     enum CodingKeys: String, CodingKey {
         case removedEntries = "removed_entries", addedEntries = "added_entries"
         case kind, vendor
         case originalPath = "original_path"
         case entryType = "entry_type"
+        case trustLevel = "trust_level"
     }
 }

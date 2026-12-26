@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -266,6 +267,72 @@ func testServiceWithDamagedSettings(t *testing.T) {
 		}
 	}
 	succeeds(t, "service uninstall", "Removed the service.")
+}
+
+// Without its key store a new service ends at once. One that runs has the sign-ins and keys in its memory, so
+// nobody may end it for that, also not by hand.
+func TestServiceWithADamagedKeyStore(t *testing.T) { onBoth(t, testServiceWithADamagedKeyStore) }
+
+func testServiceWithADamagedKeyStore(t *testing.T) {
+	home := testHome(t)
+	manager := &fakeServiceManager{t: t, home: home}
+	manageWith(t, manager.call)
+	installServiceFile(t)
+	manager.start()
+	refused := func(want string) {
+		t.Helper()
+		manager.changes()
+		old, loaded := readFile(t, servicePath(home)), manager.loaded
+		for _, verb := range []string{"install", "restart"} {
+			if _, err := captureRun(t, "service", verb); err == nil || err.Error() != want {
+				t.Errorf("%s\ngot  %v\nwant %s", verb, err, want)
+			}
+			if calls := manager.changes(); len(calls) > 0 || manager.loaded != loaded || readFile(t, servicePath(home)) != old {
+				t.Errorf("%s was refused, but it changed the service: %v", verb, calls)
+			}
+		}
+		succeeds(t, "service status", sentence(want)+"\n")
+		command := want[strings.LastIndex(want, ": ")+2:]
+		if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", command, err, out)
+		}
+		started := manager.starts
+		if out := succeeds(t, "service restart", "Restarted the service."); manager.starts != started+1 || strings.Contains(out, "key store") {
+			t.Errorf("after the repair: %s", out)
+		}
+	}
+	if os.Geteuid() != 0 { // root may write everywhere
+		keyStore(t, home)
+		noRight := func() {
+			t.Helper()
+			if err := os.Chmod(manifest.VaultDir(home), 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		noRight()
+		refused(wouldMiss + noRightToWrite)
+		noRight()
+		manager.end() // then there is nothing that a new one could miss
+		succeeds(t, "service restart", "Restarted the service.")
+		if err := os.Chmod(manifest.VaultDir(home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	breakKeyStore(t, home)
+	refused(cannotStart + goesOn + damagedStore)
+	breakKeyStore(t, home)
+	manager.end()
+	refused(cannotStart + damagedStore + "-2")
+	succeeds(t, "service uninstall", "Removed the service.")
+
+	// To end the one of the app first would leave none.
+	breakKeyStore(t, home)
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"instance_id":"app","pid":4711}`)
+	})
+	if _, err := captureRun(t, "service", "install"); err == nil || !strings.HasSuffix(err.Error(), "so it stays. "+damagedStore+"-3") {
+		t.Errorf("next to the service of the app: %v", err)
+	}
 }
 
 // The app and a terminal can install the service at the same time. The slower one must not take the file of

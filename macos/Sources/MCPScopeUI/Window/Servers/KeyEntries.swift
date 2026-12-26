@@ -30,14 +30,19 @@ public struct KeyEntries: Equatable, Sendable {
 
     public var hint: String? { fields.lazy.compactMap { KeyHint.text(header: name(of: $0), key: key(in: $0)) }.first }
 
-    /// Takes the next key out of its field. A key does not stay in the form after its use.
-    public mutating func takeNext() -> (header: String, key: String)? {
-        guard let field = fields.first(where: { !key(in: $0).isEmpty }) else { return nil }
-        defer { texts[field] = nil }
-        return (name(of: field), key(in: field))
+    /// The keys to save, one after the other.
+    public var entered: [(header: String, key: String)] {
+        fields.map { (name(of: $0), key(in: $0)) }.filter { !$0.key.isEmpty }
     }
 
-    public mutating func markSaved(_ header: String) { saved.insert(header) }
+    /// Takes a key out of its field, because it does not stay in the form after its use. Until then it does stay: nobody
+    /// should have to find a key again because the service did not answer.
+    public mutating func markSaved(_ entry: (header: String, key: String)) {
+        saved.insert(entry.header)
+        let field = headers.isEmpty ? "" : entry.header
+        // The user can have typed another one meanwhile, or another name for its header.
+        if key(in: field) == entry.key, name(of: field) == entry.header { texts[field] = nil }
+    }
 
     private func name(of field: String) -> String { field.isEmpty ? newHeader.trimmingCharacters(in: .whitespaces) : field }
 

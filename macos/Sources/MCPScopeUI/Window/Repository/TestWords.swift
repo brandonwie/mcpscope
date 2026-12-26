@@ -33,7 +33,7 @@ extension VerifyReport {
     }
 
     /// The code of a conflict chooses the words and the button, because its message can change with every version.
-    private func words(for conflict: ShadowConflict, among texts: [String]) -> TestProblem {
+    private func words(for conflict: ShadowConflict, among texts: [String]) -> TestProblem? {
         let agents = conflicts([conflict.code], among: texts).map(\.vendor).unique
         switch conflict.code {
         case "direct_url_bypassing_broker":
@@ -44,9 +44,10 @@ extension VerifyReport {
             return .init("\(server) is also set up outside MCPScope, in the global settings of \(names(agents)).", .review)
         case "claude_project_entry_shadows":
             return .init("Claude Code has its own entry for \(server) in this folder, and it can win over this one.", .review)
+        // The status has a row about this, with a button, and unlike a test it is always up to date. Health names a worktree
+        // that Codex alone does not trust.
         case "codex_missing_trust_row":
-            return .init("Codex does not trust this folder yet, so it ignores the settings here. "
-                + "Open the folder in Codex once and accept.", .tryAgain)
+            return nil
         default:
             return .init(conflict.message, .tryAgain)
         }

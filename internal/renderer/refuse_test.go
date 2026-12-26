@@ -259,6 +259,51 @@ func TestCleanSaysWhatItMustLeave(t *testing.T) {
 	}
 }
 
+// Some people keep the settings of an agent in a repository, and have a link to them in their home folder. What
+// MCPScope wrote there for this repository counted for all their work, and it had the access token.
+func TestSettingsForAllWork(t *testing.T) {
+	const codex, openCode = ".codex/config.toml", ".opencode/opencode.json"
+	link := func(r *sharedRepo, rel, from string) {
+		r.must(os.MkdirAll(filepath.Dir(filepath.Join(r.home, from)), 0o755))
+		r.must(os.Symlink(filepath.Join(r.dir, rel), filepath.Join(r.home, from)))
+	}
+	for name, c := range map[string]struct {
+		file, others string
+		share        func(r *sharedRepo)
+	}{
+		"a link to the folder of Codex":    {codex, "claude,agy,opencode", func(r *sharedRepo) { link(r, ".codex", ".codex") }},
+		"a link to the file of Codex":      {codex, "claude,agy,opencode", func(r *sharedRepo) { link(r, codex, codex) }},
+		"CODEX_HOME":                       {codex, "claude,agy,opencode", func(r *sharedRepo) { t.Setenv("CODEX_HOME", filepath.Join(r.dir, ".codex")) }},
+		"a link to the folder of OpenCode": {openCode, "claude,codex,agy", func(r *sharedRepo) { link(r, ".opencode", ".config/opencode") }},
+	} {
+		for _, connected := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				r := newSharedRepo(t)
+				t.Setenv("XDG_CONFIG_HOME", "")
+				own := r.ownFiles()[c.file]
+				if connected { // the owner did it later
+					r.render(Options{})
+				}
+				c.share(r)
+				before := r.read(c.file)
+				rep, err := Render(r.m, r.opts)
+				a := r.about(rep, c.file)
+				if err != nil || a.Status != "refused_foreign" || a.Repair != "mcpscope adopt ~/web-app --vendors "+c.others || r.read(c.file) != before ||
+					a.Detail != "the agent uses this file for all your work, so it cannot have the servers of one repository" {
+					t.Errorf("%+v %v: %s", a, err, r.read(c.file))
+				}
+				if text := r.read(".mcp.json"); !strings.Contains(text, "/mcp/r/web-app/") {
+					t.Errorf("the other agents: %s", text)
+				}
+				r.clean()
+				if text := r.read(c.file); text != own {
+					t.Errorf("after the clean: %s", text)
+				}
+			})
+		}
+	}
+}
+
 func TestAFolderWithoutGitIsRefusedInWords(t *testing.T) {
 	r := newSharedRepo(t)
 	if err := os.Rename(filepath.Join(r.dir, ".git"), filepath.Join(r.home, "gone")); err != nil {
@@ -396,5 +441,55 @@ func TestFilesThatCannotBeOpenedHaveARepair(t *testing.T) {
 		if a := r.about(rep, rel); a.Detail != "MCPScope may not read this file, so the entries of MCPScope can still be in it" {
 			t.Errorf("%+v", a)
 		}
+	}
+}
+
+// A link that leads to itself, a folder in the place of a file, and a damaged file with servers that have
+// to move: they ended in the words of the system, and no other file got written.
+func TestAFileThatNobodyCanReadIsRefused(t *testing.T) {
+	damaged := "it is not plain JSON (it has comments or an error), so MCPScope cannot take over the servers in it"
+	for _, tc := range []struct {
+		name         string
+		do           func(*sharedRepo)
+		path, reason string
+	}{
+		{"a link to itself", func(r *sharedRepo) { r.link(".mcp.json", ".mcp.json") },
+			".mcp.json", "MCPScope cannot read this file (too many levels of symbolic links)"},
+		{"a folder", func(r *sharedRepo) { r.write(pluginDir+"/plugin.json/notes.txt", "x") },
+			pluginDir + "/plugin.json", "MCPScope cannot read this file (it is a folder and not a file)"},
+		{"the plugin of B3", func(r *sharedRepo) { r.write(b3PluginDir+"/mcp_config.json", "{") },
+			b3PluginDir + "/mcp_config.json", damaged},
+		{"what an old version kept", func(r *sharedRepo) {
+			r.write(".local/mcpscope/claude.mcp.json", `{"_comment":"mcpscope-generated: old","mcpServers":{}}`)
+			r.write(".local/mcpscope/claude.passthrough.json", "[]")
+			r.link(".local/mcpscope/claude.mcp.json", ".mcp.json")
+		}, ".local/mcpscope/claude.passthrough.json", "it is not a JSON object, so MCPScope cannot take over the servers in it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSharedRepo(t)
+			tc.do(r)
+			rep, err := Render(r.m, Options{Takeover: true})
+			if err != nil || !rep.Refused {
+				t.Fatalf("%+v %v", rep, err)
+			}
+			if a := r.about(rep, tc.path); a.Detail != tc.reason || !strings.HasPrefix(a.Repair, "mcpscope adopt ~/web-app --vendors ") {
+				t.Errorf("%+v", a)
+			}
+			if !strings.Contains(r.read(OpenCodeConfigRel), "/mcp/r/") {
+				t.Error("another agent did not get its file")
+			}
+			rep, err = CleanRepo(r.m, "web-app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range rep.Actions {
+				if a.Repair != "" {
+					t.Errorf("nobody wants to connect while cleaning: %+v", a)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(r.dir, OpenCodeConfigRel)); !os.IsNotExist(err) {
+				t.Error("the file of another agent stayed", err)
+			}
+		})
 	}
 }

@@ -12,21 +12,25 @@ extension AppStore {
         let server = draft.server
         return attempt(.server(server.name), failure: "Could not add \(server.name)") { [self] in
             try await backend.addServer(server)
-            route = .servers(server.name)
             post(.success, "Added \(server.name).", detail: "Turn it on in a repository to use it.", about: .server(server.name))
+            Task { await checkFoundRepos() }
         }
     }
 
     /// Asks if a server should leave the catalog and every repo.
-    public func askToRemoveServer(_ name: String) {
-        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), button: "Remove", isDestructive: true, about: .server(name)) { [self] in
+    public func askToRemoveServer(_ name: String, after news: String? = nil) {
+        let seen = seen(.server(name))
+        ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), after: news, button: "Remove", isDestructive: true,
+            about: .server(name)) { [self] in
             change(.server(name), failure: "Could not remove \(name)") { [self] in
+                if let news = try await whatChanged(since: seen) { return askToRemoveServer(name, after: news) }
                 let result = try await backend.removeServer(name: name)
                 if preferences.lastOpenedServer == name { preferences.lastOpenedServer = nil }
                 if route == .servers(name) { route = .servers() }
                 connectionTests = connectionTests.filter { $0.key.server != name }
                 post(result.left?.isEmpty == false ? .warning : .success, "Removed \(name).", detail: noticeDetail(result.lines),
                      about: .server(name), backupID: result.backupID)
+                Task { await checkFoundRepos() }
             }
         }
     }
@@ -50,9 +54,19 @@ extension AppStore {
 
     /// Saves the key that a server wants in a header. The result is true when it worked. Before a key takes the place of a
     /// sign-in, ask the user.
+    /// - Parameters:
+    ///   - seen: The server as the form showed it.
+    ///   - update: Another program has changed the server since then, so nothing was saved. The form has to show the new state.
     @discardableResult
-    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false) -> Task<Bool, Never> {
+    public func storeKey(_ key: String, header: String, for server: String, replacesSignIn: Bool = false, seen: Seen? = nil,
+                         update: @escaping @MainActor () -> Void = {}) -> Task<Bool, Never> {
         attempt(.server(server), failure: "Could not save the key of \(server)") { [self] in
+            if let seen, let news = try await whatChanged(since: seen) {
+                let isElsewhere = self.seen(.server(server)).address != seen.address
+                post(.error, news + (isElsewhere ? " If the key is for the new one, save it again." : ""), about: .server(server))
+                update()
+                throw CancellationError()
+            }
             try await backend.storeKey(server: server, header: header, key: key, replacesSignIn: replacesSignIn)
             post(.success, "Saved the key of \(server).", about: .server(server))
         }
@@ -60,12 +74,17 @@ extension AppStore {
 
     /// Asks if the saved key of this server should be deleted. The state does not tell if the key took the place of a sign-in,
     /// or if the server also lets somebody in without a key.
-    public func askToRemoveKey(of server: String) {
+    public func askToRemoveKey(of server: String, after news: String? = nil) {
+        let seen = seen(.server(server))
         ask("Remove the saved key for \(server)?",
             "MCPScope deletes the key and cannot show it again. Every repository and every agent on this Mac loses \(server) until you "
                 + "enter a key again, unless \(server) also has a sign-in or needs none.",
-            button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
+            after: news, button: "Remove Key", isDestructive: true, about: .server(server)) { [self] in
             change(.server(server), failure: "Could not remove the key for \(server)") { [self] in
+                if let news = try await whatChanged(since: seen) {
+                    guard self.server(server)?.authTier == "vaulted_header" else { return post(.warning, news, about: .server(server)) }
+                    return askToRemoveKey(of: server, after: news)
+                }
                 try await backend.removeKeys(of: server)
                 post(.success, "Removed the key for \(server).", about: .server(server))
             }
@@ -150,12 +169,16 @@ extension StatusSnapshot {
 extension AppStore {
     /// Asks if these backups should be deleted.
     public func askToDelete(_ records: [BackupRecord]) {
+        // A selection can hold some that are on their way out already.
+        let records = records.filter { !isPending(.backup($0.id)) }
         guard let first = records.first else { return }
         let isOne = records.count == 1
         ask(isOne ? "Delete this backup?" : "Delete \(records.count) backups?",
             "You cannot go back to \(isOne ? "this state" : "these states") any more.",
             button: "Delete", isDestructive: true, about: .backup(first.id)) { [self] in
-            change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
+            let others = records.dropFirst().map { PendingItem.backup($0.id) }
+            others.forEach(begin)
+            let deletion = change(.backup(first.id), failure: isOne ? "Could not delete the backup" : "Could not delete all backups") { [self] in
                 // Some of them can be gone also when the command ends with an error.
                 defer { loadBackups() }
                 let deleted = Set(try await backend.deleteBackups(ids: records.map(\.id)).deleted), all = backups.value ?? []
@@ -165,6 +188,10 @@ extension AppStore {
                 if case let .backups(selected) = route, selected.map(deleted.contains) ?? !isOne {
                     route = .backups(backup(besides: deleted, in: all)?.id)
                 }
+            }
+            Task {
+                await deletion.value
+                others.forEach(end)
             }
         }
     }

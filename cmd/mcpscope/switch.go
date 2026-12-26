@@ -81,9 +81,6 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 		}
 		asJSON := jsonFlag(fs)
 		return func(args []string) error {
-			if err := checkRepoFlag(fs); err != nil {
-				return err
-			}
 			m, err := loadServer(*path, args[0])
 			if err != nil {
 				return err
@@ -95,22 +92,6 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 			return serverSwitch{manifestPath: *path, repo: slug, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
 		}
 	}
-}
-
-// checkRepoFlag refuses an empty --repo, so that a command does not change the repository that it
-// happens to run in.
-func checkRepoFlag(fs *flag.FlagSet) error {
-	if isEmpty(fs, "repo") {
-		return usagef("--repo is empty. Name a repository, or leave --repo out for the one around the current folder")
-	}
-	return nil
-}
-
-// isEmpty reports whether a flag is there without a value, such as from a script with a variable that
-// is not set.
-func isEmpty(fs *flag.FlagSet, name string) (empty bool) {
-	fs.Visit(func(f *flag.Flag) { empty = empty || f.Name == name && strings.TrimSpace(f.Value.String()) == "" })
-	return empty
 }
 
 func parseSwitch(word string) (bool, error) {
@@ -138,6 +119,9 @@ func (s serverSwitch) run(asJSON bool) error {
 		blocked = blocker(s.manifestPath, s.server)
 	}
 	res.print(term.New(os.Stdout), blocked)
+	if res.Render != nil {
+		sayNotes(res.Render.News())
+	}
 	if res.stale != nil {
 		fmt.Fprintln(os.Stderr, cleanLines(res.stale.Error()))
 	}
@@ -169,7 +153,7 @@ func endPause(name, where string) string {
 
 // blocker says what still keeps agents from a server that is on, and how to change that.
 func blocker(path, name string) (words string) {
-	if m, err := loadManifest(path); err == nil && pausedOnDisk(m.Servers[name].EffectiveBrokerID(name)) {
+	if m, err := loadManifest(path); err == nil && pausedOnDisk(manifest.DefaultStateDir(), m.Servers[name].EffectiveBrokerID(name)) {
 		return endPause(name, "")
 	}
 	_ = callService(path, serviceTimeout, func(ctx context.Context, bc *broker.Client, m *manifest.Manifest) error {
@@ -248,7 +232,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 	var (
 		m         *manifest.Manifest
 		wasNative bool
-		rewrite   bool // the config files change, and only a new session reads them
+		rewrite   bool             // the config files change, and only a new session reads them
+		looked    *renderer.Report // at all files, before the settings changed
 	)
 	err := manifest.WithLock(s.manifestPath, func() (err error) {
 		if m, err = loadManifest(s.manifestPath); err != nil {
@@ -301,20 +286,24 @@ func (s serverSwitch) apply() (*switchResult, error) {
 				return needed.RefusedError()
 			}
 			res.stale = needed.RefusedError()
-			all, err := renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true})
-			if err != nil {
+			if looked, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, DryRun: true}); err != nil {
 				return err
 			}
-			rewrite = slices.ContainsFunc(all.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
+			rewrite = slices.ContainsFunc(looked.Actions, func(a renderer.Action) bool { return a.Status == "would_update" })
 		}
 		if err := manifest.Save(s.manifestPath, m); err != nil {
 			return err
 		}
 		res.Removed = s.remove
 		if rewrite {
-			res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true})
+			if res.Render, err = renderer.Render(m, renderer.Options{RepoFilter: s.repo, EnsureExclude: true}); err != nil {
+				return outdated(err)
+			}
+			if refusedSince(looked, res.Render) {
+				return fmt.Errorf("the settings changed, but %w", res.Render.RefusedError())
+			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		if res.Render != nil && res.Render.Refused {
@@ -358,6 +347,14 @@ func (s serverSwitch) stopsCodex(old, m *manifest.Manifest) (*renderer.Report, e
 		return nil, nil
 	}
 	return rep, rep.RefusedError()
+}
+
+// refusedSince reports whether somebody changed a config file after the look at it, so that MCPScope
+// could not write it any more. A file that was in the way before did not stop the switch either.
+func refusedSince(looked, written *renderer.Report) bool {
+	return slices.ContainsFunc(written.Actions, func(a renderer.Action) bool {
+		return refused(a) && !slices.ContainsFunc(looked.Actions, func(b renderer.Action) bool { return b.Path == a.Path && refused(b) })
+	})
 }
 
 // needsService reports whether agents reach a server only while the service runs. The other local

@@ -75,7 +75,7 @@ type AdoptReport struct {
 // FileNote is a config file that MCPScope did not write or clean, with the reason. It can also be
 // a whole folder that is gone.
 type FileNote struct {
-	Agent  string `json:"agent"` // "" for a folder
+	Agent  string `json:"agent"` // "" for what belongs to no agent, such as a folder
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
 	Repair string `json:"repair"` // the command that lets MCPScope write the file, or ""
@@ -139,6 +139,7 @@ type connection struct {
 	repo   manifest.RepoConfig // the entry after
 	left   []string            // agents that MCPScope writes no config for any more, and that have some
 	prune  []pruning
+	stops  []*stopped // the changes before this one that somebody stopped
 }
 
 // adopt does the work of Adopt. Unless it is a dry run, the caller holds the manifest lock. The
@@ -149,8 +150,11 @@ func adopt(opts AdoptOptions) (*AdoptReport, error) {
 		AdoptedServers: []string{}, ServersOn: []string{}, PreservedDirect: []string{}, SkippedSecretServers: []string{},
 		TrackedSkipped: []string{}, PrunedGlobal: []string{}, Notes: []string{},
 	}}
-	for _, step := range []func() error{c.review, c.pickAgents, c.pickServers, c.planPrune} {
+	for _, step := range []func() error{c.review, c.lookAtStop, c.pickAgents, c.pickServers, c.planPrune} {
 		err := step()
+		if errors.Is(err, errAgain) {
+			return adoptAgain(opts, c.stops[0])
+		}
 		if errors.Is(err, ErrWrongFolder) && c.rep.UsePath != "" || len(c.rep.BlockedFiles) > 0 {
 			return c.rep, err
 		}
@@ -188,10 +192,13 @@ func (c *connection) review() error {
 		return err
 	}
 	c.before, c.m = cloneManifest(m), m
-	c.folder, err = CheckFolder(m, c.RepoPath, c.Slug, c.ShadowOnly)
+	c.folder, err = CheckFolder(m, c.StateDir, c.RepoPath, c.Slug, c.ShadowOnly)
 	c.rep.Slug, c.rep.RepoPath, c.rep.UsePath = c.folder.Name, c.folder.Path, c.folder.Use
 	if err != nil {
 		return err
+	}
+	if c.folder.Note != "" {
+		c.rep.Notes = append(c.rep.Notes, c.folder.Note)
 	}
 	c.found, err = audit.Run(audit.Options{
 		RepoPath: c.folder.Path, HomeDir: c.HomeDir, ClaudeConfigDir: c.ClaudeConfigDir, CodexHome: c.CodexHome, Manifest: m,
@@ -221,13 +228,45 @@ func (c *connection) review() error {
 	if !c.folder.Known {
 		c.repo.Path = manifest.ContractHome(c.folder.Path)
 	}
-	if c.folder.Risk != nil { // a linked worktree on its own changes nothing outside itself
+	if c.folder.Alone { // it changes nothing outside itself
 		c.repo.Worktrees = "none"
 	} else if c.repo.Worktrees == "" {
 		c.repo.Worktrees = "auto"
 	}
 	c.repo.ClaudeLocalFallback = c.ClaudeLocalFallback || c.was.ClaudeLocalFallback && !c.NoClaudeLocalFallback
 	return nil
+}
+
+// errAgain ends a connect that has to begin again, with what was there before a change that was stopped.
+var errAgain = errors.New("take back the change that was stopped, and begin again")
+
+func (c *connection) lookAtStop() (err error) {
+	c.stops, err = stoppedChanges(c.StateDir, c.ManifestPath, c.folder.Path)
+	switch {
+	case err != nil:
+		return err
+	case len(c.stops) == 0 || !c.stops[0].as:
+		c.rep.Notes = append(c.rep.Notes, goneNotes(c.stops)...)
+	case !c.DryRun:
+		return errAgain
+	default:
+		c.rep.Notes = append(c.rep.Notes, stoppedNote+"so MCPScope takes it back first.")
+	}
+	return nil
+}
+
+func adoptAgain(opts AdoptOptions, stop *stopped) (*AdoptReport, error) {
+	_, note, err := stop.takeBack(false)
+	if err != nil {
+		return nil, err
+	}
+	opts.PlanSHA256 = "" // it was right, but it was about the files of a moment ago
+	rep, err := adopt(opts)
+	if err != nil {
+		return rep, fmt.Errorf("%w\n%s", err, note)
+	}
+	rep.Notes = append([]string{note}, rep.Notes...)
+	return rep, nil
 }
 
 // pickAgents decides which agents get config files. It leaves out those whose file Git shares, or
@@ -307,10 +346,12 @@ func (c *connection) checkFiles() error {
 	review := false
 	rendered.Actions = append(rendered.Actions, renderer.CodexClashes(c.before, c.m, c.folder.Name, opts)...)
 	for _, a := range rendered.Actions {
-		if strings.HasPrefix(a.Status, "refused") {
+		switch {
+		case strings.HasPrefix(a.Status, "refused"):
 			c.rep.BlockedFiles = append(c.rep.BlockedFiles, fileNote(a))
 			review = review || strings.HasSuffix(a.Repair, "--takeover-foreign")
-		} else if a.Detail != "" {
+		case a.IsNews() && !c.DryRun: // writeFiles names the backup too
+		case a.Detail != "":
 			c.rep.Notes = append(c.rep.Notes, renderer.Tilde(a.Path)+": "+a.Detail+".")
 		}
 	}
@@ -322,7 +363,7 @@ func (c *connection) checkFiles() error {
 }
 
 func fileNote(a renderer.Action) FileNote {
-	if a.Status == "skipped_missing" {
+	if a.Vendor == "all" { // a whole folder, or what a stopped command left
 		a.Vendor = ""
 	}
 	return FileNote{Agent: a.Vendor, Path: a.Path, Reason: a.Detail, Repair: a.Repair, Status: a.Status}
@@ -369,7 +410,7 @@ func (c *connection) findLeft() error {
 	c.left = slices.DeleteFunc(c.others(), func(agent string) bool {
 		return !slices.Contains(c.was.Vendors, agent) && !slices.ContainsFunc(found.Actions, func(a renderer.Action) bool { return a.Vendor == agent })
 	})
-	c.rep.LeftFiles = LeftFiles(found)
+	c.rep.LeftFiles = slices.DeleteFunc(LeftFiles(found), func(f FileNote) bool { return f.Status == "lost" }) // checkFiles named them
 	return nil
 }
 
@@ -424,6 +465,7 @@ func (c *connection) writeFiles() (err error) {
 	if c.rep.Render, err = renderer.Render(c.m, c.renderOptions()); err != nil {
 		return err
 	}
+	c.rep.Notes = append(c.rep.Notes, c.rep.Render.News()...)
 	return c.rep.Render.RefusedError()
 }
 
@@ -443,7 +485,7 @@ func (c *connection) cleanFiles() error {
 func LeftFiles(rep *renderer.Report) []FileNote {
 	left := []FileNote{}
 	for _, a := range rep.Actions {
-		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
+		if slices.Contains([]string{"kept", "replaced_link", "skipped_missing", "lost"}, a.Status) || strings.HasPrefix(a.Status, "refused") {
 			left = append(left, fileNote(a))
 		}
 	}
