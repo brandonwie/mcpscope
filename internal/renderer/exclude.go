@@ -61,7 +61,8 @@ func commonDir(dir string) string {
 // keys are agents. A rule in a .gitignore file that begins with ! takes a file in again, and such rules
 // count more than .git/info/exclude. The lines there also do not reach into another repository, such as
 // a submodule. Git gets the lines here as rules that count less than all others, so the answer does not
-// depend on whether they are there already.
+// depend on whether they are there already. Where MCPScope adds no lines, only the rules that are there count: see
+// LeadsOut.
 func seenByGit(dir string) (map[string]string, error) {
 	lines, err := os.CreateTemp("", "mcpscope-*.exclude")
 	if err != nil {
@@ -90,7 +91,13 @@ func seenByGit(dir string) (map[string]string, error) {
 	if err := errors.Join(err, lines.Close()); err != nil { // the disk is full, for example
 		return nil, err
 	}
-	cmd := gitrepo.Command(dir, "-c", "core.excludesFile="+lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin")
+	ask := []string{"-c", "core.excludesFile=" + lines.Name(), "check-ignore", "--no-index", "--verbose", "--non-matching", "-z", "--stdin"}
+	exclude := filepath.Join(commonDir(dir), "info", "exclude")
+	outside := LeadsOut(exclude)
+	if outside != "" {
+		ask = ask[2:]
+	}
+	cmd := gitrepo.Command(dir, ask...)
 	cmd.Stdin = strings.NewReader(files.String())
 	out, err := cmd.Output()
 	var exit *exec.ExitError
@@ -108,6 +115,8 @@ func seenByGit(dir string) (map[string]string, error) {
 		switch path := asked[name]; {
 		case strings.HasPrefix(rule, "!"):
 			shows[path] = fmt.Sprintf("%s has the rule %s in line %s", Tilde(file), rule, line)
+		case rule == "" && outside != "":
+			shows[path] = outsideReason(exclude, outside)
 		case rule == "" && name != path:
 			shows[path] = "its name here is " + name + ", and Git tells upper and lower case apart"
 		case rule == "":
@@ -161,7 +170,7 @@ func (r *reconciler) hide(wt, v string) error {
 		return nil
 	}
 	path, line, err := ExcludeFile(wt, v)
-	if err != nil {
+	if err != nil || LeadsOut(path) != "" { // then the lines of a person hide it
 		return err
 	}
 	hidden := len(linesIn(path, []string{line})) > 0
@@ -299,8 +308,12 @@ func realFile(path string) string {
 	return path
 }
 
-// EditExclude gives an exclude file the text that edit makes of it. Git and its owner write there too.
+// EditExclude gives an exclude file the text that edit makes of it. Git and its owner write there too. One outside of
+// the Git folder stays as it is.
 func (o Options) EditExclude(path string, edit func(text string) string) error {
+	if LeadsOut(path) != "" {
+		return nil
+	}
 	path = realFile(path)
 	return Again(func() error {
 		old, err := readFile(path)
@@ -367,6 +380,9 @@ func (r *reconciler) unhide() error {
 		left, err := r.DropExcludeLines(&rest, path, r.root, gone)
 		if err != nil {
 			return err
+		}
+		if stay := linesIn(path, gone); LeadsOut(path) != "" && len(stay) > 0 {
+			_ = r.action("all", path, "kept", "it leads out of the Git folder to "+Tilde(LeadsOut(path))+", and MCPScope does not change that file. You can take out these lines of MCPScope yourself: "+inWords(stay))
 		}
 		// A line that stays for a file keeps its record too, so that a later clean can take it back.
 		rec.Lines = slices.DeleteFunc(rec.Lines, func(line string) bool { return slices.Contains(gone, line) && !slices.Contains(left, line) })

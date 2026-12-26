@@ -84,3 +84,33 @@ func TestConnectAFolderWithTheGitFolderOfAnotherOne(t *testing.T) {
 		})
 	}
 }
+
+// The exclude file can be a link to a file of the person. The lines came into that file, and a download with such a
+// link could choose which one.
+func TestConnectWithAnExcludeFileOutside(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	t.Chdir(home)
+	const exclude = "api-server/.git/info/exclude"
+	writeFile(t, "notes/plan.txt", "word for word\n")
+	if err := os.Remove(exclude); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "notes", "plan.txt"), exclude); err != nil {
+		t.Fatal(err)
+	}
+	before := allFiles(t, "notes")
+	_, err := captureRun(t, "adopt", "api-server")
+	if err == nil || !strings.Contains(err.Error(), "~/"+exclude+" leads out of the Git folder to ~/notes/plan.txt") || strings.Count(err.Error(), "Add these lines to it or to .gitignore yourself") != 1 {
+		t.Fatalf("got %v", err)
+	}
+	if after := allFiles(t, "notes"); !maps.Equal(before, after) {
+		t.Fatalf("got %q, want %q", after, before)
+	}
+	writeFile(t, "api-server/.gitignore", ".mcpscope-*.tmp\n/.mcp.json\n/.codex/config.toml\n/.agents/plugins/mcpscope-repo\n/.opencode/opencode.json\n")
+	succeeds(t, "adopt api-server", "Connected api-server.")
+	succeeds(t, "remove-repo api-server --clean")
+	if after := allFiles(t, "notes"); !maps.Equal(before, after) {
+		t.Fatalf("got %q, want %q", after, before)
+	}
+}

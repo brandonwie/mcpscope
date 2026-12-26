@@ -197,6 +197,7 @@ func (r *reconciler) run() (retErr error) {
 		_ = r.action("all", r.root, "hidden", exposedNote(exposed))
 	}
 	if !r.clean {
+		r.nameLines()
 		return nil
 	}
 	if err := r.cleanRest(folders); err != nil || r.CheckOnly || r.DryRun || r.root == "" {
