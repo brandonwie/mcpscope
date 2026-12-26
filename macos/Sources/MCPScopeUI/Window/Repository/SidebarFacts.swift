@@ -31,6 +31,6 @@ extension AppStore {
 
     /// How many things need the user. A state that nobody can read is one of them.
     public var problemCount: Int {
-        attention.filter { $0.severity != .info }.count + (loadError == nil ? 0 : 1)
+        attention.filter { $0.severity != .info }.count + stillStartedProblems().count + (loadError == nil ? 0 : 1)
     }
 }

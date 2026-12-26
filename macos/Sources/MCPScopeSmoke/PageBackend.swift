@@ -12,6 +12,8 @@ final class PageBackend: PartialBackend {
     var files: [File] = []
     /// Those in which Git sees the access token, such as `web-app/.mcp.json`.
     var exposed: Set<String> = []
+    /// Those where MCPScope kept a changed entry so the agent still starts a server that is off.
+    var starts: Set<String> = []
     /// What `render` says about the files that it writes and leaves alone.
     var rewrite: [File] = []
     var fileRepairs: [String: (command: String, effect: String)] = [:]
@@ -51,6 +53,9 @@ final class PageBackend: PartialBackend {
     func serviceStatus() async throws -> ServiceStatus { try await state.serviceStatus() }
     func installService() async throws -> ServiceStatus { try await state.installService() }
     func cliLinkStatus() async -> CLILinkStatus { await state.cliLinkStatus() }
+    func toggle(repo: String, server: String, enabled: Bool, exposure: String?, approveStdio: Bool) async throws -> ToggleResult {
+        try await state.toggle(repo: repo, server: server, enabled: enabled, exposure: exposure, approveStdio: approveStdio)
+    }
 
     /// Like the real status, this one only has the problems of servers that agents get from MCPScope.
     func status() async throws -> StatusSnapshot {
@@ -104,6 +109,7 @@ final class PageBackend: PartialBackend {
             let path = "\($0.repo)/\($0.path)"
             var row: [String: Any] = ["repo": $0.repo, "vendor": $0.agent, "path": "/tmp/\(path)", "status": $0.status,
                                       "detail": $0.detail, "exposed": exposed.contains(path)]
+            if starts.contains(path) && $0.status == "kept" { row["starts"] = true }
             if let repair = fileRepairs[path] {
                 row["repair"] = repair.command
                 row["effect"] = repair.effect

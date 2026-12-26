@@ -73,9 +73,11 @@ extension AppStore {
 
     /// The settings have the switch. A file and the service can fall behind independently.
     func warn(_ done: String, about item: PendingItem, after result: ToggleResult) {
-        let reasons = [result.problem, result.outdated].compactMap { $0?.withCapital.withoutCommands }
+        let starts = result.render?.files.filter(\.stillStarts) ?? []
+        let reasons = [result.problem, result.outdated].compactMap { $0?.withCapital.withoutCommands } + starts.map(\.line)
         guard !reasons.isEmpty else { return }
-        let missing = result.problem == nil ? "not every config file is up to date" : "the service has not confirmed the change"
+        let missing = result.problem != nil ? "the service has not confirmed the change"
+            : result.outdated != nil ? "not every config file is up to date" : "an agent still starts it"
         explain(.warning, "\(done), but \(missing).", reasons.joined(separator: "\n"), about: item)
     }
 

@@ -45,6 +45,15 @@ extension AppStore {
                           detail: "The agents that read \(files.count == 1 ? "it" : "them") do not follow the switches.",
                           places: files.map(place), repair: review(repo), command: files.lazy.compactMap(\.repair).first)
         }
+        found += byRepo(stillStartedFiles.filter { !isTold($0) && $0.exposed != true }) { repo, files in
+            let isOne = files.count == 1 && files[0].startedServers.count <= 1
+            return HealthFinding(id: "files.starts \(repo)", glyph: .problem,
+                                 title: isOne ? "An agent in \(repo) still starts a server that is off"
+                                     : "Agents in \(repo) still start servers that are off",
+                                 detail: "MCPScope kept the edited \(isOne ? "entry" : "entries"). Take \(isOne ? "it" : "them") out of the file by hand.",
+                                 places: files.map(place),
+                                 repair: files.count == 1 ? .showInFinder(path: files[0].path) : nil)
+        }
         return found
     }
 

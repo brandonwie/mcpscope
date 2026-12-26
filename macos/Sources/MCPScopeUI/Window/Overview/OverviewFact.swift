@@ -61,6 +61,7 @@ extension AppStore {
 
     private var configFilesFact: OverviewFact {
         let value: String, isFine: Bool
+        let started = stillStartedFiles.count
         if let files = configFiles.value?.files, configFiles.error == nil {
             let old = files.filter { $0.state == .outOfDate }.count
             let left = files.filter(\.isLeftAlone).count
@@ -68,11 +69,11 @@ extension AppStore {
             let isMissingSome = attention.contains(where: \.missesConfigFiles)
             let hasChanged = attention.contains { $0.code == "file_changed" }
             let hasOld = attention.contains { $0.code == "files_old" }
-            isFine = old + left == 0 && !isMissingSome && !hasChanged && !hasOld
+            isFine = old + left + started == 0 && !isMissingSome && !hasChanged && !hasOld
             if old > 0 {
                 value = "\(old) out of date"
-            } else if left > 0 {
-                value = "\(left) \(ConfigFile.needLook(left))"
+            } else if left + started > 0 {
+                value = "\(left + started) \(ConfigFile.needLook(left + started))"
             } else if isMissingSome {
                 value = "Some are missing"
             } else if hasChanged {
@@ -82,6 +83,8 @@ extension AppStore {
             } else {
                 value = files.isEmpty ? "None yet" : "Up to date"
             }
+        } else if started > 0 {
+            (value, isFine) = ("\(started) \(ConfigFile.needLook(started))", false)
         } else {
             (value, isFine) = (configFiles.error == nil ? "Checking…" : "Not checked", true)
         }

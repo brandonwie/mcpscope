@@ -43,7 +43,7 @@ public struct AttentionItem: Codable, Equatable, Identifiable, Sendable {
     /// more of these than this app knows.
     public var isRemark: Bool {
         guard action == nil, (server ?? repo) != nil else { return false }
-        return !["server_paused", "sign_in_required", "header_missing", "server_error", "repo_missing", "files_not_written", "files_old", "file_changed"].contains(code)
+        return !["server_paused", "sign_in_required", "header_missing", "server_error", "repo_missing", "files_not_written", "files_old", "file_changed", "server_still_starts"].contains(code)
     }
     /// Agents cannot use this server, and the user did not ask for that.
     public func isTrouble(of server: String) -> Bool { self.server == server && severity != .info && !isRemark }

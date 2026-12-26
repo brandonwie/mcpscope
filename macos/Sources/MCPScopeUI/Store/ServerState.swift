@@ -20,7 +20,12 @@ extension AppStore {
     public func state(of server: RepoServerRow, in repo: RepoRow) -> ServerState? {
         if server.signIn == .byAgent { return .ownSignIn }
         let isLate = waitsForNewSession(server.name, in: repo.slug)
-        guard server.enabled else { return isLate ? ServerState("Off from the next session", short: "Off next session") : nil }
+        guard server.enabled else {
+            if !stillStartedFiles(of: server.name, in: repo.slug).isEmpty {
+                return ServerState("Still started", short: "Still starts", .problem)
+            }
+            return isLate ? ServerState("Off from the next session", short: "Off next session") : nil
+        }
         if let state = trouble(with: server) { return state }
         if repo.isCutOff(server) { return ServerState("Not working", .problem) }
         return isLate ? ServerState("From the next session", short: "Next session") : nil
@@ -35,7 +40,9 @@ extension AppStore {
             return state.glyph == .problem && use.active.isEmpty && use.cutOff.isEmpty
                 ? ServerState(state.word, short: state.shortWord) : state
         }
-        return use.cutOff.isEmpty ? nil : ServerState("Not working", .problem)
+        if !use.cutOff.isEmpty { return ServerState("Not working", .problem) }
+        if !stillStartedFiles(of: server.name).isEmpty { return ServerState("Still started", short: "Still starts", .problem) }
+        return nil
     }
 
     /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then

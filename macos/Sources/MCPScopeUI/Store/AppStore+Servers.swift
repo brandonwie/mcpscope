@@ -79,8 +79,10 @@ extension AppStore {
                 }
                 let result = try await backend.toggle(repo: repo, server: server, enabled: on, exposure: exposure?.rawValue,
                                                       approveStdio: isApproved)
+                recordSwitchRender(result, in: repo)
                 warn(undo.text, about: item, after: result)
-                guard result.problem == nil, result.appliesTo != "live" else { return }
+                guard result.problem == nil, result.appliesTo != "live",
+                      result.render?.files.contains(where: \.stillStarts) != true else { return }
                 outcome.isForNewSessions = true
                 if !isOnlyMode, let place = switches.firstIndex(where: { $0.id == undo.id }) { switches[place].text += " from the next session" }
             } catch {
@@ -204,8 +206,12 @@ extension AppStore {
             }
         }
         switch change {
-        case let .repo(id): refusedFiles = refusedFiles.filter { !isRepo($0.key, id) }
-        case .backup, .global(.migration): refusedFiles = [:]
+        case let .repo(id):
+            refusedFiles = refusedFiles.filter { !isRepo($0.key, id) }
+            toggleStarts = toggleStarts.filter { !isRepo($0.key, id) }
+        case .backup, .global(.migration):
+            refusedFiles = [:]
+            toggleStarts = [:]
         default: break
         }
     }

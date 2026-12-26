@@ -30,7 +30,7 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
         case missingFolder
     }
 
-    public var id: String { [repo, vendor, path].joined(separator: ":") }
+    public var id: String { [repo, vendor, path, status].joined(separator: ":") }
     /// The slug of the repo.
     public let repo: String
     /// The ID of the agent. `Agent.name(of:)` has the name.
@@ -45,6 +45,23 @@ public struct ConfigFile: Codable, Equatable, Identifiable, Sendable {
     public let effect: String?
     /// Git sees the access token of MCPScope in it.
     public let exposed: Bool?
+    /// True when MCPScope kept a changed entry and the agent still starts the server even though it is off.
+    public let starts: Bool?
+
+    /// True when the agent still starts a server that is off in MCPScope.
+    public var stillStarts: Bool { starts == true }
+
+    /// The server names listed by a `starts: true` action (`kept the entry a, because …` / `kept the entries a and b, because …`).
+    public var startedServers: [String] {
+        guard stillStarts, let detail,
+              let match = detail.firstMatch(of: #/^kept the entr(?:y|ies) (.+?), because /#) else { return [] }
+        let list = String(match.1)
+        let parts = list.components(separatedBy: " and ")
+        let names = parts.count > 1
+            ? parts.dropLast().joined(separator: " and ").components(separatedBy: ", ") + [parts.last!]
+            : [list]
+        return names.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
 
     public var state: State {
         switch status {
