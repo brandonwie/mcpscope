@@ -127,13 +127,21 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 		return rpcRequest{}, false
 	}
 
-	// Notifications (no ID) get fast 202 Accepted.
+	// Notifications (no ID) get 202 Accepted.
 	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
 		switch {
 		case key.server != gatewayScopeID && req.Method == "notifications/tools/list_changed":
 			d.toolsChanged(key.server)
 		case sess != nil && req.Method == "notifications/cancelled":
-			sess.calls.Cancel(req.Params)
+			// Let the call pass the cancellation on before acknowledging it. A server that
+			// never answers must not hold up the agent either.
+			if done := sess.calls.Cancel(req.Params); done != nil {
+				select {
+				case <-done:
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+				}
+			}
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return rpcRequest{}, false
@@ -950,11 +958,9 @@ func (d *Daemon) cutOff(ctx context.Context, serverID string, srv manifest.Serve
 	if why := maps.Clone(stdio.Cancelled(ctx)); why != nil {
 		why["requestId"] = json.RawMessage(strconv.FormatInt(id, 10))
 		params, _ := json.Marshal(why)
-		go func() { // the agent has not to wait for that
-			ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), d.checkTime())
-			defer stop()
-			_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/cancelled", Params: params})
-		}()
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), min(time.Second, d.checkTime()))
+		defer stop()
+		_ = d.postUpstreamNotification(ctx, serverID, srv, sessID, proto, rpcRequest{JSONRPC: "2.0", Method: "notifications/cancelled", Params: params})
 	}
 	return lostAnswer{err}
 }

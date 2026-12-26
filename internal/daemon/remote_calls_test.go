@@ -304,6 +304,10 @@ func TestACancelReachesTheServerForItsOwnCallOnly(t *testing.T) {
 			goesOn := other.calling(t, "5", "tools/call", params)
 			second := only(t, held)
 			agent.stops(t, "5")
+			// The server can go ahead with the write as soon as the agent hears 202.
+			if len(server.heard("notifications/cancelled")) != 1 {
+				t.Error("the service acknowledged the cancellation before it reached the server")
+			}
 			if got := answerOf(t, stopped); !strings.Contains(got, "The agent stopped the request") {
 				t.Errorf("the agent that cancelled gets %s", got)
 			}
