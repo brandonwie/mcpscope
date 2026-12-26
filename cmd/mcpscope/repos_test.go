@@ -95,7 +95,7 @@ func TestRemoveRepoNamesWhatTheMainRepositoryCannotWrite(t *testing.T) {
 	succeeds(t, "off linear --repo web-app-fix")
 	text := readFile(t, "web-app-fix/.mcp.json")
 	writeFile(t, "web-app-fix/.mcp.json", strings.Replace(text, `"mcpServers": {`, `"mcpServers": {"linear": {"command": "linear-mcp"},`, 1))
-	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.\n"+
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so it gets the servers of web-app now.\n"+
 		"  not for Claude Code: ~/web-app-fix/.mcp.json: it already has the entry linear, and MCPScope did not write it. Repair it with: mcpscope adopt ~/web-app --takeover-foreign\n"+
 		"Undo with: mcpscope restore ")
 }
@@ -430,7 +430,7 @@ func TestRemoveRepoOfAWorktree(t *testing.T) {
 	t.Chdir(home)
 	addWorktree(t, "web-app", filepath.Join(home, "web-app-fix"))
 	succeeds(t, "adopt web-app-fix --servers notion --confirm worktree")
-	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so its agents get the servers of web-app now.")
+	succeeds(t, "remove-repo web-app-fix --clean", "It is a worktree of web-app, so it gets the servers of web-app now.")
 	if got := readFile(t, "web-app-fix/.mcp.json"); !strings.Contains(got, "/web-app/") || strings.Contains(got, "/web-app-fix/") {
 		t.Errorf("the worktree does not have the servers of web-app: %s", got)
 	}

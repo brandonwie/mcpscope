@@ -165,6 +165,24 @@ func TestTheTokenInAChangedEntryIsNamed(t *testing.T) {
 	}
 }
 
+// A changed entry that still leads to MCPScope goes away with a disconnect. After that, only the backup has the change.
+func TestDisconnectNamesAChangeThatGoesAway(t *testing.T) {
+	s := newSandbox(t)
+	s.save(catalog("notion"))
+	web := s.newRepo("web-app")
+	s.connect(web, with("notion"))
+	s.edit("web-app/.mcp.json", `"notion": {`, `"notion": {"timeout": 90,`)
+	rep := s.disconnect("web-app", true)
+	want := []string{"~/web-app/.mcp.json: somebody changed the entry notion after MCPScope wrote it. Only the backup has that now."}
+	if !rep.Cleaned || !slices.Equal(rep.Notes, want) {
+		t.Errorf("got  %q\nwant %q", rep.Notes, want)
+	}
+	s.restore(rep.BackupID)
+	if text := s.read(filepath.Join(web, ".mcp.json")); !strings.Contains(text, `"timeout": 90`) {
+		t.Errorf("the change did not come back: %s", text)
+	}
+}
+
 // The entry of a server that the agent starts itself is a plain command, without an address of MCPScope. When
 // such an entry had to stay, the answer said "cleaned" too.
 func TestDisconnectNamesACommandThatStays(t *testing.T) {
@@ -331,6 +349,36 @@ func TestAWorktreeGoesBackToItsMainRepository(t *testing.T) {
 			s.restore(rep.BackupID)
 			s.same("the worktree on its own again", s.tree(login), own)
 		}
+	})
+	t.Run("with fewer agents", func(t *testing.T) { // the files of the others led to a name that was gone
+		s := newSandbox(t)
+		s.save(catalog("notion", "linear"))
+		web := s.newRepo("web-app")
+		login := s.worktree(web, "web-app-login")
+		codex := filepath.Join(login, ".codex", "config.toml")
+		s.connect(web, with("linear"), func(o *AdoptOptions) { o.Vendors = []string{"claude"} })
+		covered := s.tree(web, login)
+		s.write(codex, "model = \"gpt-5\"\n")
+		s.connect(login, with("notion"), alone, func(o *AdoptOptions) { o.Vendors = []string{"claude", "codex", "agy"} })
+		s.write(codex, strings.Replace(s.read(codex), "url = ", "startup_timeout_sec = 90\nurl = ", 1))
+		own := s.tree(web, login)
+
+		rep := s.disconnect("web-app-login", false)
+		belongs(s, login)
+		if text := s.read(codex); text != "model = \"gpt-5\"\n" {
+			t.Errorf("Codex still has servers of MCPScope: %s", text)
+		}
+		s.must(os.RemoveAll(filepath.Dir(codex)))
+		s.same("after the disconnect", s.tree(web, login), covered)
+		if rep.WorktreeOf != "web-app" || rep.Cleaned || rep.Clean != nil || len(rep.Left) > 0 || len(rep.Notes) != 2 ||
+			!strings.HasPrefix(rep.Notes[0], "The entries of MCPScope went out of ~/web-app-login/.agents/plugins/mcpscope-repo/mcp_config.json, ") ||
+			!strings.HasSuffix(rep.Notes[0], " and ~/web-app-login/.codex/config.toml, because web-app has no servers for Antigravity and Codex.") ||
+			!strings.HasPrefix(rep.Notes[1], "~/web-app-login/.codex/config.toml: somebody changed ") || !strings.HasSuffix(rep.Notes[1], ". Only the backup has that now.") {
+			t.Errorf("%+v", rep)
+		}
+		s.write(codex, "model = \"gpt-5\"\n")
+		s.restore(rep.BackupID)
+		s.same("the worktree on its own again", s.tree(web, login), own)
 	})
 	t.Run("with a local server", func(t *testing.T) { // its entry is a plain command and names no repository
 		s := newSandbox(t)
