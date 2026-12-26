@@ -1,8 +1,10 @@
 package status
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -371,6 +373,54 @@ func TestAnAgentWithAnOldKey(t *testing.T) {
 	want.Detail, want.Command = "It gets no servers. Write its config files again, then close and start it.", "mcpscope render --repo web-app"
 	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
 		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// A file from a backup or a stash is not the one that MCPScope wrote last, and render refuses it.
+	dir, err := filepath.EvalSymlinks(m.Repos["web-app"].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, ".mcp.json")
+	text, err := os.ReadFile(file)
+	if err == nil {
+		err = os.WriteFile(file, bytes.ReplaceAll(text, []byte("Bearer "), []byte("Bearer older-")), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Command = "mcpscope adopt " + renderer.Tilde(dir) + " --takeover-foreign"
+	if got := collect(t, path).Attention; !slices.Equal(got, []Attention{want}) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// The status comes often, and an old key can count for a day. Only files with another key are worth a question to Git.
+func TestAnOldKeyCostsNoQuestionToGit(t *testing.T) {
+	folder := t.TempDir()
+	gitRepo(t, folder)
+	home, path := fixture(t, &manifest.Manifest{
+		Servers: map[string]manifest.ServerConfig{"notion": {Transport: "http", URL: "https://notion.invalid/mcp"}},
+		Repos: map[string]manifest.RepoConfig{"web-app": {
+			Path: folder, Vendors: []string{"agy", "claude", "codex", "opencode"}, Servers: map[string]manifest.ServerToggle{"notion": {Enabled: true}},
+		}},
+	})
+	stub(t, home, map[string]http.HandlerFunc{
+		"/healthz":        reply(strings.TrimSuffix(upToDate, "}") + `,"old_keys":[{"repo":"web-app","last":"2026-12-25T10:00:00Z"}]}`),
+		"/api/v1/servers": reply(`{"success":true,"data":{"servers":[]}}`),
+	})
+	m, err := manifest.Load(path)
+	if err == nil {
+		_, err = renderer.Render(m, renderer.Options{})
+	}
+	calls, bin := filepath.Join(home, "calls"), t.TempDir()
+	if err := errors.Join(err, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$@\" >> '"+calls+"'\nexit 1\n"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got := codes(collect(t, path).Attention); !strings.Contains(got, "old_local_key") {
+		t.Errorf("the status says %q", got)
+	}
+	if asked, _ := os.ReadFile(calls); len(asked) > 0 {
+		t.Errorf("every file has the key of now, and the status asked Git:\n%s", asked)
 	}
 }
 

@@ -88,7 +88,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 			http.NotFound(w, r)
 			return rpcRequest{}, false
 		}
-		sess, ok = d.hub.use(ids[0], key, r.Method == http.MethodDelete)
+		sess, ok = d.hub.use(ids[0], key, r.Method)
 		if !ok {
 			http.NotFound(w, r)
 			return rpcRequest{}, false

@@ -105,7 +105,7 @@ Not used in any repository: playwright
 // Not every problem has a command.
 func TestTextWithoutACommand(t *testing.T) {
 	t.Setenv("HOME", "/code")
-	s := online(nil, withOldKey(repo("web-app"), false))
+	s := online(nil, withOldKey(repo("web-app"), ""))
 	s.Attention = attention(s)
 	want := `1 thing needs your attention.
 

@@ -156,8 +156,9 @@ func TestAnOldKeyDoesNotCountForEver(t *testing.T) {
 	d.mu.Lock()
 	d.oldKeys["web-app"] = time.Now().Add(-oldKeyTime)
 	d.mu.Unlock()
-	if repos, _ := news(); repos != "" {
-		t.Errorf("a day later: old keys in %q", repos)
+	d.refresh()
+	if repos, topics := news(); repos != "" || topics != "config" {
+		t.Errorf("a day later: old keys in %q, changes in %q", repos, topics)
 	}
 	refused()
 	// The repository goes, and another one gets its name.

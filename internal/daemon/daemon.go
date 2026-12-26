@@ -144,7 +144,9 @@ type Daemon struct {
 	folders    map[string]*repoFolder // by the path in the manifest
 	folderNews bool                   // a look found a change that no event told yet
 	follows    bool                   // the watcher runs, see startEvents
+	looked     bool                   // the first look at all folders began
 	lists      listEvents             // see worktree_events.go
+	begins     chan struct{}          // has a place for each new worktree that gets its first files now
 	changed    chan struct{}          // a look found other worktrees than the one before
 	turnEnded  time.Time              // of the watcher, see syncWorktrees
 
@@ -223,6 +225,7 @@ func New(opts Options) (*Daemon, error) {
 		states:       map[string]*serverState{},
 		folders:      map[string]*repoFolder{},
 		lists:        listEvents{folders: map[string]eventFolder{}},
+		begins:       make(chan struct{}, beginsAtOnce),
 		changed:      make(chan struct{}, 1),
 		lostAfter:    2 * time.Second,
 		quiet:        5 * opts.watchInterval(),
@@ -538,6 +541,7 @@ func (d *Daemon) reloadManifest() error {
 				delete(d.grants, key)
 			}
 		}
+		d.proxy.forgetRepos(func(slug string) bool { return d.manifest.Repos[slug].Path != m.Repos[slug].Path })
 		d.manifest, d.manifestErr = m, problem
 		maps.DeleteFunc(d.oldKeys, func(slug string, _ time.Time) bool { _, known := m.Repos[slug]; return !known })
 		d.syncStatesLocked(m)

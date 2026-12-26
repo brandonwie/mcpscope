@@ -700,6 +700,16 @@ done
 	if s := serverStatus(t, client, "postgres-local"); !strings.Contains(s.LastError, "exit status 3") {
 		t.Errorf("the status hides the problem: %+v", s)
 	}
+	next := t.TempDir()
+	noErr(t, edit(d, func(m *manifest.Manifest) {
+		repo := m.Repos["web-app"]
+		repo.Path = next
+		m.Repos["web-app"] = repo
+	}))
+	noErr(t, client.Reload(context.Background()))
+	if got := openChat(t, d, "web-app", "postgres-local").tools(); got != "" {
+		t.Errorf("the name is for another folder now, and an agent there gets the old list: %q", got)
+	}
 }
 
 // startOpenQuiet is startQuiet with deepwiki, which needs no sign-in. Its agents wait for an hour, so whoever

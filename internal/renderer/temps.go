@@ -19,7 +19,8 @@ const TempLine = ".mcpscope-*.tmp"
 var tempName = regexp.MustCompile(`^\.mcpscope-(bk-)?[0-9]+\.tmp$`)
 
 // tempsIn returns what stopped commands left in some folders. Nobody needs it any more, whatever its age is,
-// because only the one that has the lock of the manifest writes there.
+// because the caller has the lock of the manifest. Only Begin writes without it, and where its file does not come
+// the caller writes one.
 func tempsIn(dirs ...string) (paths []string) {
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(dir)

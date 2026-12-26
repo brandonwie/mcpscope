@@ -27,11 +27,15 @@ type toolQuestion struct {
 type toolQuestions struct {
 	now  *toolQuestion // or nil
 	slow bool          // the last one took longer than an agent waits
+	lost bool          // and it brought no list
 }
 
 // inVain reports whether an agent that has limit waits in vain.
-func (q *toolQuestions) inVain(limit time.Duration) bool {
-	return q.slow || q.now != nil && (q.now.late || time.Since(q.now.since) >= limit)
+func (q *toolQuestions) inVain(limit time.Duration) bool { return q.slow || q.hangs(limit) }
+
+// hangs reports whether the server did not answer the last question while an agent with that limit waits.
+func (q *toolQuestions) hangs(limit time.Duration) bool {
+	return q.lost || q.now != nil && (q.now.late || time.Since(q.now.since) >= limit)
 }
 
 // begin makes the caller ask the server, unless somebody does it already. An agent that needs the list
@@ -50,7 +54,7 @@ func (q *toolQuestions) begin(list bool) (now *toolQuestion, mine bool) {
 func (q *toolQuestions) end(got *reply, slow bool) {
 	q.now.got = got
 	close(q.now.over)
-	*q = toolQuestions{slow: slow}
+	*q = toolQuestions{slow: slow, lost: slow && got != nil && got.err != nil}
 }
 
 // forOthers is the reply to one agent as the ones get it that waited with it, or nil.
@@ -124,20 +128,27 @@ func (d *Daemon) newerList(u upstream, than time.Time) bool {
 	return d.proxy.last(u).tools.after(than)
 }
 
-// mayHang reports whether an agent that has limit waits in vain for the prompts of server u, which gave its
-// tools before.
-func (d *Daemon) mayHang(u upstream, limit time.Duration) bool {
+// mayHang reports whether an agent waits in vain for the prompts of server u, which gave its tools before.
+func (d *Daemon) mayHang(u upstream) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	last, asked := d.askedLocked(u)
-	return last != nil && (asked.inVain(limit) || d.proxy.last(u).latePrompts)
+	return last != nil && (asked.inVain(moment) || d.proxy.last(u).latePrompts)
+}
+
+// hangs reports whether server u did not answer the last question for its tools or its prompts.
+func (d *Daemon) hangs(u upstream) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, asked := d.askedLocked(u)
+	return asked.hangs(d.agentLimit()) || d.proxy.last(u).lostPrompts
 }
 
 // prompts asks server u for its prompts and waits only that long for them. An agent that does not wait for
 // the tools gets the last prompts with the last tools.
 func (d *Daemon) prompts(ctx context.Context, u upstream, session string, wait time.Duration, ask func(context.Context) reply) reply {
 	answer, late := u.g.goOn(ctx, requestLimit, ask), time.After(wait)
-	for quiet := d.mayHang(u, moment); !quiet; quiet = d.hub.owes(session) && d.mayHang(u, moment) {
+	for quiet := d.mayHang(u); !quiet; quiet = d.hub.owes(session) && d.mayHang(u) {
 		select {
 		case got := <-answer:
 			return got
@@ -149,7 +160,7 @@ func (d *Daemon) prompts(ctx context.Context, u upstream, session string, wait t
 		case <-time.After(moment / 10): // the agent can have the last tools by now
 		}
 	}
-	if d.mayHang(u, d.agentLimit()) {
+	if d.hangs(u) {
 		return reply{status: "MISS", err: context.DeadlineExceeded}
 	}
 	return reply{raw: d.lastPrompts(u), status: "COALESCED"}
@@ -199,7 +210,9 @@ func (d *Daemon) nextTurn(u upstream, list bool, late time.Time) (q *toolQuestio
 	until, quiet = late, reply{status: "MISS", err: context.DeadlineExceeded}
 	switch local := u.srv.Transport == "stdio"; {
 	case vain:
-		until = time.Now()
+		if until = time.Now(); !asked.hangs(d.agentLimit()) { // The last answer was only slow.
+			quiet = reply{status: "COALESCED"}
+		}
 	case local && !mine: // each worktree has a process of its own
 		q, mine = new(toolQuestion), true
 	case !local && last != nil && before != nil: // nobody knows yet whether the server hangs

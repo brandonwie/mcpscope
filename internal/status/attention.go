@@ -208,11 +208,11 @@ var rules = []struct {
 		command: "{repair}",
 	},
 	{
-		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey && s.repo.outdated },
+		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey && s.repo.repair != "" },
 		code:    "old_local_key", severity: Warning,
 		title:   "An agent in {repo} uses an old key",
 		detail:  "It gets no servers. Write its config files again, then close and start it.{chat}",
-		command: "mcpscope render --repo {repo}",
+		command: "{write}",
 	},
 	{
 		applies: func(s subject) bool { return s.repo != nil && s.repo.oldKey },
@@ -379,7 +379,7 @@ func (s subject) words() *strings.Replacer {
 			chat = " In T3 Code, start a new chat."
 		}
 		return strings.NewReplacer("{repo}", s.repo.Slug, "{path}", ShortPath(s.repo.AbsPath), "{chat}", chat,
-			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"))
+			"{problem}", failure.Clean(files.Problem), "{folders}", folders, "{repair}", cmp.Or(files.Repair, "mcpscope doctor"), "{write}", s.repo.repair)
 	}
 }
 

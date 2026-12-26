@@ -106,6 +106,8 @@ type reconciler struct {
 	unlinked          bool            // an old link is gone, and the files in its place have to come
 	seenNow           []string        // files of the owner that Git saw before hide added its first line
 	exposed           map[string]bool // those that are hidden now
+	begins            bool            // see Begin
+	fresh             []newFile
 }
 
 const pluginDir = ".agents/plugins/" + agyPluginName
@@ -159,7 +161,7 @@ func (r *reconciler) run() (retErr error) {
 			return err
 		}
 	}
-	folders := r.folders()
+	folders, unwanted := r.join(r.folders(), agents)
 	names := r.followMoves(folders)
 	r.noReceipts = len(r.files) == 0
 	r.noteOldLines(folders)
@@ -169,8 +171,8 @@ func (r *reconciler) run() (retErr error) {
 	if err := r.keepLost(r.removedFolders()...); err != nil {
 		return err
 	}
-	if r.New != nil && len(folders) > 1 { // none, when the folder of the repository is gone
-		r.beginAll(folders[1:], agents)
+	if !r.clean && r.root != "" { // else the repository can come back
+		_ = r.takeBack(append(unwanted, r.leftFiles()...)) // The next Render tries it again.
 	}
 	for _, dir := range folders {
 		write := func() ([]Action, error) { return r.attachAll(dir, agents) }
@@ -209,26 +211,6 @@ func (r *reconciler) run() (retErr error) {
 
 func (r *reconciler) leaves(dir, v string) bool { return r.Leave != nil && r.Leave(dir, v) }
 
-// beginAll gives the new worktrees their files, one agent after the other, so that no agent waits for a file
-// that is not its own. Git gets its questions about the next folders in the meantime. The visit of each folder
-// follows, and it tells what went wrong.
-func (r *reconciler) beginAll(folders, agents []string) {
-	busy := func(dir string) bool { return gitrepo.Settled(dir, 0) != "" }
-	for n, v := range slices.SortedStableFunc(slices.Values(agents), byPlaceIn(soonest)) {
-		for i, dir := range folders {
-			for _, next := range folders[i:min(i+4, len(folders))] {
-				if !busy(next) {
-					r.askGit(next)
-				}
-			}
-			_, err := os.Stat(filepath.Join(dir, agentFiles[v][0]))
-			if err != nil && (n == 0 || !busy(dir)) { // The first agent has waited for Git long enough.
-				_, _ = r.attachAll(dir, []string{v})
-			}
-		}
-	}
-}
-
 // attachAll does the work in one folder, and returns what it did there, in the order of the agents.
 func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 	before := len(r.report.Actions)
@@ -241,11 +223,10 @@ func (r *reconciler) attachAll(dir string, agents []string) ([]Action, error) {
 // attachEach saves the receipts after each change, so that after a kill only the last file has to tell what
 // came of it. Somebody can remove a worktree at any moment, and it must not come back.
 func (r *reconciler) attachEach(dir string, agents []string) error {
-	gone := func() bool { _, err := os.Stat(dir); return errors.Is(err, fs.ErrNotExist) }
 	if !r.CheckOnly && !r.DryRun {
 		r.lock = gitrepo.Settled(dir, time.Second)
 	}
-	if gone() {
+	if r.gone(dir) {
 		return nil
 	}
 	if err := r.askMissing(dir, agents); err != nil {
@@ -265,7 +246,7 @@ func (r *reconciler) attachEach(dir string, agents []string) error {
 			continue
 		}
 		r.unlinked = false
-		if err := r.stopped(); err != nil || gone() {
+		if err := r.stopped(); err != nil || r.gone(dir) {
 			return err
 		}
 		done := len(r.report.Actions)
@@ -838,6 +819,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 		if err == nil && old == nil && r.files[key].SHA != "" && r.Missing != nil {
 			err = r.Missing()
 		}
+		if err == nil && r.begins && old != nil {
+			err = errThere
+		}
 		if err == nil && !r.clean {
 			err = r.announce(key, rec, old)
 		}
@@ -896,6 +880,9 @@ func (r *reconciler) write(p string, old, next []byte, mode os.FileMode) (status
 		return "drift", nil
 	case r.DryRun:
 		return "would_update", nil
+	case r.begins:
+		r.fresh = append(r.fresh, newFile{p, next})
+		return "updated", nil
 	case next != nil:
 		// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 		// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But

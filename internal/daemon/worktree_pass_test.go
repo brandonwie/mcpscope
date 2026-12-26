@@ -92,11 +92,36 @@ func TestWhichFoldersAPassVisits(t *testing.T) {
 		{"new settings", repoSync{worktrees: map[string]int64{}, settings: settings, wrong: set("/"), next: future}, map[string]int64{}, other, set(), set(), false, false},
 	} {
 		s := tc.before
-		s.update(tc.found, tc.settings, time.Hour)
+		s.update(tc.found, false, tc.settings, time.Hour)
 		if waits := !s.repair.IsZero(); waits != tc.waits || (s.pass == nil) != (tc.first == nil) || !maps.Equal(s.worktrees, tc.found) {
 			t.Errorf("%s: a repair waits: %v, want %v; pass %+v", tc.name, waits, tc.waits, s.pass)
 		} else if p := s.pass; p != nil && (!maps.Equal(p.first, tc.first) || !maps.Equal(p.right, tc.skipped) || p.repair != tc.repairs) {
 			t.Errorf("%s: %+v", tc.name, p)
+		}
+	}
+}
+
+// A pass can have work that is in none of the folders, such as the receipts of what a new worktree got at once. Like
+// every other try, it does not come at each look when something is wrong.
+func TestPassWithoutAFolder(t *testing.T) {
+	settings, right := &manifest.Manifest{}, map[string]bool{"/": true}
+	for _, tc := range []struct {
+		name string
+		s    repoSync
+		want bool
+	}{
+		{"everything is right", repoSync{}, true},
+		{"the worktrees changed too", repoSync{worktrees: map[string]int64{"/a": 1}}, true},
+		{"a folder misses files, and the next try is not due", repoSync{wrong: map[string]bool{"/a": true}, next: time.Now().Add(time.Hour)}, false},
+	} {
+		s := tc.s
+		if s.worktrees == nil {
+			s.worktrees = map[string]int64{}
+		}
+		s.settings, s.right = settings, right
+		s.update(map[string]int64{}, true, settings, time.Hour)
+		if s.pass != nil != tc.want || tc.want && !maps.Equal(s.pass.right, right) {
+			t.Errorf("%s: the pass is %+v", tc.name, s.pass)
 		}
 	}
 }
