@@ -28,7 +28,8 @@ import (
 // for these files have no Servers that count, and Passthrough lists the entries that are not
 // MCPScope's. Passthrough and SHA are still written: an older service can run beside a newer
 // command, and without them it would refuse the file or drop these entries. And when the file
-// goes away, only Passthrough knows them: see lost.
+// goes away, only Passthrough knows them: see lost. SHA has no fitting sum for a file with more in
+// it than the older service would write again: see beyond03.
 type receipt struct {
 	Path     string            `json:"path"`
 	Folder   string            `json:"folder,omitempty"` // that the entries are for, in Claude Code's own settings
@@ -52,6 +53,15 @@ type receipt struct {
 	Next *receipt `json:"next,omitempty"`       // what is right as soon as the file is written
 	Was  string   `json:"was_sha256,omitempty"` // the file before that
 	Gone string   `json:"gone,omitempty"`       // where the link led that goes away before the file comes
+}
+
+// beyond03 stands in front of the sum of a file with something in it that version 0.3 does not know. That one compares
+// the whole word, and then it refuses the file and does not write over it. It also keeps the word as it is.
+const beyond03 = "not-for-0.3:"
+
+// isOf reports whether a receipt is about just this text.
+func (rec receipt) isOf(text []byte) bool {
+	return strings.TrimPrefix(rec.SHA, beyond03) == digest(text)
 }
 
 // settingsKey names the receipt for the entries of one folder in Claude Code's own settings. That of any
@@ -452,7 +462,7 @@ func ForgetOutdated(m *manifest.Manifest, slug, folder string, opts Options) err
 func (rec receipt) outdated(key string) bool {
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	return rec.Gone == "" && len(rec.fit(key)) == 0 && digest(text) != rec.SHA
+	return rec.Gone == "" && len(rec.fit(key)) == 0 && !rec.isOf(text)
 }
 
 // ServersIn returns the servers that MCPScope wrote into a config file, as the text of saved receipts says.
@@ -793,6 +803,9 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
+		if !r.knownTo03(v, key, next, rec) {
+			rec.SHA = beyond03 + rec.SHA
+		}
 	}
 	status := "unchanged"
 	if force || !bytes.Equal(old, next) || (old == nil) != (next == nil) {
@@ -827,6 +840,37 @@ func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, forc
 	return r.tokenLeft(v, key, p, next, rec)
 }
 
+// knownTo03 reports whether version 0.3 would write all that is in a file again. It writes .mcp.json and the two files for
+// Antigravity as a whole: its own comment and the servers, or three fixed words about the plugin. In every other
+// file it changes only single entries.
+func (r *reconciler) knownTo03(v, key string, text []byte, rec receipt) bool {
+	_, _, settings := rec.split(key)
+	switch {
+	case v != "agy" && (v != "claude" || settings):
+		return true
+	case filepath.Base(key) == "plugin.json":
+		return entryHash(decodeEntry(text)) == entryHash(agyPlugin)
+	}
+	doc, err := ParseJSON(text)
+	if err != nil {
+		return false
+	}
+	known := map[string]bool{"_comment": marked(v, key, text), "mcpServers": true}
+	for _, m := range doc.members(doc.root().at) {
+		if !known[m.key] {
+			return false
+		}
+		known[m.key] = false // a second one would be gone
+	}
+	for name, raw := range rec.Passthrough {
+		var value any // it reads each number as a float, and it drops a server that MCPScope offers live under that name
+		if _ = json.Unmarshal(raw, &value); entryHash(value) != entryHash(decodeEntry(raw)) || r.repo.Servers[name].EffectiveExposure() == "gateway" {
+			return false
+		}
+	}
+	return len(doc.Twice("mcpServers")) == 0
+}
+
 // tokenLeft says where the access token still is in a file without the entries of MCPScope: in one that comes a second
 // time below it, or in what somebody made of an entry. The settings of Claude Code have the ones of other folders too.
 func (r *reconciler) tokenLeft(v, key, p string, text []byte, rec receipt) error {
@@ -859,7 +903,7 @@ func (rec receipt) settled(key string) receipt {
 	}
 	path, _, _ := rec.split(key)
 	text, _ := os.ReadFile(path)
-	if now := digest(text); now != rec.Was && (now == rec.Next.SHA || len(rec.Next.fit(key)) > len(rec.fit(key))) {
+	if digest(text) != rec.Was && (rec.Next.isOf(text) || len(rec.Next.fit(key)) > len(rec.fit(key))) {
 		return *rec.Next
 	}
 	rec.Next, rec.Was = nil, ""
