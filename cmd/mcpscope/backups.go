@@ -101,7 +101,7 @@ func printBackups(p *term.Printer, list []migrate.BackupRecord, only map[string]
 		}
 	}
 	p.Table("", rows)
-	p.Printf("Take one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
+	p.Printf("If you used --state-dir, add the same option and folder to both commands below.\nTake one of these changes back with: mcpscope restore <backup-id>\nDelete old ones with: mcpscope backups delete --older-than 30d\n")
 	if len(last) > 0 {
 		p.Printf("That leaves %s, because servers of yours are only there.\n", join(last))
 	}

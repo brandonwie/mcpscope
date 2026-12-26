@@ -45,7 +45,7 @@ func setupAdopt(fs *flag.FlagSet) action {
 	fs.BoolVar(&o.TakeoverForeign, "takeover-foreign", false, "replace the entries of the servers that MCPScope takes over; the backup keeps them")
 	fs.BoolVar(&o.PruneGlobal, "prune-global", false, "remove the remote servers of this repository from the global settings of your agents")
 	fs.BoolVar(&o.ShadowOnly, "shadow", false, "connect it read only: show its servers, and never write to it")
-	confirm := fs.String("confirm", "", "accept the `effects` that the command warns about: worktree, untrack, prune")
+	confirm := fs.String("confirm", "", "accept these `effects`: worktree gives it separate switches, untrack stops file updates, prune removes global entries")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "show what would happen, and change nothing")
 	asJSON := jsonFlag(fs)
 	return func(args []string) (err error) {

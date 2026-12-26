@@ -74,7 +74,7 @@ func everydayCommands() []command {
 		{
 			name: "status", setup: setupStatus,
 			summary: "Show what is on, and what needs you",
-			about:   "Without --repo it shows every connected repository. Check here if an agent misses a server.",
+			about:   "Without --repo it lists all connected repositories. It flags missing and edited config files.",
 			example: "mcpscope status --repo web-app",
 		},
 		{
@@ -103,7 +103,7 @@ func everydayCommands() []command {
 		{
 			name: "login", args: "<server>", setup: setupLogin,
 			summary: "Sign in to a remote server, once for all agents",
-			about:   "Finish the sign-in in your browser within five minutes. With --ssh you sign in on the remote host.",
+			about:   "If prompted, sign in within five minutes. With --ssh, use this browser to sign in on the remote host.",
 			example: "mcpscope login notion",
 		},
 		{
@@ -144,8 +144,8 @@ func setupCommands() []command {
 		{
 			name: "onboard", setup: setupOnboard,
 			summary: "Import the servers that your agents already have",
-			about: `Without --apply it only shows a plan, starts nothing and calls no server. It reads the global
-settings of Claude Code, Codex, Antigravity, Cursor, VS Code and Claude Desktop.`,
+			about: `Review the plan first. It reads the global settings of Claude Code, Codex, Antigravity, Cursor,
+VS Code and Claude Desktop. With --apply, the service can contact imported servers right away.`,
 			example: "mcpscope onboard --apply --servers notion,linear",
 		},
 		{
@@ -168,9 +168,9 @@ to write to your own Claude Code settings instead. MCPScope skips other agents w
 			summary: "Disconnect a repository",
 			about: `Use the repository name shown by mcpscope status.
 With --clean, MCPScope removes its entries and puts back the servers it replaced.
-Without --clean, its entries stay but no longer work. A worktree that
-returns to a connected repository gets that repository's servers. Check the report for files left
-behind. To undo the disconnect, use mcpscope restore with the backup ID it prints.`,
+Without --clean, its entries stay but no longer work. A worktree that returns to a connected
+repository gets that repository's servers instead. Check the report for files left behind.
+To undo the disconnect, use mcpscope restore with the printed backup ID.`,
 			example: "mcpscope remove-repo web-app",
 		},
 		{
@@ -205,13 +205,13 @@ The new server is off in every repository.`,
 		{
 			name: "remove", args: "<server>", setup: setupRemove,
 			summary: "Take a server out of MCPScope and out of every repository",
-			about: `Check the effects with --dry-run. Removing a server deletes its sign-in and stored key.
-Use mcpscope restore with the printed ID to recover the server and its key. Sign in again if needed.`,
+			about: `Check the effects with --dry-run. Removing a server deletes its sign-in and any unshared keys.
+Use mcpscope restore with the printed ID to recover the server and its keys. Sign in again if needed.`,
 			example: "mcpscope remove notion",
 		},
 		{
 			name: "vault", args: "<set-header|clear-headers> <server> [header]", setup: setupVault,
-			summary: "Store or clear the key of a server that has no sign-in page",
+			summary: "Store or clear keys for a remote server",
 			about: `set-header encrypts the key. Give the header name and use --value-stdin or --from-env.
 clear-headers removes the stored keys and restores the sign-in settings they replaced. It stops
 if another server still needs a key. Give that server its own key first.`,
@@ -247,7 +247,7 @@ asks Git about them.`,
 		{
 			name: "verify", args: "<repo> <server>", setup: setupVerify,
 			summary: "Prove that a repository reaches a server",
-			about:   "It checks the config files and asks for all the server's tools. An incomplete list fails the check.",
+			about:   "It checks the config files and asks the service for a complete tool list. Missing pages fail the check.",
 			example: "mcpscope verify web-app notion",
 		},
 		{
@@ -255,16 +255,18 @@ asks Git about them.`,
 			summary: "List the backups of changed config files, or delete old ones",
 			about: `Connections, disconnects, imports, removals, moves and trust changes make backups. So do some
 agent changes and starting over with readable settings. Undo a switch with mcpscope on or off.
-Deletion is permanent. --older-than keeps backups with the last copy of a server. To delete that
-copy too, name its backup and add --confirm lost.`,
+Repeat the same --state-dir when you list, restore or delete backups. Deletion is permanent.
+--older-than skips backups marked as the only copy of a server.
+To delete a marked backup, name it and add --confirm lost.`,
 			example: "mcpscope backups delete --older-than 30d",
 		},
 		{
 			name: "restore", args: "[backup-id]", setup: setupRestore,
 			summary: "Take a change back",
 			about: `Choose an ID from mcpscope backups. Only that change goes back. Later work stays.
+If you used --state-dir to list backups, give the same folder here.
 --last picks the newest change with a backup. It skips restores and copies of lost servers.
-If the order is unclear or that change is already undone, it stops. Use an ID instead.
+If the order is unclear or the newest change is already undone, it stops. Choose an ID instead.
 To undo a restore, use the ID it prints. If nothing changed, there is no new backup.`,
 			example: "mcpscope restore --last",
 		},
@@ -349,7 +351,7 @@ service on another computer with the browser of this one.`,
 		},
 		{
 			name: "add-repo", args: "<repo-folder>", setup: setupAddRepo,
-			summary: "Connect a repository, but leave its own servers alone; adopt can take them over",
+			summary: "Connect a repository and keep its own servers in place",
 			example: "mcpscope add-repo ~/dev/web-app --servers notion",
 		},
 		{
@@ -368,7 +370,7 @@ repositories go away, and mcpscope restore brings those back.`,
 		},
 		{
 			name: "stdio-shim", args: "-- <command>...", setup: setupStdioShim, wraps: true,
-			summary: "Start a local server for an agent; the config files use this",
+			summary: "Start a local server for an agent from its config file",
 			about:   "It needs --repo and --server.",
 			example: "mcpscope stdio-shim --repo web-app --server playwright -- npx -y @playwright/mcp",
 		},
