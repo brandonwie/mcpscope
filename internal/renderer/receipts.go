@@ -45,6 +45,7 @@ type receipt struct {
 	Had      []string          `json:"had,omitempty"`           // for Codex: the servers that MCPScope took out of the file. See lateAnswers
 	ByEntry  bool              `json:"by_entry,omitempty"`      // Servers is complete, also when it is empty
 	Made     int               `json:"made_objects,omitempty"`  // groups that MCPScope made around its entries
+	Again    int               `json:"made_again,omitempty"`    // how often MCPScope made the file again, because it was gone
 	Lines    []string          `json:"exclude_lines,omitempty"` // for .git/info/exclude
 
 	Passthrough map[string]json.RawMessage `json:"passthrough,omitempty"` // for Codex, each is a string with TOML
@@ -488,6 +489,26 @@ func ServersIn(receipts []byte, path string) []string {
 	return sortedKeys(files[path].Servers)
 }
 
+// MadeAgain returns how often MCPScope made a config file again, because it was gone, as the text of saved receipts says.
+func MadeAgain(receipts []byte, path string) int {
+	var files map[string]receipt
+	_ = json.Unmarshal(receipts, &files)
+	return files[path].Again
+}
+
+// Written returns the servers that are in a config file just as MCPScope wrote them last, as its receipts say, and whether
+// the whole file is as MCPScope left it.
+func Written(stateDir, path string) (servers []string, whole bool) {
+	text, _ := os.ReadFile(path) // of a file that nobody can read, nothing is known
+	for key, rec := range everyReceipt(stateDir) {
+		if key == path {
+			rec = rec.settled(key)
+			servers, whole = append(servers, sortedKeys(rec.fit(key))...), whole || rec.isOf(text)
+		}
+	}
+	return servers, whole
+}
+
 // and joins two receipts about one file, because MCPScope can have written into it under two names. rec is the newer one,
 // and it knows what the other name had written. Version 0.3 did not look at that. There the one that fits better is the
 // newer one, and what is still in the file as the other one says is MCPScope's too: a plain command does not show it.
@@ -814,9 +835,12 @@ func marked(v, p string, raw []byte) bool {
 func (r *reconciler) apply(v, key, p string, old, next []byte, rec receipt, force bool, note string) error {
 	if !r.clean {
 		if old == nil {
-			rec.Preimage = ""
+			if rec.Preimage = ""; next != nil && rec.SHA != "" && rec.SHA != digest(nil) {
+				rec.Again++
+			}
 		} else if rec.SHA == "" && !traced(v, p, old) {
 			rec.Preimage, rec.Mode = digest(old), uint32(modeOf(p, 0))
+			note = sentence(note, unusualNote(p))
 		}
 		rec.Path, rec.Vendor, rec.SHA, rec.Joined, rec.Next, rec.Was = p, v, digest(next), true, nil, ""
 		if !r.knownTo03(v, key, next, rec) {
@@ -955,8 +979,9 @@ func (r *reconciler) write(v, p string, old, next []byte, mode os.FileMode, free
 		if next != nil {
 			// The disk needs a hundredth of a second right after a checkout, and an agent can wait for a new file.
 			// Nothing gets lost with such a file: when it is empty after a power failure, the next pass fills it. But
-			// one that takes the place of a link has the servers that were behind it.
-			return writeFile(p, next, mode, free, old != nil || r.unlinked, ready)
+			// one that takes the place of a link or a plugin can have the servers that were there.
+			own := r.files[p].Next != nil && len(r.files[p].Next.Passthrough) > 0
+			return writeFile(p, next, mode, free, old != nil || r.unlinked || own, ready)
 		}
 		if err := ready(); err != nil {
 			return err

@@ -101,14 +101,17 @@ func TestALeftoverThatCannotGoAway(t *testing.T) {
 		t.Skip("root can remove everything")
 	}
 	r := newSharedRepo(t)
+	repo := r.m.Repos["web-app"]
+	repo.Vendors = []string{"claude"}
+	r.m.Repos["web-app"] = repo
 	r.render(Options{})
-	locked := filepath.Join(r.dir, ".mcpscope-bk-4.tmp", ".codex")
-	r.must(os.MkdirAll(locked, 0o755))
-	r.must(os.WriteFile(filepath.Join(locked, "config.toml"), []byte("Bearer 1"), 0o600))
+	left := ".agents/plugins/.mcpscope-17.tmp"
+	r.write(left, "Bearer 1")
+	locked := filepath.Dir(filepath.Join(r.dir, left))
 	r.must(os.Chmod(locked, 0o500))
 	defer os.Chmod(locked, 0o700)
 	rep := r.clean()
-	if i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Path == filepath.Dir(locked) }); i < 0 || rep.Actions[i].Status != "kept" || !strings.Contains(rep.Actions[i].Detail, "permission denied") {
+	if i := slices.IndexFunc(rep.Actions, func(a Action) bool { return a.Path == filepath.Join(r.dir, left) }); i < 0 || rep.Actions[i].Status != "kept" || !strings.Contains(rep.Actions[i].Detail, "permission denied") {
 		t.Errorf("%+v", rep.Actions)
 	}
 	if files := r.shown(r.dir); len(files) > 0 {
@@ -166,12 +169,13 @@ func TestALeftoverBesideALinkGoes(t *testing.T) {
 	}
 }
 
-// A folder that cannot go stays as a whole, and nobody ever finds a part of it.
+// A folder that cannot go stays as a whole, and nobody ever finds a part of it. When it goes, a read-only folder in it does
+// not stay behind either.
 func TestAFolderGoesInOneStep(t *testing.T) {
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "b3-repo-mcp")
 	file := filepath.Join(folder, "skills", "deploy", "SKILL.md")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte("deploy\n"), 0o644)); err != nil {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte("deploy\n"), 0o644), os.Chmod(filepath.Dir(file), 0o555)); err != nil {
 		t.Fatal(err)
 	}
 	for _, reason := range []error{ErrFileChanged, nil} {
@@ -191,6 +195,49 @@ func TestAFolderGoesInOneStep(t *testing.T) {
 		text, _ := os.ReadFile(file)
 		if len(hidden) != 0 || (len(left) == 1 && string(text) == "deploy\n") != (reason != nil) {
 			t.Errorf("%v: %q %q %q", reason, left, hidden, text)
+		}
+	}
+}
+
+// Another program can write into the plugin of B3 right before it goes, when the backup has it already.
+func TestAPluginThatChangesBeforeItGoes(t *testing.T) {
+	r := newSharedRepo(t)
+	file, texts := b3PluginDir+"/skills/deploy.md", []string{}
+	r.write(b3PluginDir+"/plugin.json", `{"name": "b3-repo-mcp"}`)
+	r.write(file, "old\n")
+	r.render(Options{Takeover: true, Writing: func(w Write, do func() error) error {
+		if w.Path == filepath.Join(r.dir, b3PluginDir) {
+			if texts = append(texts, r.read(file)); len(texts) == 1 {
+				r.write(file, "new\n")
+			}
+		}
+		return do()
+	}})
+	if _, err := os.Lstat(filepath.Join(r.dir, b3PluginDir)); !os.IsNotExist(err) || !slices.Equal(texts, []string{"old\n", "new\n"}) {
+		t.Errorf("%v: a backup could see %q", err, texts)
+	}
+}
+
+// The error of the system names a folder that nobody knows.
+func TestAFolderThatNobodyMayMove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write everywhere")
+	}
+	for _, closed := range []string{".", "b3-repo-mcp"} { // the one around it, and on Linux the folder itself
+		dir := t.TempDir()
+		folder := filepath.Join(dir, "b3-repo-mcp")
+		if err := errors.Join(os.Mkdir(folder, 0o755), os.Chmod(filepath.Join(dir, closed), 0o555)); err != nil {
+			t.Fatal(err)
+		}
+		err := RemoveFolder(folder, func(string) error { return nil })
+		if err != nil && !strings.HasPrefix(err.Error(), "cannot change "+folder+": permission denied") || err == nil && closed == "." {
+			t.Errorf("%s: %v", closed, err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if left := tempsIn(dir); len(left) != 0 {
+			t.Errorf("%s: %q", closed, left)
 		}
 	}
 }

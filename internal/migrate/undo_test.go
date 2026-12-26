@@ -402,6 +402,45 @@ func TestARestoreAroundAWorktreeCanBeTakenBack(t *testing.T) {
 	}
 }
 
+// A disconnect leaves a file with a server of the owner. When its undo is in place, the owner takes that server out, and then
+// he takes the undo back. The server was there again, because the file had nothing else in it.
+func TestTheLastServerThatItsOwnerRemoved(t *testing.T) {
+	for agent, rel := range map[string]string{"claude": "web-app/.mcp.json", "agy": "web-app/.agents/plugins/mcpscope-repo/mcp_config.json"} {
+		t.Run(agent, func(t *testing.T) {
+			s := newSandbox(t)
+			s.save(catalog("notion"))
+			s.connect(s.newRepo("web-app"), with("notion"), func(o *AdoptOptions) { o.Vendors = []string{agent} })
+			s.edit(rel, `"mcpServers": {`, `"mcpServers": {`+postgresEntry+`, `)
+			gone := s.disconnect("web-app", true).BackupID
+			left := s.work()
+			undo := s.restore(gone).UndoBackupID
+			s.edit(rel, postgresEntry, `"figma": {"command": "figma"}`)
+			with := s.restore(undo)
+			if text := s.read(s.at(rel)); !strings.Contains(text, "figma") || strings.Contains(text, "postgres") {
+				t.Errorf("with another server: %s", text)
+			}
+			s.restore(with.UndoBackupID)
+			s.edit(rel, `"figma": {"command": "figma"}, `, "")
+			s.update() // now the receipts say that the file is as MCPScope left it
+			before := s.work()
+			rep := s.restore(undo)
+			if text, err := readFile(s.at(rel)); err != nil || text != nil {
+				t.Errorf("%v: %s", err, text)
+			}
+			s.says(rep, renderer.Tilde(s.at(rel))+" did not come back, because somebody took everything but the entries of MCPScope out of it since then. The backup has a copy in ~/.mcpscope/backups/"+undo+"/objects/")
+			s.update()
+			if lost := Lost(s.settings(), s.state); len(lost) != 0 {
+				t.Errorf("%+v", lost)
+			}
+			s.restore(rep.UndoBackupID)
+			s.same("after the undo", s.work(), before)
+			s.must(os.Remove(s.at(rel))) // a file that is gone comes back with everything
+			s.restore(undo)
+			s.same("after the file was gone", s.work(), left)
+		})
+	}
+}
+
 // A worktree that loses its own entry belongs to its main folder again. When that one left since then, its entries came
 // back with the files all the same, and led to a repository that MCPScope does not know.
 func TestAWorktreeGetsNoEntriesOfAMainFolderThatLeft(t *testing.T) {

@@ -68,7 +68,7 @@ func (c *change) put(path string, after *BackedUpItem, text []byte, do func() er
 	item := *place
 	apart, err := c.meet(&item, path, now, old)
 	if err == nil {
-		err = c.became(&item, path, after, text)
+		err = c.became(&item, path, after, old, text, apart)
 	}
 	if err != nil {
 		return err
@@ -83,7 +83,7 @@ func (c *change) put(path string, after *BackedUpItem, text []byte, do func() er
 			continue
 		}
 		if inside.untouch(); after.EntryType != "dir" {
-			if err := c.became(&inside, inside.OriginalPath, &BackedUpItem{EntryType: "absent"}, nil); err != nil {
+			if err := c.became(&inside, inside.OriginalPath, &BackedUpItem{EntryType: "absent"}, nil, nil, true); err != nil {
 				return err
 			}
 		}
@@ -144,6 +144,40 @@ func (c *change) note(w written) (end func(made bool), err error) {
 	return finish, nil
 }
 
+func init() { renderer.StoppedIn = stoppedIn }
+
+// stoppedIn returns the folders of the writes that began and of which nobody noted the end. An unfinished file or folder can
+// be there, with the access token in it.
+func stoppedIn(stateDir string) (folders []string) {
+	bundles, _ := os.ReadDir(backupsRoot(stateDir))
+	for _, b := range bundles {
+		var w written
+		if json.Unmarshal(openNote(filepath.Join(backupsRoot(stateDir), b.Name(), notesFile)), &w) == nil {
+			folders = append(folders, filepath.Dir(w.Path))
+		}
+	}
+	return folders
+}
+
+// openNote returns the last line of some notes when it has no end. Most have one, and then a look at one byte is enough.
+func openNote(path string) (line []byte) {
+	notes, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer notes.Close()
+	info, err := notes.Stat()
+	last := make([]byte, 1)
+	if err != nil || info.Size() == 0 {
+		return nil
+	}
+	if _, err := notes.ReadAt(last, info.Size()-1); err != nil || last[0] == '\n' {
+		return nil
+	}
+	text, _ := readFile(path)
+	return text[bytes.LastIndexByte(text, '\n')+1:]
+}
+
 // catchUp brings the items of a change that did not finish up to date with its notes.
 func (rec *BackupRecord) catchUp(bundle string) error {
 	notes, err := readFile(filepath.Join(bundle, notesFile))
@@ -165,8 +199,10 @@ func (rec *BackupRecord) catchUp(bundle string) error {
 
 // settle takes the notes of the changes that stopped into their backups, and then this change begins. After it nobody could
 // tell any more whether the last write of one of them was made. None of them is still at work, because this change has the
-// lock of the settings. When the disk is full, a restore has to ask later.
+// lock of the settings. When the disk is full, a restore has to ask later. The notes also tell where an unfinished file
+// can be, so that one goes away at first.
 func (c *change) settle() {
+	renderer.RemoveTemps(renderer.Options{StateDir: c.state})
 	all, _ := ListBackups(c.state)
 	for _, rec := range all {
 		bundle := filepath.Join(backupsRoot(c.state), rec.ID)
@@ -285,8 +321,8 @@ func (c *change) meet(item *BackedUpItem, path string, now BackedUpItem, old []b
 		*item = fresh
 		return apart, err
 	}
-	text, err := item.without(c.bundle, old)
-	if err != nil || path != item.place() || item.target().EntryType == "symlink" {
+	text, notes, err := item.without(c.bundle, old)
+	if err != nil || len(notes) > 0 || path != item.place() || item.target().EntryType == "symlink" {
 		return false, nil
 	}
 	return apart, item.saveText(c.bundle, text)
@@ -303,8 +339,8 @@ func (c *change) onlyOneIn(item *BackedUpItem) bool {
 			ours = append(ours, path[len(item.OriginalPath)+1:])
 		}
 	}
-	was, errWas := treeDigest(filepath.Join(c.bundle, item.SnapshotRel), ours...)
-	is, errIs := treeDigest(item.OriginalPath, ours...)
+	was, errWas := renderer.TreeDigest(filepath.Join(c.bundle, item.SnapshotRel), ours...)
+	is, errIs := renderer.TreeDigest(item.OriginalPath, ours...)
 	return errWas == nil && errIs == nil && was == is
 }
 
@@ -326,8 +362,9 @@ func (item *BackedUpItem) saveText(bundle string, text []byte) error {
 	return writePrivateFile(filepath.Join(bundle, t.SnapshotRel), text, 0o600)
 }
 
-// became notes in an item what a write at a path makes of its place.
-func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, text []byte) error {
+// became notes in an item what a write at a path makes of its place. When the backup is not apart from the work of somebody
+// else, only the difference between the old text and the new one is of the change.
+func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, old, text []byte, apart bool) error {
 	if item.AfterSHA256, item.AfterMode = after.sum(), after.Mode; path != item.place() {
 		item.AfterSHA256, item.AfterMode = c.folderAfter(item.OriginalPath, path, after), 0
 	}
@@ -340,10 +377,35 @@ func (c *change) became(item *BackedUpItem, path string, after *BackedUpItem, te
 	case err != nil:
 	case item.Kind == "exclude":
 		item.Removed, item.Added = linesOnlyIn(saved, text), linesOnlyIn(text, saved)
+	case f.path != "" && path == f.path && !apart:
+		item.noteMore(f, old, text)
 	case f.path != "" && (path == item.place() || path == f.path):
 		item.ByEntry = item.note(f, saved, text)
 	}
 	return err
+}
+
+// noteMore adds to the notes about the entries of a config file what one more write does.
+func (item *BackedUpItem) noteMore(f configFile, before, after []byte) {
+	removed, added, ok := f.compare(before, after)
+	item.ByEntry = item.ByEntry && ok
+	others := func(refs []EntryRef, e EntryRef) []EntryRef {
+		return slices.DeleteFunc(slices.Clone(refs), func(ref EntryRef) bool { return ref.key() == e.key() })
+	}
+	for _, e := range refsOf(removed) {
+		if rest := others(item.Added, e); len(rest) < len(item.Added) {
+			item.Added = rest // the change had put it there
+		} else {
+			item.Removed = append(others(item.Removed, e), e)
+		}
+	}
+	for _, e := range refsOf(added) {
+		if slices.ContainsFunc(item.Removed, e.is) {
+			item.Removed = others(item.Removed, e) // it comes back
+		} else {
+			item.Added = append(others(item.Added, e), e)
+		}
+	}
 }
 
 // folderAfter returns the sum of the folder that took the place of a link, after one more write in it. The change made
@@ -364,7 +426,7 @@ func (c *change) folderAfter(folder, path string, after *BackedUpItem) string {
 	return folderSum(files)
 }
 
-// folderSum is the treeDigest of a folder that has only some files. They have their digests.
+// folderSum is the renderer.TreeDigest of a folder that has only some files. They have their digests.
 func folderSum(files map[string]string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%q %d %x\n", ".", os.ModeDir, sha256.Sum256(nil))
@@ -382,32 +444,41 @@ func isLeft(sum string, now BackedUpItem) bool {
 }
 
 // without returns the text of a file without the work of the change: the saved one, or when somebody else wrote there too,
-// the one of now with the entries of the change taken back.
-func (item *BackedUpItem) without(bundle string, now []byte) ([]byte, error) {
+// the one of now with the entries of the change taken back. notes names those that somebody else made his own.
+func (item *BackedUpItem) without(bundle string, now []byte) (text []byte, notes []string, err error) {
 	if sumOf(now) == item.AfterSHA256 {
-		return item.content(bundle)
+		text, err = item.content(bundle)
+		return text, nil, err
 	}
 	f, saved, err := item.servers(bundle)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case now == nil:
-		return nil, errOthers
+		return nil, nil, errOthers
 	case item.Kind == "exclude":
 		added := namesIn(item.Added)
 		rest := renderer.WithoutLines(string(now), func(line string) bool { return slices.Contains(added, line) })
 		if rest = renderer.WithLines(rest, namesIn(item.Removed)...); rest == "" && saved == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return []byte(rest), nil
+		return []byte(rest), nil, nil
 	case item.Kind == "codex_trust":
-		text, err := item.trustBack(bundle, string(now))
-		return []byte(text), err
+		back, err := item.trustBack(bundle, string(now))
+		return []byte(back), nil, err
 	case f.path == "":
-		return nil, errOthers
+		return nil, nil, errOthers
 	}
-	text, _, err := f.takeBack(saved, now, takenEntries{item.Removed, item.Added})
-	return text, err
+	taken := takenEntries{item.Removed, slices.Clone(item.Added)}
+	if g, err := f.parse(now); err == nil {
+		is := g.byKey()
+		for i, e := range taken.added { // what somebody added to an entry that leads to MCPScope goes with it, as in every cleaning
+			if there := is[e.key()]; there.server().AlreadyBrokered {
+				taken.added[i] = there.EntryRef
+			}
+		}
+	}
+	return f.takeBack(saved, now, taken)
 }
 
 // sumOf is the sum of a file with this text. nil is no file.
