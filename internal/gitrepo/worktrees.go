@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func Worktrees(common string) (list []Worktree) {
 		if dotGit := ReadPath(filepath.Join(w.Meta, "gitdir"), ""); dotGit != "" {
 			w.Folder = filepath.Dir(dotGit)
 			if ReadPath(dotGit, "gitdir:") != w.Meta { // else it is quick
-				if its, _, other := look(w.Folder); other != "" || its != "" && !same(its, common) {
+				if place, err := Locate(w.Folder); errors.As(err, new(*Borrowed)) || err == nil && !same(place.Common, common) {
 					continue
 				}
 			}

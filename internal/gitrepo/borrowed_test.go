@@ -78,6 +78,17 @@ func TestAFolderWithTheGitFolderOfAnotherOne(t *testing.T) {
 		{"the .git of that worktree", link(filepath.Join(fix, ".git")), fix},
 		{"a copy of that worktree", func(t *testing.T, dir string) { must(t, os.CopyFS(dir, os.DirFS(fix))) }, fix},
 		{"a submodule of the other one", file(filepath.Join(web, ".git", "modules", "vendor", "lib #1")), lib},
+		{"a submodule that is not checked out", func(t *testing.T, dir string) {
+			gitIn(t, at(), "init", "-q", "mobile-app")
+			must(t, os.WriteFile(at("mobile-app", "README.md"), []byte("mobile-app"), 0o644))
+			gitIn(t, at("mobile-app"), "add", ".")
+			gitIn(t, at("mobile-app"), "commit", "-q", "-m", "first")
+			gitIn(t, at("mobile-app"), "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", at("lib"), "vendor/lib")
+			gitIn(t, at("mobile-app"), "commit", "-q", "-m", "lib")
+			gitIn(t, at("mobile-app"), "checkout", "-q", "HEAD~1")
+			must(t, os.RemoveAll(at("mobile-app", "vendor")))
+			leadTo(t, dir, at("mobile-app", ".git", "modules", "vendor", "lib"))
+		}, at("mobile-app")},
 		{"a folder that Git also gives a HEAD", file(filepath.Join(web, ".git", "refs", "remotes", "origin")), web},
 		{"a repository without files", func(t *testing.T, dir string) {
 			gitIn(t, web, "clone", "-q", "--no-checkout", web, at("no-files"))
@@ -186,7 +197,10 @@ func TestAnotherRepositoryInThePlaceOfAWorktree(t *testing.T) {
 	gitIn(t, at(), "clone", "-q", at("lib"), at("cloned"))
 	gitIn(t, at("lib"), "worktree", "add", "-q", "--detach", at("worktree of another one"))
 	leadTo(t, at("borrowed"), at("lib", ".git"))
-	must(t, os.Mkdir(at("empty"), 0o755)) // Git begins like this too
+	gitIn(t, at("web-app"), "worktree", "add", "-q", "--detach", at("lib", "sub"))
+	must(t, os.RemoveAll(at("lib", "sub")))
+	must(t, os.Mkdir(at("lib", "sub"), 0o755)) // now a subfolder of another repository
+	must(t, os.Mkdir(at("empty"), 0o755))      // Git begins like this too
 	var got []string
 	for _, w := range Worktrees(common) {
 		got = append(got, w.Folder)

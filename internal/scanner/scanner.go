@@ -581,7 +581,10 @@ func ParseCodexMCPTableServerID(section string) (string, bool) {
 // Git folder of the repository.
 func LinkedWorktrees(repoAbs string) []string {
 	main, _ := os.Stat(repoAbs)
-	place, _ := gitrepo.Locate(repoAbs)
+	place, err := gitrepo.Locate(repoAbs)
+	if errors.As(err, new(*gitrepo.Borrowed)) {
+		return nil
+	}
 	if _, err := os.Stat(filepath.Join(repoAbs, "HEAD")); err == nil && place.Top != repoAbs {
 		place.Common = repoAbs
 	}

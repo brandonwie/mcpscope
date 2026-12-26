@@ -163,6 +163,7 @@ func settings(common string) map[string]string {
 		for _, line := range strings.Split(string(text), "\n") {
 			if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
 				section, line, _ = strings.Cut(line[1:], "]")
+				section = strings.TrimSpace(section)
 			}
 			name, value, given := strings.Cut(line, "=")
 			if value = strings.TrimSpace(value); !given || strings.ContainsAny(name, "#;") {
@@ -173,7 +174,9 @@ func settings(common string) map[string]string {
 			} else {
 				value = beforeNote(value)
 			}
-			found[strings.ToLower(section+"."+strings.TrimSpace(name))] = value
+			if name = strings.TrimSpace(name); name != "" {
+				found[strings.ToLower(section+"."+name)] = value
+			}
 		}
 	}
 	return found

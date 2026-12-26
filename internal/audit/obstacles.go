@@ -240,7 +240,7 @@ func (f *folder) connectInstead() string {
 	main, inRoot := words.Path(f.MainWorktree), f.inGitRoot()
 	slug, repo := connectedAt(f.m, f.MainWorktree)
 	bare := ""
-	if f.GitRoot == "" {
+	if f.GitRoot == "" && f.borrowed() == "" {
 		bare, _ = renderer.BareRepository(f.m, f.RepoPath)
 	}
 	switch {

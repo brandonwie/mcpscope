@@ -57,7 +57,7 @@ func owner(root, own, common string) string {
 		if same(above, root) || !same(filepath.Join(above, ".git"), dir) {
 			continue
 		}
-		if dir == own && inUse(above, own) || dir != own && noted == "" {
+		if dir == own && inUse(above, own) || dir != own {
 			return above
 		}
 	}
