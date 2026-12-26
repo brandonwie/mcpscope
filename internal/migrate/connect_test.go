@@ -905,3 +905,16 @@ func TestPruneKeepsADifferentAddressWithTheSameName(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveRefusesLinkedBackupInThePreviewToo(t *testing.T) {
+	s := newSandbox(t)
+	s.must(manifest.Save(manifest.LegacyManifestPath(), catalog()))
+	old := filepath.Join(manifest.LegacyStateDir(), "backups")
+	s.must(os.MkdirAll(old, 0o700))
+	s.write(s.at("original"), "keep")
+	s.must(os.Symlink(s.at("original"), filepath.Join(old, "saved")))
+	for _, dry := range []bool{true, false} {
+		_, err := MigrateHome(s.path, dry)
+		s.mentions(err, "saved", "link", "migrate-home")
+	}
+}
