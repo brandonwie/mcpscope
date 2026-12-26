@@ -110,6 +110,7 @@ extension MCPScopeSmoke {
         try expect(question.button == "Connect Separately" && store.repo("web-fix") == nil, "separate only after confirmation")
         store.accept(question)
         try await eventually("an independent worktree") { !store.isPending(.repo(tree.path)) && store.repo("web-fix") != nil }
+        try expect(store.route == .repos("web-fix"), "open the new worktree’s switches after connecting")
         try expect(store.repo("web-app")?.worktrees.first?.scope == "web-fix", "a separate scope on the parent page")
         await store.setServer("linear", in: "web-fix", on: false).value
         let status = try await cli.status()

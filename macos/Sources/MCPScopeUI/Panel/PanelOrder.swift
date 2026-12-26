@@ -22,7 +22,8 @@ package struct PanelOrder {
     /// Fill a short list with off switches. Keep their places even after the first click.
     func visible(_ rows: [RepoServerRow], in repo: RepoRow) -> [RepoServerRow] {
         let original = servers[repo.slug] ?? []
-        let extras = catalog.filter { !original.contains($0) }.prefix(max(0, 8 - original.count))
+        let eligible = Set(rows.map(\.name)).subtracting(original)
+        let extras = catalog.filter { eligible.contains($0) }.prefix(max(0, 8 - original.count))
         let order = original + Array(extras)
         let names = Set(order).union(repo.servers.map(\.name))
         return Self.arrange(rows.filter { names.contains($0.name) }, like: order)

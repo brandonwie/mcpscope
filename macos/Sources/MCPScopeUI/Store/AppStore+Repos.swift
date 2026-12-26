@@ -41,6 +41,12 @@ extension AppStore {
                 // The list of connected repos comes first. The other way round, the found repo would say for a
                 // moment that it is connected, and nobody would know how.
                 await reload().value
+                // A single new checkout is ready to use. Keep a batch review or a different page in place.
+                if route == .connect, repo.connectedSlug == nil, result.mode != "track_only",
+                   scan.value?.repos.count == 1, scan.value?.folder == scannedFolder, self[found: repo.root] != nil,
+                   self.repo(result.slug)?.hasSwitches == true, host?.hasOpenSheet != true {
+                    route = .repos(result.slug)
+                }
                 postConnected(result, told: repo.plan?.notes ?? [], item)
                 self[found: repo.root]?.options.removesGlobalEntries = false
                 await checkAgain(repo.root)

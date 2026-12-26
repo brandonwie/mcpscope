@@ -48,7 +48,8 @@ extension AppStore {
         scan.error = nil
         return load(\.scan) { [self] in
             guard !Self.isHome(folder) else { throw HomeFolder() }
-            let found = await settled { await check(FoundRepo(root: worktree.path), inheriting: current.vendors) }
+            let found = try await settled { await check(FoundRepo(root: worktree.path), inheriting: current.vendors) }
+            if let audit = found.audit, audit.worktreeOf != current.slug { throw ChangedWorktree() }
             return FolderScan(folder: folder, repos: [found], chosenPart: nil, skippedFolders: 0, warnings: [])
         }
     }
@@ -113,6 +114,10 @@ extension AppStore {
             "This is your home folder. MCPScope does not search all of it, because macOS would ask you for access to "
                 + "many places. Choose the folder of a repository, or one that holds your repositories."
         }
+    }
+
+    private struct ChangedWorktree: LocalizedError {
+        var errorDescription: String? { "This worktree changed. Refresh the repository and review its worktrees again." }
     }
 
     private struct MissingFolder: LocalizedError {
