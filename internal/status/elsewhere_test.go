@@ -77,7 +77,7 @@ func about(items []Attention, codes ...string) (rows []string) {
 }
 
 const (
-	offInT3 = "off_in_t3code|info|notion||notion is turned off in T3 Code|Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.||"
+	offInT3 = "off_in_t3code|info|notion||notion is turned off in T3 Code|Agents in T3 Code do not load it in web-app. Turn it on there: Settings > Tools > Found in your agents.||"
 	ownInT3 = "also_in_t3code|warning|notion||T3 Code has its own notion|Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools.||"
 )
 
@@ -146,9 +146,9 @@ func TestServersInT3Code(t *testing.T) {
 			vendors("web-app", "codex")(home, m)
 		}, nil},
 		"both names taken":             {`{"mcpServers":{"notion":` + address + `,"mcpscope":` + address + `}}`, both, []string{ownInT3, liveOwn}},
-		"native off and gateway taken": {`{"disabledAgentMcpServers":["notion"],"mcpServers":{"mcpscope":` + address + `}}`, both, []string{liveOwn, offInT3}},
+		"native off and gateway taken": {`{"disabledAgentMcpServers":["notion"],"mcpServers":{"mcpscope":` + address + `}}`, both, []string{liveOwn, strings.Replace(offInT3, "web-app", "docs-site", 1)}},
 		"both names off": {`{"disabledAgentMcpServers":["notion","mcpscope"]}`, both,
-			[]string{strings.Replace(offInT3, "agents.||", "agents. Turn on both notion and mcpscope there.||", 1)}},
+			[]string{strings.Replace(strings.Replace(offInT3, "web-app", "docs-site and web-app", 1), "agents.||", "agents. Turn on both notion and mcpscope there.||", 1)}},
 		"the repo has no gateway": {`{"mcpServers":{"mcpscope":` + address + `}}`, func(home string, m *manifest.Manifest) {
 			gateway(home, m)
 			repo := m.Repos["web-app"]
@@ -329,5 +329,21 @@ func TestPauseOnlyReachesLiveUsesOfADirectCommand(t *testing.T) {
 			strings.Contains(a.Detail, "Turn it off") && a.Repos != nil && slices.Equal(*a.Repos, []string{"docs-site"})
 	}) {
 		t.Errorf("missing the exception for web-app: %+v", s.Attention)
+	}
+}
+
+func TestT3CodeNamesOnlyRepositoriesUsingTheAffectedEntry(t *testing.T) {
+	for name, slug := range map[string]string{"notion": "web-app", "mcpscope": "docs-site"} {
+		s := otherApps(t, `{"disabledAgentMcpServers":["`+name+`"]}`, "", func(_ string, m *manifest.Manifest) {
+			repo := m.Repos["docs-site"]
+			repo.Vendors = []string{"codex"}
+			repo.Servers["notion"] = manifest.ServerToggle{Enabled: true, Exposure: "gateway"}
+			m.Repos["docs-site"] = repo
+		})
+		if !slices.ContainsFunc(s.Attention, func(a Attention) bool {
+			return a.Code == "off_in_t3code" && a.Repos != nil && slices.Equal(*a.Repos, []string{slug}) && strings.Contains(a.Detail, slug)
+		}) {
+			t.Errorf("%s should name only %s", name, slug)
+		}
 	}
 }

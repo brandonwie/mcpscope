@@ -12,6 +12,7 @@ import (
 
 // t3Server is a server that agents in T3 Code do not get as MCPScope gives it to them.
 type t3Server struct {
+	repos []string
 	name  string
 	off   bool   // T3 Code leaves it out. Otherwise it has one of its own with this name
 	alias string // says what T3 Code calls it, when that is not its name
@@ -22,8 +23,9 @@ type t3Server struct {
 // inT3Code checks the two names independently. A server can be native in one repo and Live in another.
 func (s *Snapshot) inT3Code() (found []subject) {
 	type entry struct {
-		name                   string
-		address, claude, codex bool
+		name          string
+		address       bool
+		claude, codex []string
 	}
 	for _, row := range s.Catalog {
 		native := entry{name: row.Name, address: row.byAddress()}
@@ -40,22 +42,27 @@ func (s *Snapshot) inT3Code() (found []subject) {
 					}
 					e = &live
 				}
-				e.claude = e.claude || slices.Contains(sv.agents, "claude")
-				e.codex = e.codex || slices.Contains(sv.agents, "codex")
+				if slices.Contains(sv.agents, "claude") {
+					e.claude = append(e.claude, r.Slug)
+				}
+				if slices.Contains(sv.agents, "codex") {
+					e.codex = append(e.codex, r.Slug)
+				}
 			}
 		}
 		var off *t3Server
 		for _, e := range []entry{native, live} {
-			if !e.claude && !e.codex {
+			if len(e.claude)+len(e.codex) == 0 {
 				continue
 			}
-			t := &t3Server{name: row.Name, users: "Agents in T3 Code use"}
+			t := &t3Server{name: row.Name, repos: slices.Concat(e.claude, e.codex), users: "Agents in T3 Code use"}
 			own, has := s.t3.Own(e.name)
 			// Claude Code always uses T3 Code's entry. Codex does so only for the same transport.
 			sameKind := e.address && own.Address || !e.address && own.Command
 			switch {
-			case has && (e.claude || e.codex && sameKind):
-				if e.codex && !sameKind {
+			case has && (len(e.claude) > 0 || sameKind):
+				if len(e.codex) > 0 && !sameKind {
+					t.repos = e.claude
 					t.users = "Claude Code in T3 Code uses"
 				}
 				if own.InProject {
@@ -66,6 +73,7 @@ func (s *Snapshot) inT3Code() (found []subject) {
 				}
 			case !row.Killed && s.t3.Off(e.name):
 				if off != nil {
+					off.repos = append(off.repos, t.repos...)
 					off.alias = " Turn on both " + row.Name + " and " + e.name + " there."
 					continue
 				}
@@ -78,6 +86,10 @@ func (s *Snapshot) inT3Code() (found []subject) {
 			}
 			found = append(found, subject{t3: t})
 		}
+	}
+	for _, sub := range found {
+		slices.Sort(sub.t3.repos)
+		sub.t3.repos = slices.Compact(sub.t3.repos)
 	}
 	return found
 }

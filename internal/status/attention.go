@@ -263,7 +263,7 @@ var rules = []struct {
 		applies: func(s subject) bool { return s.t3 != nil && s.t3.off },
 		code:    "off_in_t3code", severity: Info,
 		title:  "{server} is turned off in T3 Code",
-		detail: "Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents.{alias}",
+		detail: "Agents in T3 Code do not load it in {repos}. Turn it on there: Settings > Tools > Found in your agents.{alias}",
 	},
 	{
 		applies: func(s subject) bool { return s.t3 != nil && s.t3.alias != "" },
@@ -379,7 +379,7 @@ func attention(s *Snapshot) []Attention {
 				}
 			}
 			if sub.t3 != nil {
-				item.Server = sub.t3.name
+				item.Server, item.Repos = sub.t3.name, &sub.t3.repos
 			}
 			if sub.inCodex != nil {
 				item.Server, item.Repos = sub.inCodex.name, &sub.inCodex.repos
@@ -495,7 +495,7 @@ func (s subject) words() *strings.Replacer {
 		title, detail, command := s.files.filesInWords()
 		return strings.NewReplacer("{title}", title, "{detail}", detail, "{command}", command)
 	case s.t3 != nil:
-		return strings.NewReplacer("{server}", s.t3.name, "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
+		return strings.NewReplacer("{server}", s.t3.name, "{repos}", list(s.t3.repos), "{alias}", s.t3.alias, "{users}", s.t3.users, "{where}", s.t3.where)
 	case s.inCodex != nil:
 		c := s.inCodex.clash
 		return strings.NewReplacer("{server}", s.inCodex.name, "{repos}", list(s.inCodex.places), "{own}", c.Own, "{ours}", c.Ours,

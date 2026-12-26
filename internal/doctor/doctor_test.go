@@ -634,7 +634,7 @@ func TestHealthNamesWhatIsOffInT3Code(t *testing.T) {
 		`{"theme": "dark"`: nil,
 		`{}`:               {"ok: T3 Code leaves your servers as they are. "},
 		`{"disabledAgentMcpServers": ["notion", "linear"]}`: {
-			"warn: notion is turned off in T3 Code. Agents in T3 Code do not load it, in any repository. Turn it on there: Settings > Tools > Found in your agents."},
+			"warn: notion is turned off in T3 Code. Agents in T3 Code do not load it in web-app. Turn it on there: Settings > Tools > Found in your agents."},
 		`{"mcpServers": {"notion": {"transport": {"type": "http", "url": "https://mcp.example.com"}}}}`: {
 			"warn: T3 Code has its own notion. Agents in T3 Code use that one, so the switches of MCPScope do not count there. Take it out or rename it in T3 Code: Settings > Tools."},
 	} {
