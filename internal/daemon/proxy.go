@@ -116,7 +116,7 @@ func (d *Daemon) readMCP(w http.ResponseWriter, r *http.Request, key scope) (rpc
 		return rpcRequest{}, false
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, broker.MaxAnswer))
 	if err != nil {
 		writeRPCError(w, nil, -32700, "failed to read request body")
 		return rpcRequest{}, false
@@ -370,6 +370,9 @@ func (d *Daemon) forwardGranted(ctx context.Context, u upstream, req rpcRequest)
 func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (json.RawMessage, error) {
 	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: req.Params})
 	if err != nil {
+		if errors.Is(err, stdio.ErrTooLarge) {
+			return nil, err
+		}
 		if u.g.ctx.Err() == nil { // else its process had to end
 			d.failed(u.key.server, u.local, err, nil)
 		}
@@ -741,7 +744,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 		d.toolsChanged(serverID)
 	}
 	var refusal *upstreamRPCError
-	if errors.As(err, &refusal) && refusal.aboutTheRequest() {
+	if errors.As(err, &refusal) && refusal.aboutTheRequest() || errors.Is(err, stdio.ErrTooLarge) {
 		return nil, err
 	}
 	var stranger *strangerRefused
@@ -774,7 +777,7 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 func isAnswer(err error) bool {
 	var status *statusError
 	var refusal *upstreamRPCError
-	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired) || failure.NotMCP(err.Error())
+	return errors.As(err, &status) || errors.As(err, &refusal) || errors.Is(err, errSessionExpired) || errors.Is(err, stdio.ErrTooLarge) || failure.NotMCP(err.Error())
 }
 
 // signInMissing reports that the server refused a request because nobody is signed in there. A new
@@ -1023,6 +1026,9 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 	sessID = cmp.Or(newSess, sessID)
 	rpcResp, err := d.readRPC(ctx, resp, newServerStream(req, serverID, srv, sessID, proto), rpcID)
 	if err != nil {
+		if errors.Is(err, stdio.ErrTooLarge) {
+			return nil, newSess, err
+		}
 		return nil, newSess, d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
 	}
 	if rpcResp.Error != nil {
@@ -1099,7 +1105,7 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 // scanEvents yields complete SSE data records without waiting for the stream to close.
 func scanEvents(body io.Reader, visit func([]byte) bool) error {
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 4096), 16<<20)
+	scanner.Buffer(make([]byte, 4096), broker.MaxAnswer)
 	var event bytes.Buffer
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -1109,14 +1115,17 @@ func scanEvents(body io.Reader, visit func([]byte) bool) error {
 			}
 			event.Reset()
 		} else if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			if event.Len()+len(data) > 16<<20 {
-				return errors.New("upstream SSE event too large")
+			if event.Len()+len(data) > broker.MaxAnswer {
+				return stdio.ErrTooLarge
 			}
 			event.Write(bytes.TrimPrefix(data, []byte(" ")))
 			event.WriteByte('\n')
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return stdio.ErrTooLarge
+		}
 		return err
 	}
 	if event.Len() > 0 && visit(event.Bytes()) {
@@ -1265,10 +1274,20 @@ func (d *Daemon) readRPC(ctx context.Context, resp *http.Response, from serverSt
 			return true
 		})
 		if err != nil {
+			if errors.Is(err, stdio.ErrTooLarge) {
+				return result, stdio.ErrTooLarge
+			}
 			return result, fmt.Errorf("reading upstream SSE response %d: %w", id, err)
 		}
 	} else {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, broker.MaxAnswer+1))
+		if err != nil {
+			return result, fmt.Errorf("decode upstream JSON-RPC: %w", err)
+		}
+		if len(raw) > broker.MaxAnswer {
+			return result, stdio.ErrTooLarge
+		}
+		if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&result); err != nil {
 			return result, fmt.Errorf("decode upstream JSON-RPC: %w", err)
 		}
 		if string(result.ID) != want {
