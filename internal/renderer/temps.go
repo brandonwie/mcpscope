@@ -50,9 +50,14 @@ func writtenIn(dir string) []string {
 	return places
 }
 
+// StoppedIn returns the folders in which a change with a backup was writing when it stopped. A restore also writes to
+// places that nobody finds later, such as the one behind a link of the owner. The package with the backups sets it,
+// because that one needs this one.
+var StoppedIn = func(stateDir string) (folders []string) { return nil }
+
 // writtenOutside returns the other folders: those of MCPScope itself, the ones with the lines that hide the files of
-// some repositories, and those with the settings of an agent for all work. A connect or an import can take servers
-// out of these.
+// some repositories, those with the settings of an agent for all work, and those of StoppedIn. A connect or an import
+// can take servers out of the settings.
 func (o Options) writtenOutside(repos ...string) []string {
 	home, _ := os.UserHomeDir()
 	files := append(scanner.GlobalAGYPaths(home), ClaudeConfigPath(o.ClaudeConfigDir), o.forAllWork("codex"))
@@ -62,7 +67,7 @@ func (o Options) writtenOutside(repos ...string) []string {
 		}
 	}
 	state := cmp.Or(o.StateDir, manifest.DefaultStateDir())
-	places := []string{state, manifest.ReceiptsDir(state)}
+	places := append(StoppedIn(state), state, manifest.ReceiptsDir(state))
 	for _, file := range files {
 		places = append(places, filepath.Dir(realFile(file)))
 	}
