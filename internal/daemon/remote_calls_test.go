@@ -877,6 +877,19 @@ func TestTheDataOfAnErrorOfALocalServer(t *testing.T) {
 	}
 }
 
+// A local server can end in the middle of a change. An agent that only reads that the server ended does it once more.
+func TestALocalServerThatEndsInACall(t *testing.T) {
+	d := startLocal(t, `*tools/call*) exit 3;;`)
+	got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`)
+	if !strings.Contains(got, "exit status 3") || !strings.Contains(got, "The request may have worked, so check before you repeat it") {
+		t.Errorf("the agent gets %s", got)
+	}
+	d = startLocal(t, `*initialize*) exit 3;;`)
+	if got := askAt(d, "s/postgres-local", "tools/call", `{"name":"write"}`); !strings.Contains(got, "exit status 3") || strings.Contains(got, "may have worked") {
+		t.Errorf("a server that did not start gets no request, but the agent gets %s", got)
+	}
+}
+
 // The agents of one folder share the process of a local server, and each hears of its own call only.
 func TestProgressOfALocalServer(t *testing.T) {
 	d := startLocal(t, `*tools/call*)

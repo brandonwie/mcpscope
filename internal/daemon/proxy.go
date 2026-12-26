@@ -369,6 +369,9 @@ func (d *Daemon) callLocal(ctx context.Context, u upstream, req rpcRequest) (jso
 	defer done()
 	reply, err := u.child.Call(ctx, stdio.Message{Method: req.Method, Params: params})
 	if err != nil {
+		if u.child.Started() {
+			err = lostAnswer{err}
+		}
 		if u.g.ctx.Err() == nil { // else its process had to end
 			d.failed(u.key.server, u.local, err, nil)
 		}

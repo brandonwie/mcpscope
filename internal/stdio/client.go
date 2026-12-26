@@ -239,6 +239,16 @@ func (c *Client) Hello(limit time.Duration) json.RawMessage {
 	}
 }
 
+// Started reports whether the command answered to "initialize", so that it gets the requests.
+func (c *Client) Started() bool {
+	select {
+	case <-c.ready:
+		return c.initErr == nil
+	default:
+		return false
+	}
+}
+
 // StartError waits for the first answer of the command. It says why there was none, also when no
 // request waited for it.
 func (c *Client) StartError() error {
