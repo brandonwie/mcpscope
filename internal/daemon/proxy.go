@@ -14,6 +14,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -702,11 +703,13 @@ func (d *Daemon) forwardUpstreamRPC(ctx context.Context, u upstream, req rpcRequ
 	}
 	raw, newSess, err := post()
 	if err != nil {
-		// If upstream session expired (404/400), re-initialize once and retry.
+		// If upstream session expired, re-initialize once and retry.
 		if errors.Is(err, errSessionExpired) {
 			d.changeServer(serverID, st, func() {
-				st.upstreamSession = ""
-				st.connected = false
+				if st.upstreamSession == sessID { // else another request has begun the next one already
+					st.upstreamSession = ""
+					st.connected = false
+				}
 			})
 			d.toolsChanged(serverID) // the server told the old session what changes, and not the next one
 			if ierr := d.ensureUpstreamSession(ctx, u); ierr != nil {
@@ -768,6 +771,45 @@ func signInMissing(srv manifest.ServerConfig, resp *http.Response) bool {
 
 var errSessionExpired = errors.New("upstream mcp session expired")
 
+// sessionGone finds the words with which servers say HTTP 400 for a session that they do not know any more. The standard has
+// HTTP 404 for that, but servers with an older kit say "Bad Request: No valid session ID provided" or "Bad Request: Server not
+// initialized" after each restart, and the service would never get out of that.
+var sessionGone = regexp.MustCompile(`(?i)\b(no|no valid|no active|no such|not a valid|invalid|unknown|missing|expired) (mcp[ -])?session\b` +
+	`|\bsession\b[^.]{0,60}\b(not found|not valid|invalid|unknown|missing|expired|required|terminated|no longer|does not exist)\b|\bserver not initialized\b`)
+
+// httpRefusal is the error of a request that a server did not take, or nil when it took it. With HTTP 400 most servers say what is
+// wrong like in any other error, and that is for the agent. The same request would get the same answer again.
+func httpRefusal(resp *http.Response, serverID, sessID string, keys []string) error {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	refusal := &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		if sessID != "" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			return errSessionExpired
+		}
+	case http.StatusBadGateway, http.StatusGatewayTimeout, 524: // A computer before the server had no answer. Cloudflare says 524
+		return lostAnswer{refusal}
+	case http.StatusBadRequest:
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var answer struct{ Error *rpcError }
+		var said *upstreamRPCError
+		if json.Unmarshal(text, &answer) == nil && answer.Error != nil && answer.Error.Code != 0 {
+			said = answer.Error.fromServer(keys)
+			text = []byte(said.Message)
+		}
+		if sessID != "" && sessionGone.Match(text) && (said == nil || !said.aboutTheRequest()) {
+			return errSessionExpired
+		}
+		if said != nil {
+			return said
+		}
+	}
+	return refusal
+}
+
 // statusError is an answer with an HTTP status that is no success.
 type statusError struct {
 	server string
@@ -800,6 +842,11 @@ func restOf(answer http.Header) time.Duration {
 type upstreamRPCError struct {
 	Code    int
 	Message string
+}
+
+// fromServer is the error of a server without the keys that it got.
+func (e *rpcError) fromServer(keys []string) *upstreamRPCError {
+	return &upstreamRPCError{Code: e.Code, Message: failure.Hide(e.Message, keys...)}
 }
 
 func (e *upstreamRPCError) Error() string {
@@ -914,12 +961,8 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return d.postUpstreamOnce(ctx, serverID, srv, sessID, proto, method, params, true)
 	}
-	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest) && sessID != "" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, "", errSessionExpired
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", &statusError{serverID, resp.StatusCode, restOf(resp.Header)}
+	if err := httpRefusal(resp, serverID, sessID, sentKeys(req, srv)); err != nil {
+		return nil, "", err
 	}
 	newSess := resp.Header.Get("Mcp-Session-Id")
 	sessID = cmp.Or(newSess, sessID)
@@ -928,7 +971,7 @@ func (d *Daemon) postUpstreamOnce(ctx context.Context, serverID string, srv mani
 		return nil, newSess, d.cutOff(ctx, serverID, srv, sessID, proto, rpcID, err)
 	}
 	if rpcResp.Error != nil {
-		return nil, newSess, &upstreamRPCError{Code: rpcResp.Error.Code, Message: failure.Hide(rpcResp.Error.Message, sentKeys(req, srv)...)}
+		return nil, newSess, rpcResp.Error.fromServer(sentKeys(req, srv))
 	}
 	return rpcResp.Result, newSess, nil
 }
@@ -977,13 +1020,14 @@ func (d *Daemon) postUpstreamNotification(ctx context.Context, serverID string, 
 		if err != nil {
 			return err
 		}
+		refusal := httpRefusal(resp, serverID, "", sentKeys(req, srv))
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if signInMissing(srv, resp) {
 			return &strangerRefused{resp.StatusCode}
 		}
 		if resp.StatusCode != http.StatusUnauthorized {
-			return nil
+			return refusal
 		}
 		if srv.EffectiveAuthTier() == "vaulted_header" {
 			return vaultRejected(serverID)

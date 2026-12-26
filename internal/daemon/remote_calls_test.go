@@ -155,6 +155,21 @@ func TestTheRevisionStandsInEachRequest(t *testing.T) {
 	}
 }
 
+// An agent that uses a server without MCPScope gives up when the server refuses this message, and so does the service. Else
+// the status calls a server connected that takes no request.
+func TestAServerThatRefusesTheEndOfTheGreeting(t *testing.T) {
+	d, _ := startWire(t, &wireServer{special: func(w http.ResponseWriter, msg message) bool {
+		if msg.Method != "notifications/initialized" {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}})
+	if err := d.warmUpstreamTools(t.Context(), "notion"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Errorf("the service connects with %v", err)
+	}
+}
+
 // gatewayChat is an agent that uses the servers of web-app through the gateway.
 func gatewayChat(t *testing.T, d *Daemon) *chat {
 	t.Helper()
@@ -334,6 +349,7 @@ func TestACallWhoseAnswerIsLost(t *testing.T) {
 		"a tool that only reads":       {"search", parked, false},
 		"the server refuses the call":  {"write", rpcAnswer(refuses), false},
 		"the server is overloaded now": {"write", httpAnswer(http.StatusServiceUnavailable), false},
+		"it took too long for a proxy": {"write", httpAnswer(http.StatusGatewayTimeout), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := &wireServer{}
@@ -406,5 +422,85 @@ func TestALateListWithPagesReachesTheAgent(t *testing.T) {
 				t.Errorf("the agent hears of the list %d times", n)
 			}
 		})
+	}
+}
+
+// Most answers with HTTP 400 are about the request, and the agent needs to know what is wrong with it. In another session the
+// server would not know the agent any more, and would say the same once more. Only when the server does not know the session, a
+// new one helps.
+func TestHTTP400IsAnAnswerOfTheServer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   int
+		body     string
+		calls    int
+		expected string
+	}{
+		"a wrong parameter":        {400, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Missing query"}}`, 1, `"error":{"code":-32602,"message":"Missing query"}`},
+		"another code":             {400, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Missing query"}}`, 1, `"error":{"code":-32000,"message":"Missing query"}`},
+		"no JSON":                  {400, `Missing query`, 1, "HTTP 400"},
+		"a parameter named so":     {400, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Missing session ID"}}`, 1, `"message":"Missing session ID"`},
+		"an older kit":             {400, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: No valid session ID provided"}}`, 2, `"found"`},
+		"a restart":                {400, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Server not initialized"}}`, 2, `"found"`},
+		"its own words":            {400, `Invalid or missing session ID`, 2, `"found"`},
+		"as the standard wants it": {404, `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Session not found"}}`, 2, `"found"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &wireServer{}
+			server.special = func(w http.ResponseWriter, msg message) bool {
+				if msg.Method != "tools/call" {
+					return false
+				}
+				if msg.session != "session-1" {
+					rpcAnswer(`"result":{"content":[{"type":"text","text":"found"}]}`)(w, msg.ID)
+					return true
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, strings.Replace(tc.body, "%s", string(msg.ID), 1))
+				return true
+			}
+			_, agent := startWire(t, server)
+			got := answerOf(t, agent.calling(t, "5", "tools/call", `{"name":"write"}`))
+			if !strings.Contains(got, tc.expected) {
+				t.Errorf("the agent gets %s", got)
+			}
+			agent.tools()
+			lists := server.heard("tools/list")
+			if calls, begins := len(server.heard("tools/call")), len(server.heard("initialize")); calls != tc.calls || begins != tc.calls || lists[len(lists)-1].session != fmt.Sprint("session-", tc.calls) {
+				t.Errorf("the server gets the call %d times and %d sessions, and then %s", calls, begins, lists[len(lists)-1].session)
+			}
+		})
+	}
+}
+
+// A server that begins again forgets the session in which many agents wait. One new session is enough for all of them, and the
+// second call must not end the one that the first call has begun.
+func TestCallsThatLoseTheirSessionTogether(t *testing.T) {
+	server := &wireServer{}
+	d, agent := startWire(t, server)
+	other := openChat(t, d, "web-app", "notion")
+	hang, held := hold(t)
+	server.answer(func(w http.ResponseWriter, msg message) bool {
+		if msg.Method != "tools/call" {
+			return false
+		}
+		if msg.session == "session-1" {
+			hang(w, msg.ID)
+		} else {
+			rpcAnswer(`"result":{"content":[{"type":"text","text":"found"}]}`)(w, msg.ID)
+		}
+		return true
+	})
+	first := agent.calling(t, "5", "tools/call", `{"name":"write"}`)
+	waiting := []chan<- func(http.ResponseWriter, json.RawMessage){only(t, held)}
+	second := other.calling(t, "5", "tools/call", `{"name":"write"}`)
+	waiting = append(waiting, only(t, held))
+	for i, answer := range []<-chan string{first, second} {
+		waiting[i] <- httpAnswer(http.StatusNotFound)
+		if got := answerOf(t, answer); !strings.Contains(got, `"found"`) {
+			t.Errorf("agent %d gets %s", i, got)
+		}
+	}
+	if n := len(server.heard("initialize")); n != 2 {
+		t.Errorf("the service begins %d sessions, want 2", n)
 	}
 }
