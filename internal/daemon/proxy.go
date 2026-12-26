@@ -801,7 +801,7 @@ func httpRefusal(resp *http.Response, serverID, sessID string, keys []string) er
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			return errSessionExpired
 		}
-	case http.StatusBadGateway, http.StatusGatewayTimeout, 524: // A computer before the server had no answer. Cloudflare says 524
+	case http.StatusBadGateway, http.StatusGatewayTimeout, 524: // Something in front of the server got no answer. Cloudflare says 524
 		return lostAnswer{refusal}
 	case http.StatusBadRequest:
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

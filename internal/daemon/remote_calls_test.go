@@ -29,12 +29,12 @@ type wireServer struct {
 	version   string                                        // that it speaks
 	picky     bool                                          // it refuses each request that does not name this version
 	abilities string                                        // in its answer to initialize
-	news      chan string                                   // for whoever listens
 	special   func(w http.ResponseWriter, msg message) bool // see answer
 
 	mu       sync.Mutex
 	got      []message
 	sessions int
+	news     map[string]chan string // by session, for whoever listens there
 }
 
 func (s *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,10 +57,11 @@ func (s *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rpcAnswer(`"result":{"protocolVersion":%q,"capabilities":{%s}}`, s.version, s.abilities)(w, msg.ID)
 	case r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "text/event-stream")
+		news := s.stream(msg.session)
 		for {
 			_ = http.NewResponseController(w).Flush()
 			select {
-			case event := <-s.news:
+			case event := <-news:
 				fmt.Fprintf(w, "data: %s\n\n", event)
 			case <-r.Context().Done():
 				return
@@ -92,9 +93,26 @@ func (s *wireServer) heard(method string) (all []message) {
 	return all
 }
 
+func (s *wireServer) stream(session string) chan string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.news[session] == nil {
+		s.news[session] = make(chan string)
+	}
+	return s.news[session]
+}
+
+// says sends news in the newest session. The stream of an older one can still be open.
+func (s *wireServer) says(event string) {
+	s.mu.Lock()
+	newest := fmt.Sprint("session-", s.sessions)
+	s.mu.Unlock()
+	s.stream(newest) <- event
+}
+
 // asks sends a ping on the stream for news, and waits for its answer.
 func (s *wireServer) asks(id string) message {
-	s.news <- fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"ping"}`, id)
+	s.says(fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"ping"}`, id))
 	return s.answerTo(fmt.Sprintf("%q", id))
 }
 
@@ -125,7 +143,7 @@ func startWire(t *testing.T, s *wireServer, change ...func(*manifest.Manifest)) 
 	if s.abilities == "" {
 		s.abilities = `"tools":{"listChanged":true}`
 	}
-	s.news = make(chan string)
+	s.news = map[string]chan string{}
 	server := httptest.NewServer(wantsSignIn(s))
 	t.Cleanup(server.Close)
 	m := webApp(notion(server.URL))
@@ -153,19 +171,24 @@ func TestTheRevisionStandsInEachRequest(t *testing.T) {
 	if got := agent.tools(); got != "search write" {
 		t.Errorf("the agent gets %q", got)
 	}
+	streams := func(want int) {
+		t.Helper()
+		waitFor(t, "a stream for news", func() bool {
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			got := 0
+			for _, msg := range server.got {
+				if msg.verb == http.MethodGet {
+					got++
+				}
+			}
+			return got == want
+		})
+	}
+	streams(1)
 	ask(d, "tools/call", `{"name":"write"}`) // in another session
 	noErr(t, d.warmUpstreamTools(t.Context(), "notion"))
-	waitFor(t, "two streams for news", func() bool {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		streams := 0
-		for _, msg := range server.got {
-			if msg.verb == http.MethodGet {
-				streams++
-			}
-		}
-		return streams == 2
-	})
+	streams(2)
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for _, msg := range server.got {
@@ -616,7 +639,7 @@ func TestProgressIsForTheAgentThatAsked(t *testing.T) {
 				fmt.Fprintf(w, "data: %s\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"first %s\",\"method\":\"ping\"}\n\n", news(1), call.Arguments.Who)
 				_ = http.NewResponseController(w).Flush()
 				server.answerTo(fmt.Sprintf(`"first %s"`, call.Arguments.Who)) // so the service has read all before it
-				server.news <- news(2)
+				server.says(news(2))
 				server.asks(call.Arguments.Who)
 				fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[],\"who\":%q}}\n\n", msg.ID, call.Arguments.Who)
 				return true
@@ -743,7 +766,7 @@ func TestAChangeOfPromptsOrResourcesReachesTheAgent(t *testing.T) {
 				version.Add(1)
 				list(`"version":0`)
 				if news {
-					server.news <- changed
+					server.says(changed)
 					server.asks("read") // so the service has read all before it
 				} else {
 					answerOf(t, agent.calling(t, "6", "tools/call", `{"name":"write"}`))
