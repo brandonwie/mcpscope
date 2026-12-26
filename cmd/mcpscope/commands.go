@@ -109,7 +109,7 @@ func everydayCommands() []command {
 		{
 			name: "logout", args: "<server>", setup: setupLogout,
 			summary: "Sign out of a remote server",
-			about:   `It also ends a sign-in still open in your browser. To revoke access at the provider, use your
+			about: `It also ends a sign-in still open in your browser. To revoke access at the provider, use your
 account there. To remove a stored key, use mcpscope vault clear-headers <server>.`,
 			example: "mcpscope logout notion",
 		},
@@ -166,8 +166,9 @@ to write to your own Claude Code settings instead. MCPScope skips other agents w
 		{
 			name: "remove-repo", args: "<repo>", aka: "disconnect", setup: setupRemoveRepo,
 			summary: "Disconnect a repository",
-			about: `Use the name from mcpscope status. With --clean, MCPScope removes its entries and puts back
-the servers it replaced. Without --clean, its entries stay but no longer work. A worktree that
+			about: `Use the repository name shown by mcpscope status.
+With --clean, MCPScope removes its entries and puts back the servers it replaced.
+Without --clean, its entries stay but no longer work. A worktree that
 returns to a connected repository gets that repository's servers. Check the report for files left
 behind. To undo the disconnect, use mcpscope restore with the backup ID it prints.`,
 			example: "mcpscope remove-repo web-app",

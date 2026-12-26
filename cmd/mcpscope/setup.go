@@ -199,7 +199,7 @@ func setupMigrateHome(fs *flag.FlagSet) action {
 		case r.DryRun:
 			say("Would copy or write %s. Do it with: mcpscope migrate-home\n", what)
 		default:
-			say("Copied or wrote %s. To restore those repository files: mcpscope restore %s\n", what, r.BackupID)
+			say("Moved to the new layout. Copied or wrote %s. To restore those repository files: mcpscope restore %s\n", what, r.BackupID)
 		}
 		for _, path := range r.Skipped {
 			say("  left alone: %s\n", tilde(path))
