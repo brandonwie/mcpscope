@@ -47,38 +47,46 @@ extension MCPScopeSmoke {
     }
 
     static func checkCancellation() async throws {
-        try await withFolder { folder in
-            let mark = folder.appendingPathComponent("mark").path
-            func isMarked() -> Bool { FileManager.default.fileExists(atPath: mark) }
-
-            // Reading stops with the view that asked.
-            let reader = try CLIRunner(binaryURL: script("sleep 3; touch '\(mark)'", in: folder))
-            let reading = Task { try await reader.status() }
-            try await Task.sleep(for: .milliseconds(100))
-            let begin = ContinuousClock.now
-            reading.cancel()
-            let answer = await reading.result
-            try expect(ContinuousClock.now - begin < .seconds(2), "an end soon after the cancellation")
-            if case let .failure(error) = answer { try expect(error is CancellationError, "a cancellation, not \(error)") }
-            try expect(!isMarked(), "a stopped script")
-
-            // So does a look at what a change would do.
-            for look in [{ _ = try await reader.adopt(repoPath: "/tmp/web-app", dryRun: true) }, { _ = try await reader.migrateHome(dryRun: true) }] {
-                let looking = Task { try await look() }
-                try await Task.sleep(for: .milliseconds(100))
+        // Wait for the command itself. A fixed delay could cancel before it
+        // started. Using exec leaves no second process holding the output pipes.
+        func checkRead(_ name: String, _ read: @escaping @Sendable (CLIRunner) async throws -> Void) async throws {
+            try await withFolder { folder in
+                let ready = folder.appendingPathComponent("ready")
+                let cli = try CLIRunner(binaryURL: script("echo $$ > '\(ready.path)'; exec /bin/sleep 10", in: folder))
+                func pid() -> Int32? {
+                    guard let text = try? String(contentsOf: ready, encoding: .utf8) else { return nil }
+                    return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                let reading = Task { try await read(cli) }
+                defer { reading.cancel() }
+                try await eventually("the start of \(name)") { pid() != nil }
+                guard let child = pid(), child > 1, kill(child, 0) == 0 else {
+                    throw Failure(description: "\(name) was not running before cancellation")
+                }
                 let begin = ContinuousClock.now
-                looking.cancel()
-                _ = await looking.result
-                try expect(ContinuousClock.now - begin < .seconds(2) && !isMarked(), "an end soon after the cancellation of a preview")
+                reading.cancel()
+                let answer = await reading.result
+                let elapsed = ContinuousClock.now - begin
+                guard case let .failure(error) = answer, error is CancellationError else {
+                    throw Failure(description: "\(name) did not report a cancellation: \(answer)")
+                }
+                try expect(elapsed < .seconds(2), "\(name) to stop within two seconds, took \(elapsed)")
+                try expect(kill(child, 0) == -1 && errno == ESRCH, "\(name) to leave no child process")
             }
+        }
+        try await checkRead("status") { _ = try await $0.status() }
+        try await checkRead("adopt preview") { _ = try await $0.adopt(repoPath: "/tmp/web-app", dryRun: true) }
+        try await checkRead("migration preview") { _ = try await $0.migrateHome(dryRun: true) }
 
-            // A change never stops halfway.
-            let writer = try CLIRunner(binaryURL: script("sleep 0.5; touch '\(mark)'", in: folder))
+        // A change never stops halfway.
+        try await withFolder { folder in
+            let ready = folder.appendingPathComponent("ready").path, mark = folder.appendingPathComponent("mark").path
+            let writer = try CLIRunner(binaryURL: script("touch '\(ready)'; sleep 0.5; touch '\(mark)'", in: folder))
             let changing = Task { try await writer.renderAll() }
-            try await Task.sleep(for: .milliseconds(100))
+            try await eventually("a write in progress") { FileManager.default.fileExists(atPath: ready) }
             changing.cancel()
             _ = await changing.result
-            try expect(isMarked(), "a finished change after a cancellation")
+            try expect(FileManager.default.fileExists(atPath: mark), "a finished change after a cancellation")
         }
     }
 

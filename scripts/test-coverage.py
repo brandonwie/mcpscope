@@ -313,15 +313,15 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="coverage-", dir=build))
     print("Coverage reports:", out, flush=True)
     with tempfile.TemporaryDirectory(prefix="ms-build-") as folder, isolated_home() as env:
-        if not args.go_only:
-            select_sdk(env)
-        with isolated_home() as tests:
-            profile, packages = go_tests(out, tests)
-            profiles = [profile]
+        # Check the desktop, toolchain and app first. A Mac failure should
+        # surface before the long interruption and rollback tests in Go.
         swift = None
         if not args.go_only:
+            select_sdk(env)
             swift = swift_tests(Path(folder), out, env)
-            profiles.append(out / "go-cli.out")
+        with isolated_home() as tests:
+            profile, packages = go_tests(out, tests)
+        profiles = [profile] if args.go_only else [profile, out / "go-cli.out"]
         report(out, profiles, packages, swift, args.base, args.require_above, env)
 
 
