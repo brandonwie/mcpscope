@@ -209,11 +209,8 @@ private extension CatalogServerRow {
 extension RepoServerRow {
     /// An absent switch disappears from the project when Global is turned off.
     var savedProjectLabel: String {
-        switch savedEnabled {
-        case true: return "Restores on"
-        case false: return "Restores off"
-        case nil: return "Leaves project list"
-        }
+        guard let savedEnabled else { return "Leaves project list" }
+        return savedEnabled ? "Restores on" : "Restores off"
     }
 
     func partialScope(in repo: RepoRow) -> String? {
