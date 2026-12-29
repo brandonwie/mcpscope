@@ -561,6 +561,28 @@ func TestImportB3SharedLauncher(t *testing.T) {
 	}
 }
 
+func TestB3LauncherNeedsACatalogRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const script = ".agent-ssot/bin/server"
+	// A shared installation outside the home must retain its absolute path.
+	shared := b3SharedDir("/opt/team/.agent-ssot/config/catalog.json")
+	if got := b3LaunchPath(shared, script); got != "/opt/team/.agent-ssot/bin/server" {
+		t.Errorf("path outside home: %q", got)
+	}
+	// A standalone export has no associated script directory. Do not guess one.
+	export := filepath.Join(t.TempDir(), "catalog.json")
+	if err := os.WriteFile(export, []byte(`{"servers":{"demo":{"transport":"stdio","command":"sh","args":[".agent-ssot/bin/server"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := ImportB3(export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(m.Servers["demo"].Args, " "); got != script {
+		t.Errorf("standalone export changed the argument: %q", got)
+	}
+}
+
 func TestImportB3LazyPostgresLauncher(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "b3.json")
 	if err := os.WriteFile(src, []byte(`{"servers":{

@@ -44,6 +44,20 @@ func TestShared(t *testing.T) {
 	git(root, "init", "-q", "new")
 	git(root, "init", "-q", "other")
 
+	// A worktree that has no checkout yet must not borrow the main index.
+	if hasIndex(at("empty")) || IndexState(at("empty")) != "" || !hasIndex(at("full")) {
+		t.Fatal("the presence of the index must be checked in the right worktree")
+	}
+	before := IndexState(at("full"))
+	write("another file", "full", "notes.txt")
+	git(at("full"), "add", "--", "notes.txt")
+	if after := IndexState(at("full")); before == "" || after == "" || after == before {
+		t.Fatal("staging a file must invalidate the worktree's index state")
+	}
+	if !hasIndex(root) || IndexState(root) != "" || len(IndexFiles(root)) != 0 {
+		t.Fatal("unknown Git state must not be mistaken for a checkout in progress")
+	}
+
 	for _, tc := range []struct {
 		name  string
 		dir   string

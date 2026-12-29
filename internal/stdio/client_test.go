@@ -135,3 +135,28 @@ func TestReadLineBoundary(t *testing.T) {
 		t.Fatalf("line after oversized: got %q (%v)", line, err)
 	}
 }
+
+// A local tool can write an answer in many chunks. The next request must
+// still get its own answer, even when the oversized one had nested IDs.
+func TestOversizedResponseKeepsItsIDAndDrainsTheLine(t *testing.T) {
+	for _, size := range []int{257, 2 * oversizeCap} {
+		for _, tc := range []struct{ before, after, want string }{
+			{`{"meta":{"ids":[{"id":7}]},"id":19,"result":"`, `"}`, "19"},
+			{`{"result":"`, `","id":"last"}`, `"last"`},
+			{`{"result":"`, `"}`, ""},
+		} {
+			answer := tc.before + strings.Repeat("x", 6*oversizeCap) + tc.after
+			r := bufio.NewReaderSize(strings.NewReader(answer+"\nnext\n"), size)
+			head, tail, err := readLine(r, 2*oversizeCap)
+			if !errors.Is(err, ErrTooLarge) || string(head) != answer[:oversizeCap] || string(tail) != answer[len(answer)-oversizeCap:] {
+				t.Fatalf("buffer %d: lost the ends of the answer (%d, %d), error %v", size, len(head), len(tail), err)
+			}
+			if id := extractResponseID(head, tail); id != tc.want {
+				t.Fatalf("buffer %d: matched ID %q, want %q", size, id, tc.want)
+			}
+			if next, _, err := readLine(r, 8); err != nil || string(next) != "next" {
+				t.Fatalf("buffer %d: next answer %q (%v)", size, next, err)
+			}
+		}
+	}
+}

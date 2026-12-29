@@ -246,7 +246,7 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	_ = manifest.Save(mPath, m)
 	if _, err := Adopt(AdoptOptions{
 		ManifestPath: mPath, StateDir: stateDir, RepoPath: repo, HomeDir: fakeHome,
-		Vendors: []string{"claude"}, Servers: []string{"notion"},
+		Vendors: []string{"agy", "claude"}, Servers: []string{"notion"},
 	}); err != nil {
 		t.Fatalf("Adopt clean repo: %v", err)
 	}
@@ -266,6 +266,43 @@ func TestVerifyEndToEndWithKillSwitchFalsification(t *testing.T) {
 	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed || !vrep.KillTest.RestoredEnabled {
 		t.Fatalf("expected VERIFIED with passing self-restoring kill test, got %+v", vrep)
 	}
+	t.Run("only an active global plugin blocks a healthy connection", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".gemini", "config")
+		plugin := filepath.Join(dir, "plugins", "notes-pack", "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(plugin), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw := `{"mcpServers":{"notion":{"serverUrl":"` + upstream.URL + `"}}}`
+		if err := os.WriteFile(plugin, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config := filepath.Join(dir, "config.json")
+		for _, enabled := range []bool{true, false, true} {
+			settings, err := json.Marshal(map[string]any{"plugins": map[string]any{"notes-pack": map[string]bool{"enabled": enabled}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(config, settings, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := Verify(t.Context(), VerifyOptions{ManifestPath: mPath, StateDir: stateDir, RepoRef: repo, Server: "notion", HomeDir: home})
+			if err != nil || report.LiveProbe == nil || report.LiveProbe.UpstreamToolCount != 1 {
+				t.Fatalf("expected one upstream tool regardless of the local settings: %+v, %v", report, err)
+			}
+			clash := slices.ContainsFunc(report.Conflicts, func(c audit.ShadowConflict) bool {
+				return c.Vendor == "agy" && c.Code == "global_direct_shadows_or_duplicates" && slices.Contains(report.Failures, c.Message)
+			})
+			if report.OK == enabled || clash != enabled || !strings.Contains(strings.Join(report.Warnings, " "), "opencode") {
+				t.Fatalf("plugin enabled=%t: %+v", enabled, report)
+			}
+			for path, want := range map[string]string{config: string(settings), plugin: raw} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Fatalf("plugin enabled=%t: verification changed %s: %v", enabled, path, err)
+				}
+			}
+		}
+	})
 	path := filepath.Join(repo, ".mcp.json")
 	raw, e := os.ReadFile(path)
 	if e != nil {
@@ -692,6 +729,12 @@ func TestAdoptRejectsReservedMCPScopeServerCollision(t *testing.T) {
 }
 
 func TestVerifyGatewayStdioWithWorktreeAndKillTest(t *testing.T) {
+	t.Run("repository files", func(t *testing.T) { verifyGatewayStdio(t, false) })
+	t.Run("Claude Code project settings", func(t *testing.T) { verifyGatewayStdio(t, true) })
+}
+
+func verifyGatewayStdio(t *testing.T, claudeSettings bool) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "mcp-verify-stdio-")
 	if err != nil {
 		t.Fatal(err)
@@ -710,11 +753,26 @@ func TestVerifyGatewayStdioWithWorktreeAndKillTest(t *testing.T) {
 	initGitRepo(t, repo)
 	repoReal, _ := filepath.EvalSymlinks(repo)
 
+	if claudeSettings {
+		// The shared file belongs to Git. The gateway belongs in the local settings.
+		if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "-C", repo, "add", ".mcp.json").CombinedOutput(); err != nil {
+			t.Fatalf("track the shared file: %v\n%s", err, out)
+		}
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+	}
+
+	// The shared script belongs to the imported checkout. It must run in the
+	// target repository, where the marker is, even when the catalog has spaces.
 	const script = `
+test -f project-marker || exit 1
 read -r init
 echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}'
 read -r initialized
-while read -r line; do
+for turn in 1 2 3 4 5 6 7 8; do
+  read -r line || break
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *tools/list*)
@@ -723,22 +781,42 @@ while read -r line; do
   esac
 done
 `
+	shared := filepath.Join(dir, "shared tools", ".agent-ssot")
+	source := filepath.Join(shared, "config", "repo-capability-manifest.json")
+	for path, data := range map[string]string{
+		filepath.Join(repo, "project-marker"): "",
+		filepath.Join(shared, "bin", "tools"): script,
+		source:                                `{"servers":{"gw-stdio":{"transport":"stdio","command":"sh","args":[".agent-ssot/bin/tools"]}}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.ImportB3(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := m.Servers["gw-stdio"]
+	if server.AllowDaemonStdio {
+		t.Fatal("an import must not approve a local command")
+	}
 	mPath := filepath.Join(dir, "manifest.json")
 	sockPath := filepath.Join(dir, "d.sock")
-	m := &manifest.Manifest{
-		SchemaVersion: 1,
-		Broker:        manifest.BrokerConfig{BaseURL: "http://127.0.0.1:8787", SocketPath: sockPath},
-		Servers: map[string]manifest.ServerConfig{
-			"gw-stdio": {Transport: "stdio", Command: "sh", Args: []string{"-c", script}, AllowDaemonStdio: true},
-		},
-		Repos: map[string]manifest.RepoConfig{
-			"repo": {
-				Path:    repoReal,
-				Vendors: []string{"claude", "codex", "agy"},
-				Servers: map[string]manifest.ServerToggle{"gw-stdio": {Enabled: true, Exposure: "gateway"}},
-			},
-		},
+	m.Broker = manifest.BrokerConfig{BaseURL: "http://127.0.0.1:0", SocketPath: sockPath}
+	m.Repos["repo"] = manifest.RepoConfig{
+		Path:                repoReal,
+		Vendors:             []string{"claude", "codex", "agy"},
+		ClaudeLocalFallback: claudeSettings,
+		Servers:             map[string]manifest.ServerToggle{"gw-stdio": {Enabled: true, Exposure: "gateway"}},
 	}
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "gateway exposure for stdio server requires allow_daemon_stdio") {
+		t.Fatalf("expected the gateway to require explicit permission, got %v", err)
+	}
+	server.AllowDaemonStdio = true
+	m.Servers["gw-stdio"] = server
 	if err := manifest.Save(mPath, m); err != nil {
 		t.Fatal(err)
 	}
@@ -772,8 +850,46 @@ done
 	if err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed {
+	if !vrep.OK || vrep.Verdict != "VERIFIED" || vrep.KillTest == nil || !vrep.KillTest.Passed ||
+		vrep.LiveProbe == nil || !vrep.LiveProbe.GatewayServerPresent || vrep.LiveProbe.UpstreamToolCount != 1 {
 		t.Fatalf("expected VERIFIED gateway stdio report, got %+v", vrep)
+	}
+	if k := vrep.KillTest; !k.RestoredEnabled || k.ToolsBeforeKill != 1 || k.ToolsWhileKilled != 0 || k.ToolsAfterRestore != 1 {
+		t.Fatalf("expected the gateway to lose and regain its one tool, got %+v", k)
+	}
+	if !claudeSettings {
+		return
+	}
+	if data, err := os.ReadFile(filepath.Join(repo, ".mcp.json")); err != nil || string(data) != "{}\n" {
+		t.Fatalf("the shared file changed: %v", err)
+	}
+	path := renderer.ClaudeConfigPath(dir)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Binding to the wrong checkout is a real failure even if the test of
+	// the server itself succeeds. Make each bad setting independently.
+	for _, tc := range []struct{ key, replacement, reason string }{
+		{`"X-MCPScope-Worktree"`, `"Missing-Worktree"`, staleEntry},
+		{`"Authorization"`, `"Missing-Authorization"`, staleEntry},
+		{`"mcpscope":`, `"gw-stdio":{"command":"old"},"mcpscope":`, "is still there"},
+	} {
+		edited := strings.Replace(string(saved), tc.key, tc.replacement, 1)
+		if edited == string(saved) {
+			t.Fatalf("missing %s in the project settings", tc.key)
+		}
+		if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := Verify(t.Context(), VerifyOptions{
+			ManifestPath: mPath, StateDir: dir, HomeDir: dir, RepoRef: "repo", Server: "gw-stdio",
+		})
+		if err != nil || report.OK || !slices.ContainsFunc(report.VendorChecks, func(c VendorConfigCheck) bool {
+			return c.Vendor == "claude" && c.ConfigPath == path && !c.OK && strings.Contains(c.Detail, tc.reason)
+		}) {
+			t.Fatalf("expected Claude Code to report %q, got %v, %v", tc.reason, report, err)
+		}
 	}
 }
 

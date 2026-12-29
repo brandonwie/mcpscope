@@ -116,6 +116,44 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// A broken settings file must not hide healthy candidates from the other agents.
+// Its contents can change the review, even when it still cannot be parsed.
+func TestReviewSkipsDamagedSettingsAndKeepsHealthyServers(t *testing.T) {
+	o := newOptions(t, map[string]string{
+		".claude.json":       `{"mcpServers":{"notes":{"type":"http","url":"https://notes.example/mcp"}}}`,
+		".codex/config.toml": "[mcp_servers.unfinished",
+		".cursor/mcp.json":   "",
+	}, nil)
+	large := filepath.Join(o.HomeDir, ".cursor", "mcp.json")
+	if err := os.Truncate(large, maxGlobalConfigBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(o.AppSupportDir, "Code", "User", "mcp.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() string {
+		t.Helper()
+		plan, err := Scan(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Candidates) != 1 || plan.Candidates[0].ID != "notes" || !plan.Candidates[0].Importable {
+			t.Fatalf("the valid server did not survive: %+v", plan.Candidates)
+		}
+		for _, reason := range []string{"has a mistake", "larger than 4 MB", "not a normal file"} {
+			if !strings.Contains(strings.Join(plan.Warnings, "\n"), reason) {
+				t.Fatalf("no warning for %q: %v", reason, plan.Warnings)
+			}
+		}
+		return plan.PlanSHA256
+	}
+	before := scan()
+	write(t, filepath.Join(o.HomeDir, ".codex", "config.toml"), "[mcp_servers.changed")
+	if before == scan() {
+		t.Fatal("a changed file that still cannot be read kept the old plan")
+	}
+}
+
 // A line without a reason looks broken, and a new name surprises people later.
 func TestEveryCandidateHasAReasonAndAFinalName(t *testing.T) {
 	o := newOptions(t, map[string]string{

@@ -71,6 +71,9 @@ func TestARollbackLooksAtTheResult(t *testing.T) {
 	web := s.newRepo("web-app")
 	claude := filepath.Join(web, ".mcp.json")
 	s.write(claude, `{"mcpServers": {`+postgresEntry+`}}`)
+	// This rollback restores the original permissions even when another
+	// program replaced the text. A private umask would skip that write.
+	s.must(os.Chmod(claude, 0o644))
 	err := s.failingLast(4, func() {}, func(int) {
 		s.write(claude, "{}\n") // another program writes it all the time
 	}, func() error {

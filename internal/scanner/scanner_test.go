@@ -29,6 +29,22 @@ func TestScanRefusesHomeWithoutAllowHome(t *testing.T) {
 	}
 }
 
+func TestScanWithMissingHomeAndUnusableRoots(t *testing.T) {
+	root := realTempDir(t)
+	t.Setenv("HOME", filepath.Join(root, "no-home"))
+	config := filepath.Join(root, ".mcp.json")
+	mustWrite(t, config, `{"mcpServers":{"local":{"command":"echo"}}}`)
+	for _, roots := range [][]string{nil, {config}, {filepath.Join(root, "gone")}} {
+		if _, err := ScanRoots(roots, Options{}); err == nil {
+			t.Errorf("accepted invalid roots %q", roots)
+		}
+	}
+	report, err := ScanRoots([]string{root}, Options{})
+	if err != nil || len(report.Configs) != 1 || report.Configs[0].ConfigPath != config || len(report.GlobalConfigs) != 0 {
+		t.Fatalf("a missing home should leave a project scan usable: %+v, %v", report, err)
+	}
+}
+
 func TestScanMultiVendorRedactionForeignAndCycles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()

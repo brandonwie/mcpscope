@@ -300,6 +300,68 @@ func TestTheCheckOfAListWithoutEnd(t *testing.T) {
 	}
 }
 
+// A healthy gateway can still have a broken upstream. Its own three tools
+// must never stand in for the tools of the server that the user asked about.
+func TestGatewayCheckExplainsWhichRequestFailed(t *testing.T) {
+	const (
+		hello = `{"result":{"serverInfo":{"name":"mcpscope"}}}`
+		tools = `{"result":{"tools":[{"name":"mcpscope_list"},{"name":"mcpscope_search_tools"},{"name":"mcpscope_call_tool"}]}}`
+		names = `{"result":{"structuredContent":{"servers":[{"server":"notes"}]}}}`
+	)
+	for _, tc := range []struct {
+		step, response, problem string
+		present                 bool
+	}{
+		{"initialize", "{", "decode initialize", false},
+		{"initialize", `{"error":{"message":"initialization failed"}}`, "initialization failed", false},
+		{"tools/list", "{", "decode tools/list", false},
+		{"tools/list", `{"result":{"tools":[{"name":"other"}]}}`, "unexpected gateway identity or tool list", false},
+		{"mcpscope_list", `{"result":{"isError":true}}`, "invalid mcpscope_list response", false},
+		{"mcpscope_search_tools", "{", "invalid mcpscope_search_tools response", true},
+		{"mcpscope_search_tools", `{"error":{"message":"search failed"}}`, "search failed", true},
+		{"mcpscope_search_tools", `{"result":{"isError":true}}`, "mcpscope_search_tools returned error", true},
+		{"mcpscope_search_tools", `{"result":{"isError":true,"content":[{"text":"command exited"}]}}`, "command exited", true},
+	} {
+		t.Run(tc.problem, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Method string
+					Params struct{ Name string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				step := req.Method
+				if step == "tools/call" {
+					step = req.Params.Name
+				}
+				if step == tc.step {
+					fmt.Fprint(w, tc.response)
+					return
+				}
+				switch step {
+				case "initialize":
+					fmt.Fprint(w, hello)
+				case "notifications/initialized":
+					w.WriteHeader(http.StatusAccepted)
+				case "tools/list":
+					fmt.Fprint(w, tools)
+				case "mcpscope_list":
+					fmt.Fprint(w, names)
+				default:
+					t.Errorf("unexpected request %q", step)
+				}
+			}))
+			defer server.Close()
+			got := ProbeGatewayMCP(t.Context(), server.URL, "", "notes")
+			if !strings.Contains(got.Error, tc.problem) || got.GatewayServerPresent != tc.present || got.UpstreamToolCount != 0 {
+				t.Errorf("expected %q with no upstream tools, got %+v", tc.problem, got)
+			}
+		})
+	}
+}
+
 // The check stopped after 4 MB, while the service passes on 16 MB and agents read them. It also left out a tool with the
 // name of one that mcpproxy-go had, so a server with only that one had none.
 func TestTheCheckCountsWhatAnAgentGets(t *testing.T) {

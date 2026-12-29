@@ -44,6 +44,16 @@ func TestLocate(t *testing.T) {
 	write(at("web-app", "vendor", "lib", ".git"), "gitdir: ../../.git/modules/lib\n")
 	write(at("web-app", ".git", "modules", "lib", "HEAD"), "ref: refs/heads/main\n")
 	write(at("web-app", ".git", "modules", "lib", "config"), "[core]\n\tworktree = ../../../vendor/lib\n")
+	// An independent repository nested inside a submodule is subject to
+	// both enclosing indexes, including the relative gitdir of the module.
+	write(at("web-app", "vendor", "lib", "nested", ".git", "HEAD"), "ref: refs/heads/main\n")
+	outer := Enclosing(at("web-app", "vendor", "lib", "nested"))
+	if len(outer) != 2 || outer[0].Top != at("web-app", "vendor", "lib") || outer[1].Top != at("web-app") {
+		t.Fatalf("expected submodule then parent, got %+v", outer)
+	}
+	if got := Enclosing(at("web-app")); len(got) != 0 {
+		t.Fatalf("unexpected repository around the main checkout: %+v", got)
+	}
 	git(root, "clone", "-q", "--bare", at("web-app"), at("bare", ".git"))
 	git(at("bare"), "worktree", "add", "-q", at("bare", "main-copy"), "fix")
 	// The computer went down while it wrote the file with the way to the shared folder.

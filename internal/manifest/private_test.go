@@ -29,6 +29,8 @@ func TestTheFoldersOfMCPScopeArePrivate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Set the parents explicitly too. MkdirAll applies the caller's umask to them.
+	folders(0o755, "home", "dotfiles/mcpscope")
 	folders(0o755, "home/.mcpscope", "home/.mcpscope/run", "home/.mcpscope/state", "home/.mcpscope/own", "disk/backups", "home/run", "dotfiles/mcpscope/run")
 	folders(0o775, "home/.mcpscope/vault")
 	folders(0o555, "home/.mcpscope/logs")
