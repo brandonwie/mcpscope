@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,7 +18,7 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
 
     def profile(self, name, body):
         path = self.root / name
@@ -47,6 +48,32 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(rows, {("macos/Sources/MCPScopeApp/main.swift", 4): True,
                                 ("macos/Sources/MCPScopeApp/main.swift", 5): False})
         self.assertEqual(missing, {other})
+
+    def test_apple_python_can_supply_the_default_sdk_in_the_environment(self):
+        current, older = self.root / "MacOSX27.sdk", self.root / "MacOSX26.sdk"
+        alias = self.root / "MacOSX.sdk"
+        current.mkdir()
+        older.mkdir()
+        alias.symlink_to(current)
+        select = coverage["select_sdk"]
+        tried = []
+
+        def default(*args, env, capture):
+            self.assertNotIn("SDKROOT", env)
+            return str(alias)
+
+        def probe(command, env, **kwargs):
+            sdk = Path(env["SDKROOT"])
+            tried.append(sdk)
+            return subprocess.CompletedProcess(command, int(sdk != older))
+
+        with patch.dict(select.__globals__, run=default), patch.object(subprocess, "run", probe), redirect_stdout(io.StringIO()):
+            env = {"SDKROOT": str(alias)}
+            select(env)
+            self.assertEqual(tried, [current, older])
+            self.assertEqual(env["SDKROOT"], str(older))
+            select(env)
+            self.assertEqual(tried, [current, older], "a specific older SDK should stay selected")
 
     def test_one_changed_line_counts_the_whole_go_block_once(self):
         rows = [("a.go", 1, 6, 3, True), ("a.go", 7, 7, 1, False), ("b.go", 4, 9, 9, True)]

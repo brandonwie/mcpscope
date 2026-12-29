@@ -100,9 +100,13 @@ def go_blocks(profiles, combined):
 def select_sdk(env):
     # As in build-app.sh, try the default first. A CLT-only installation may
     # have a newer SDK that requires a SwiftUI compiler plug-in from Xcode.
-    if env.get("SDKROOT"):
+    # /usr/bin/python3 can itself set SDKROOT to the default SDK. Only a
+    # different SDK is an explicit selection that should skip the fallback.
+    system = env.copy()
+    requested = system.pop("SDKROOT", None)
+    default = Path(run("xcrun", "--show-sdk-path", env=system, capture=True)).resolve()
+    if requested and Path(requested).resolve() != default:
         return
-    default = Path(run("xcrun", "--show-sdk-path", env=env, capture=True)).resolve()
     others = sorted(default.parent.glob("MacOSX[0-9]*.sdk"),
                     key=lambda path: tuple(map(int, re.findall(r"\d+", path.name))), reverse=True)
     probe = 'import SwiftUI\nstruct Probe: View { @State var on = false; var body: some View { Toggle("", isOn: $on) } }'
@@ -117,7 +121,6 @@ def select_sdk(env):
 
 
 def swift_tests(work, out, env):
-    select_sdk(env)
     binary = work / "mcpscope"
     counters = work / "counters"
     counters.mkdir()
@@ -309,17 +312,17 @@ def main():
     build.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="coverage-", dir=build))
     print("Coverage reports:", out, flush=True)
-    with tempfile.TemporaryDirectory(prefix="ms-build-") as folder:
-        with isolated_home() as env:
-            profile, packages = go_tests(out, env)
+    with tempfile.TemporaryDirectory(prefix="ms-build-") as folder, isolated_home() as env:
+        if not args.go_only:
+            select_sdk(env)
+        with isolated_home() as tests:
+            profile, packages = go_tests(out, tests)
             profiles = [profile]
         swift = None
         if not args.go_only:
-            with isolated_home() as env:
-                swift = swift_tests(Path(folder), out, env)
+            swift = swift_tests(Path(folder), out, env)
             profiles.append(out / "go-cli.out")
-        with isolated_home() as env:
-            report(out, profiles, packages, swift, args.base, args.require_above, env)
+        report(out, profiles, packages, swift, args.base, args.require_above, env)
 
 
 if __name__ == "__main__":
