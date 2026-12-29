@@ -261,6 +261,6 @@ restart. Check permission warnings with `mcpscope doctor` in a normal terminal a
 - [Security](SECURITY.md): what MCPScope stores, opens, runs and changes, and how to report a problem.
 - [Architecture](docs/ARCHITECTURE.md): how the parts work together.
 - [Changes](CHANGELOG.md): what is different from version 0.3.
-- Work on the code: `go test -timeout 30m ./...` runs the tests, and `bash scripts/build-app.sh` builds the app without
-  an install.
+- [Testing and coverage](docs/TESTING.md) explains how to run the Go tests, Mac checks and end-to-end checks in
+  temporary homes. `bash scripts/build-app.sh` builds the app without installing it.
 - [MIT license](LICENSE)
