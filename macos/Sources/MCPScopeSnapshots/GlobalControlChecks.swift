@@ -44,6 +44,7 @@ func checkGlobalControls(in window: NSWindow, scene: String, store: AppStore) as
         let minimum: CGSize
         if id.hasPrefix("global.switch.") { minimum = CGSize(width: 92, height: 40) }
         else if id.hasPrefix("global.agent.") { minimum = CGSize(width: 92, height: 38) }
+        else if id == "global.confirm" { minimum = CGSize(width: 92, height: 36) }
         else { minimum = CGSize(width: 24, height: 20) }
         guard size.width >= minimum.width && size.height >= minimum.height else {
             throw SceneFailure("small or hidden \(id) control: \(size)")

@@ -585,7 +585,7 @@ package struct GlobalReviewSheet: View {
                 .keyboardShortcut(.cancelAction).disabled(isApplying)
                 .accessibilityIdentifier("global.cancel")
             Button(confirmButtonTitle, action: apply)
-                .buttonStyle(.borderedProminent).tint(Theme.brand)
+                .buttonStyle(ReviewActionStyle())
                 .keyboardShortcut(staleNotice == nil && !replaceApproved ? .defaultAction : nil)
                 .disabled(!canApply)
                 .accessibilityIdentifier("global.confirm")
@@ -713,6 +713,39 @@ package struct GlobalReviewSheet: View {
     }
 }
 
+/// AppKit can draw disabled text over the same dark accent as an enabled
+/// button. Give unavailable actions a neutral surface and a dashed outline.
+private struct ReviewActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+        configuration.label
+            .font(.body.weight(.semibold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .foregroundStyle(enabled ? AnyShapeStyle(.white) : AnyShapeStyle(.detail))
+            .background {
+                if enabled {
+                    shape.fill(Theme.brand)
+                    if configuration.isPressed { shape.fill(.black.opacity(0.16)) }
+                } else {
+                    shape.fill(Color.primary.opacity(0.055))
+                    shape.strokeBorder(.cardBorder, style: StrokeStyle(lineWidth: contrast == .increased ? 1.5 : 1, dash: [4, 3]))
+                }
+            }
+            .contentShape(shape)
+    }
+}
+
+/// The lock and the word “Unavailable” convey state without fading the text.
+private struct AgentChoiceStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 /// Wide, easy-to-click agent toggle row inside the Global review sheet.
 private struct AgentToggleRow: View {
     let agent: String
@@ -728,7 +761,7 @@ private struct AgentToggleRow: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 10) {
-                Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                Image(systemName: !isAllowed ? "lock.fill" : isOn ? "checkmark.square.fill" : "square")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isOn ? AnyShapeStyle(.brandInk) : AnyShapeStyle(.detail))
                     .accessibilityHidden(true)
@@ -761,7 +794,7 @@ private struct AgentToggleRow: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AgentChoiceStyle())
         .disabled(isDisabled)
         .onHover { isHovered = $0 }
         .accessibilityIdentifier("global.agent.\(agent)")
