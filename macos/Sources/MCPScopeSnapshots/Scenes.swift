@@ -23,7 +23,7 @@ struct Scene {
     /// Other made-up data than that of the mood.
     var sample: @MainActor (Sample.Mood) -> any Backend = { Sample($0) }
     /// What the user does in the open window.
-    var act: @MainActor (AppStore, NSWindow) async -> Void = { _, _ in }
+    var act: @MainActor (AppStore, NSWindow) async throws -> Void = { _, _ in }
     /// Changes the made-up data for this picture.
     var setUp: @MainActor (Sample) -> Void = { _ in }
 
@@ -67,16 +67,10 @@ struct Scene {
         Scene(name: "window-activity", surface: .window(.activity()), mood: .attention),
         Scene(name: "window-activity-linear", surface: .window(.activity("linear")), mood: .attention),
         Scene(name: "window-activity-selected", surface: .window(.activity()), mood: .fine, sample: { _ in TroubledSample() }, act: { store, window in
-            window.table?.selectRowIndexes([1], byExtendingSelection: false)
-            try? await Task.sleep(for: .seconds(0.3))
-            await store.loadActivity().value
-            try? await Task.sleep(for: .seconds(0.3))
+            try await refreshActivity(in: window, store: store, selecting: true)
         }),
         Scene(name: "window-activity-scrolled", surface: .window(.activity()), mood: .fine, sample: { _ in TroubledSample() }, act: { store, window in
-            window.table?.scrollRowToVisible(34)
-            try? await Task.sleep(for: .seconds(0.3))
-            await store.loadActivity().value
-            try? await Task.sleep(for: .seconds(0.3))
+            try await refreshActivity(in: window, store: store, selecting: false)
         }),
         Scene(name: "window-activity-empty", surface: .window(.activity()), mood: .empty),
         Scene(name: "window-activity-damaged", surface: .window(.activity()), mood: .fine, sample: { _ in damaged() }),
@@ -223,7 +217,7 @@ struct Scene {
 /// No command works, so there is no state at all.
 private final class Unreadable: PartialBackend {}
 
-private extension NSWindow {
+extension NSWindow {
     /// The table of the page, which has more columns than the sidebar.
     var table: NSTableView? {
         func tables(_ view: NSView) -> [NSTableView] { (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables) }

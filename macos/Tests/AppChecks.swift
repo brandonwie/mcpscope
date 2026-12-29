@@ -2,8 +2,8 @@ import AppKit
 import MCPScopeCore
 import MCPScopeUI
 
-/// Checks the AppKit side of the app without showing anything: no window comes to the front, no icon goes into the menu bar, and
-/// the store answers from memory. Compile it together with the sources of MCPScopeApp except `main.swift`.
+/// Checks the AppKit controllers with hidden windows and in-memory fixtures.
+/// The background launch uses a hidden icon and a test service in its own empty state folder.
 @main
 @MainActor
 struct AppChecks {
@@ -19,6 +19,9 @@ struct AppChecks {
             ("the place of a hidden icon", checkHiddenIcon),
             ("the names of the windows", checkSurfaceNames),
             ("the life of a window", checkWindowLife),
+            ("the main and settings windows", checkWindows),
+            ("quitting without a window", checkQuietExit),
+            ("a missing command line tool", checkUnavailableBackend),
             ("the background of the panel", checkPanelSurface),
             ("the edited fields", checkEditedFields),
             ("the closing rules", checkClosingRules),
@@ -28,13 +31,16 @@ struct AppChecks {
             ("Find", checkFind),
             ("Undo", checkUndo),
             ("the service of somebody else", checkForeignService),
+            ("the app's own service", checkOwnedService),
         ]
         var failures = 0
         for check in checks {
             (app.fixedKeyWindow, app.fixedWindows) = (nil, nil)
             do {
                 try await check.run(app)
-                try expect(app.windows.allSatisfy { !$0.isVisible }, "no window on the screen")
+                // AppKit keeps a zero-height status bar window even for a hidden icon.
+                let visible = app.windows.filter { $0.isVisible && (!$0.frame.isEmpty || $0.surface != nil) }
+                try expect(visible.isEmpty, "no visible windows, found \(visible.map { "\(type(of: $0)) \($0.frame)" })")
                 print("AppChecks: ok: \(check.name)")
             } catch {
                 failures += 1
@@ -126,6 +132,83 @@ struct AppChecks {
         let second = controller.open()
         try expect(second !== first && made == 2, "the next opening makes a new window")
         second.close()
+    }
+
+    static func checkWindows(_ app: CheckApplication) throws {
+        let store = makeStore(RecordingHost())
+        defer { store.stop() }
+        let main = NSWindow.main(store: store), settings = NSWindow.settings(store: store, loginItem: MemoryLoginItem())
+        defer {
+            // Each controller closes its own window in the app.
+            for window in [main, settings] {
+                window.isReleasedWhenClosed = false
+                window.setFrameAutosaveName("")
+                window.close()
+            }
+        }
+        // SwiftUI can already have replaced the initial app title with the navigation title.
+        try expect(["MCPScope", store.section.title].contains(main.title) && settings.title == "MCPScope Settings",
+                   "main and settings titles, got \(main.title) and \(settings.title)")
+        try expect(main.frameAutosaveName == "MCPScopeMain" && settings.frameAutosaveName == "MCPScopeSettings",
+                   "the two windows remember different positions")
+        try expect(main.styleMask.contains([.miniaturizable, .resizable]) && main.collectionBehavior.contains(.fullScreenPrimary),
+                   "the main window can be resized, minimized and used full screen")
+        try expect(!settings.styleMask.contains(.resizable) && !settings.collectionBehavior.contains(.fullScreenPrimary),
+                   "settings use the size of the form")
+        for window in [main, settings] {
+            try expect(window.contentViewController != nil && !window.frame.isEmpty && !window.isVisible,
+                       "a hidden window with content before its first presentation")
+        }
+    }
+
+    static func checkQuietExit(_ app: CheckApplication) async throws {
+        let delegate = AppDelegate()
+        try expect(delegate.applicationSupportsSecureRestorableState(app), "only secure restoration is supported")
+        try expect(!delegate.hasOpenSheet && !LoginItem.startsAppNow, "there is no sheet or login event")
+        let choice = await delegate.chooseFolder(title: "Test", message: "Test")
+        try expect(choice == nil, "no folder picker before opening a window")
+        delegate.application(app, open: [])
+        try expect(delegate.applicationShouldTerminate(app) == .terminateNow, "an idle app can quit immediately")
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: app))
+    }
+
+    /// When the executable is missing, reading and changing settings must report the
+    /// original cause. An empty successful result would look like a fresh installation.
+    static func checkUnavailableBackend(_ app: CheckApplication) async throws {
+        let backend: any Backend = UnavailableBackend(CLIRunnerError.binaryNotFound)
+        var stream = backend.events().makeAsyncIterator()
+        try expect(await stream.next() == .unsupported, "unsupported events when the tool is missing")
+        try expect(await stream.next() == nil, "the event stream ends without retrying")
+        func refuses<T>(_ operation: () async throws -> T, line: UInt = #line) async throws {
+            do {
+                _ = try await operation()
+                throw CheckFailure(description: "line \(line): expected an unavailable command")
+            } catch CLIRunnerError.binaryNotFound {}
+        }
+        try await refuses { try await backend.status() }
+        try await refuses { try await backend.doctor() }
+        try await refuses { try await backend.syncBroker() }
+        try await refuses { try await backend.toggle(repo: "web", server: "notes", enabled: true, exposure: "gateway", approveStdio: false) }
+        try await refuses { try await backend.verify(repo: "web", server: "notes", killTest: true) }
+        try await refuses { try await backend.loginBroker(server: "notes") }
+        try await refuses { try await backend.logoutBroker(server: "notes") }
+        try await refuses { try await backend.setTier2Cache(enabled: true) }
+        try await refuses { try await backend.renderAll() }
+        try await refuses { try await backend.render(repo: "web") }
+        try await refuses { try await backend.restore(backupID: "example") }
+        try await refuses { try await backend.deleteBackups(ids: ["example"], accepting: [:]) }
+        try await refuses { try await backend.takeOff(server: "notes", repo: "web") }
+        try await refuses { try await backend.removeRepo(slug: "web", clean: true) }
+        try await refuses { try await backend.removeServer(name: "notes") }
+        try await refuses { try await backend.setAgents(repo: "web", agents: ["codex"]) }
+        try await refuses { try await backend.disallow(server: "notes") }
+        try await refuses { try await backend.removeKeys(of: "notes") }
+        try await refuses { try await backend.migrateHome(dryRun: true) }
+        try await refuses { try await backend.installCLILink() }
+        try await refuses { try await backend.uninstallCLILink() }
+        try await refuses { try await backend.installService() }
+        try await refuses { try await backend.restartService() }
+        try await refuses { try await backend.uninstallService() }
     }
 
     static func checkPanelSurface(_ app: CheckApplication) throws {
@@ -346,6 +429,88 @@ struct AppChecks {
         throw CheckFailure(description: "expected: the app does not take the place of the service of somebody else")
     }
 
+    /// Start a real child against an empty catalog and an ephemeral loopback port. Its identity
+    /// distinguishes a repeated start from a restart. Never use an installed copy of the CLI.
+    static func checkOwnedService(_ app: CheckApplication) async throws {
+        let fm = FileManager.default, env = ProcessInfo.processInfo.environment
+        let binary = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("mcpscope")
+        guard env["MCPSCOPE_TEST_CLI"] == binary.path, fm.isExecutableFile(atPath: binary.path),
+              env["MCPSCOPE_BIN"] == "/usr/bin/false", let home = env["HOME"], home == env["CFFIXED_USER_HOME"],
+              URL(fileURLWithPath: home).resolvingSymlinksInPath() == fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath() else {
+            throw CheckFailure(description: "expected the isolated home and the test CLI supplied by the coverage runner")
+        }
+        let state = URL(fileURLWithPath: home).appendingPathComponent("child")
+        try fm.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let manifest = state.appendingPathComponent("manifest.json")
+        let overrides = ["MCPSCOPE_BIN": binary.path, "MCPSCOPE_STATE_DIR": state.path,
+                         "MCPSCOPE_HOME": state.path, "MCPSCOPE_MANIFEST": manifest.path]
+        for (key, value) in overrides { setenv(key, value, 1) }
+        defer {
+            for key in overrides.keys {
+                if let value = env[key] { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        let manager = BundledDaemonManager(), runner = try CLIRunner(binaryURL: binary, manifestPath: manifest.path)
+        defer { manager.stopIfOwned() }
+        try expect(!manager.supportsLaunchAgent && CLIRunner.locateBinary()?.path == binary.path, "an isolated child process")
+        try Data("{".utf8).write(to: manifest)
+        await manager.ensureRunning()
+        try expect(!manager.ownsService && manager.whyItEnded?.isEmpty == false, "a bad manifest explains why the child exited")
+        let catalog = #"{"schema_version":1,"broker":{"base_url":"http://127.0.0.1:0"},"servers":{},"repos":{}}"#
+        try Data(catalog.utf8).write(to: manifest)
+        await manager.ensureRunning(afterUninstall: true)
+        try expect(manager.ownsService && manager.whyItEnded == nil, "a successful retry clears the previous error")
+        let first = try await runner.status()
+        try expect(first.brokerReachable && first.instanceID?.isEmpty == false && first.catalog.isEmpty,
+                   "the new service answers with an empty catalog")
+        await manager.ensureRunning()
+        let again = try await runner.status()
+        try expect(again.instanceID == first.instanceID, "a second start leaves the same service running")
+        try await checkBackgroundLaunch(app, runner: runner, instance: first.instanceID)
+        let synced = try await runner.syncBroker()
+        try expect(synced.created.isEmpty && synced.skipped.isEmpty && (synced.errors ?? []).isEmpty, "an empty sync")
+        for enabled in [true, false] {
+            let stats = try await runner.setTier2Cache(enabled: enabled)
+            try expect(stats.tier2Enabled == enabled, "the service stores the requested cache mode")
+        }
+        let cleared = try await runner.clearCache()
+        try expect(cleared.cleared == 0, "nothing to clear on an idle service")
+        let warning = await manager.restartAfterMigration(using: runner)
+        let restarted = try await runner.status()
+        try expect(warning == nil && manager.ownsService && restarted.brokerReachable && restarted.instanceID != first.instanceID,
+                   "migration starts a different service on the same socket")
+        try await manager.stopForHandoff()
+        let offline = try await runner.status()
+        try expect(!manager.ownsService && !offline.brokerReachable, "a handoff releases the child's socket")
+    }
+
+    /// A second copy in background mode should install its menus, open no
+    /// windows, and leave the service of the first copy alone when it quits.
+    private static func checkBackgroundLaunch(_ app: CheckApplication, runner: CLIRunner, instance: String?) async throws {
+        let defaults = UserDefaults.standard, domain = UserDefaults.argumentDomain
+        let previous = defaults.volatileDomain(forName: domain)
+        var options = previous
+        options[AppPreferences.Key.showsMenuBarIcon] = false
+        defaults.setVolatileDomain(options, forName: domain)
+        defer { defaults.setVolatileDomain(previous, forName: domain) }
+        try expect(CommandLine.arguments.contains("--background") && !AppPreferences().showsMenuBarIcon,
+                   "the controller check must run in the background with its icon hidden")
+        let before = app.mainMenu, delegate = AppDelegate()
+        delegate.applicationWillFinishLaunching(Notification(name: NSApplication.willFinishLaunchingNotification, object: app))
+        try expect(app.mainMenu !== before && app.mainMenu?.items.first?.submenu?.title == "MCPScope",
+                   "a fresh app menu before the service answers")
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification, object: app))
+        await nextTurn()
+        let active = try await runner.status()
+        try expect(active.brokerReachable && active.instanceID == instance, "the second copy uses the running service")
+        try expect(!delegate.hasOpenSheet && !app.windows.contains { $0.surface != nil && $0.isVisible },
+                   "a background launch has no visible surface")
+        try expect(delegate.applicationShouldTerminate(app) == .terminateNow, "no changes to finish at a background launch")
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: app))
+        let after = try await runner.status()
+        try expect(after.brokerReachable && after.instanceID == instance, "quitting the second copy leaves the first service alone")
+    }
+
     private static func listen(at path: String) throws -> Int32 {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -501,6 +666,12 @@ final class RecordingHost: AppHost {
     func quit() { calls.append("quit") }
     func open(_ page: URL) { calls.append(page.absoluteString) }
     func chooseFolder(title: String, message: String) async -> URL? { nil }
+}
+
+@MainActor
+final class MemoryLoginItem: LoginItemManaging {
+    var isEnabled = false
+    func setEnabled(_ on: Bool) throws { isEnabled = on }
 }
 
 /// Can only pause and resume a server. Every other command is unavailable.

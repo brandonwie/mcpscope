@@ -215,7 +215,7 @@ extension Scene {
 
 extension NSWindow {
     /// The list of the page. The sidebar has fewer rows.
-    fileprivate var longestTable: NSTableView? {
+    var longestTable: NSTableView? {
         func tables(_ view: NSView) -> [NSTableView] { (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables) }
         return (contentView?.superview ?? contentView).flatMap { tables($0).max { $0.numberOfRows < $1.numberOfRows } }
     }

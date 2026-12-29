@@ -2,7 +2,7 @@ import AppKit
 import MCPScopeUI
 import SwiftUI
 
-// mcpscope-snapshots <folder> [--inactive] [--contrast] [--size 900x560] [name...]
+// mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [name...]
 //
 // Writes a picture of every scene, or of those whose names start with one of the given names, in dark and
 // light mode. The windows are real, so that materials and controls look as they do on a Mac. They open
@@ -10,6 +10,8 @@ import SwiftUI
 //
 // --inactive draws the window as it looks behind another app, --contrast with Increase Contrast, and --size
 // gives the main window another size.
+// --check runs the scenes with invisible windows, checks the controls and
+// writes no pictures. It needs a Mac desktop but no screen recording access.
 
 /// Draws like the window that has the keyboard, although it never gets it.
 private final class ActiveLookingPanel: NSPanel {
@@ -111,18 +113,32 @@ private let endless: AppStore.Timing = {
 @MainActor
 private func render(to folder: String, _ options: Options) async -> [String] {
     let scenes = Scene.all.filter { scene in options.names.isEmpty || options.names.contains { scene.name.hasPrefix($0) } }
+    if folder == "--check" {
+        guard !scenes.isEmpty else { return ["no scenes matched the given names"] }
+        guard Set(scenes.map(\.name)).count == scenes.count else { return ["duplicate scene names"] }
+    }
     // In groups: with the windows of all scenes open at once, this needs several gigabytes, and a small computer never ends.
     var missing: [String] = []
     for start in stride(from: 0, to: scenes.count, by: 12) {
         missing += await render(Array(scenes[start ..< min(start + 12, scenes.count)]), to: folder, options)
+    }
+    if folder == "--check", missing.isEmpty {
+        print("Checked \(scenes.count) scenes in \(options.looks.count) appearances.")
     }
     return missing
 }
 
 @MainActor
 private func render(_ scenes: [Scene], to folder: String, _ options: Options) async -> [String] {
-    var ready: [(NSWindow, String, AppStore)] = []
-    var acts: [@MainActor () async -> Void] = []
+    var ready: [(window: NSWindow, scene: Scene, name: String, store: AppStore)] = []
+    var missing: [String] = []
+    defer {
+        for (window, _, _, store) in ready {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            window.close()
+            store.stop()
+        }
+    }
     for scene in scenes {
         for (mode, appearance) in options.looks {
             let backend = scene.sample(scene.mood)
@@ -134,20 +150,41 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
             await scene.prepare(store)
             let window = window(for: scene, store: store, options)
             window.appearance = NSAppearance(named: appearance)
+            if folder == "--check" {
+                window.alphaValue = 0
+                window.ignoresMouseEvents = true
+            }
             if let screen = NSScreen.main?.frame {
                 window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
             }
             window.orderBack(nil)
-            ready.append((window, "\(scene.name)-\(mode)", store))
-            acts.append { await scene.act(store, window) }
+            ready.append((window, scene, "\(scene.name)-\(mode)", store))
         }
     }
     // One wait for all windows: lists and materials need a moment to draw.
     try? await Task.sleep(for: .seconds(1.2))
-    for act in acts { await act() }
+    for (window, scene, name, store) in ready {
+        do { try await scene.act(store, window) }
+        catch {
+            // When drawing pictures, keep the window for inspection even after a failed action.
+            if folder == "--check" { missing.append("\(name): \(error)") }
+            else { print("\(name): \(error)") }
+        }
+    }
     // With the cursor in a field for a key, the system shows a menu with the password managers of this Mac over the form.
-    for (window, _, _) in ready where (window.firstResponder as? NSTextView)?.delegate is NSSecureTextField { window.makeFirstResponder(nil) }
+    for (window, _, _, _) in ready where (window.firstResponder as? NSTextView)?.delegate is NSSecureTextField { window.makeFirstResponder(nil) }
     try? await Task.sleep(for: .seconds(0.5))
+    if folder == "--check" {
+        for (window, scene, name, store) in ready {
+            if let reason = sceneProblem(window, scene: scene.name, store: store) {
+                missing.append("\(name): \(reason)")
+            } else if scene.name == "window-servers-none-selected" || scene.name == "window-servers-one-repository" {
+                do { try await checkServerActions(in: window, scene: scene.name, store: store) }
+                catch { missing.append("\(name): \(error)") }
+            }
+        }
+        return missing
+    }
     func shoot(_ window: NSWindow, _ name: String) -> Process {
         let shot = Process()
         shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -156,9 +193,8 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
         return shot
     }
     // The system refuses some of the pictures when it has to take many at once.
-    var missing: [String] = []
     for start in stride(from: 0, to: ready.count, by: 8) {
-        let shots = ready[start ..< min(start + 8, ready.count)].map { window, name, _ in (window, name, shoot(window, name)) }
+        let shots = ready[start ..< min(start + 8, ready.count)].map { ($0.window, $0.name, shoot($0.window, $0.name)) }
         for (window, name, shot) in shots {
             shot.waitUntilExit()
             var last = shot
@@ -171,23 +207,26 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
             print("\(name).png \(Int(window.frame.width))x\(Int(window.frame.height))")
         }
     }
-    for (window, _, _) in ready { window.close() }
     return missing
 }
 
 guard CommandLine.arguments.count > 1 else {
-    print("usage: mcpscope-snapshots <folder> [--inactive] [--contrast] [--size 900x560] [scene name...]")
+    print("usage: mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [scene name...]")
     exit(2)
 }
 private let folder = CommandLine.arguments[1]
-try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+if folder != "--check" { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
 if CommandLine.arguments.contains("--contrast") { increaseContrast() }
 // A Mac with a mouse draws scroll bars all the time. The pictures are to be the same on every Mac.
 UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"], forName: UserDefaults.argumentDomain)
 NSApplication.shared.setActivationPolicy(.accessory)
 Task { @MainActor in
     let missing = await render(to: folder, Options(Array(CommandLine.arguments.dropFirst(2))))
-    if !missing.isEmpty { print("the system refused \(missing.count) pictures: \(missing.joined(separator: ", "))") }
+    if folder == "--check" {
+        for problem in missing { print("FAIL: \(problem)") }
+    } else if !missing.isEmpty {
+        print("the system refused \(missing.count) pictures: \(missing.joined(separator: ", "))")
+    }
     exit(missing.isEmpty ? 0 : 1)
 }
 NSApplication.shared.run()

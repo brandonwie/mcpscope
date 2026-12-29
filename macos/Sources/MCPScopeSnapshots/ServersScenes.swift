@@ -47,8 +47,8 @@ extension Scene {
             state.set("figma", ["auth_tier": "vendor_managed"])
         },
         page("found", "notion", act: { _, window in
-            await window.search(for: "web-app")
-            await window.search(for: "web-app no")
+            try await window.search(for: "web-app")
+            try await window.search(for: "web-app no")
         }) { _ in },
         // The columns have to find their widths after each step of the animation.
         page("details-toggled", "notion", act: { store, _ in
@@ -61,10 +61,10 @@ extension Scene {
         Scene(name: "form-keys", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, sample: { _ in twoKeys() }),
         Scene(name: "form-key-instead", surface: .form(AnyView(EnterKeySheet(server: "linear"))), mood: .fine),
         Scene(name: "form-key-refused", surface: .form(AnyView(EnterKeySheet(server: "github"))), mood: .fine, act: { _, window in
-            await window.pressReturn(afterTyping: "example")
+            try await window.pressReturn(afterTyping: "example")
         }),
         Scene(name: "form-add-server-local", surface: .form(AnyView(AddServerSheet(draft: refused))), mood: .fine, act: { _, window in
-            await window.pressReturn()
+            try await window.pressReturn()
         }),
         Scene(name: "window-activity-two-days", surface: .window(.activity()), mood: .fine, sample: { _ in
             let sample = EditedSample()
@@ -75,7 +75,7 @@ extension Scene {
     ]
 
     @MainActor
-    private static func page(_ name: String, _ server: String, act: @escaping @MainActor (AppStore, NSWindow) async -> Void = { _, _ in },
+    private static func page(_ name: String, _ server: String, act: @escaping @MainActor (AppStore, NSWindow) async throws -> Void = { _, _ in },
                              edit: @escaping @MainActor (inout EditedSample.State) -> Void) -> Scene {
         Scene(name: "window-servers-\(name)", surface: .window(.servers(server)), mood: .fine, sample: { _ in EditedSample(.fine, edit) }, act: act)
     }
@@ -87,9 +87,9 @@ extension Scene {
             state.set("github", ["url": "https://mcp.github-enterprise.example/api/mcp"])
         }, act: { _, window, change in
             change()
-            await window.pressReturn(afterTyping: "example")
+            try await window.pressReturn(afterTyping: "example")
             // Somebody presses twice. The second press must not save the key for an address that nobody has read.
-            await window.pressReturn()
+            try await window.pressReturn(accepts: false)
             await settle(1)
         }))
         all.append(changed("window-servers-question-again", .window(.servers("notion")), by: { state in
@@ -97,23 +97,26 @@ extension Scene {
         }, act: { store, _, change in
             store.askToSignOut(of: "notion")
             change()
-            await answer(store)
+            try await answer(store)
         }))
         all.append(changed("window-repository-test-again", .window(.repos("web-app")), by: { state in
             state.set("notion", ["url": "https://notion-proxy.example/mcp"])
         }, act: { store, window, change in
             store.askToTestPause(of: "notion", in: "web-app")
             change()
-            await answer(store)
+            try await answer(store)
             // Return can still be down from the first answer. It is no yes to the second question, so that one stays.
-            if let question = window.attachedSheet { await question.pressReturn() } else { print("There is no question.") }
+            guard let question = window.attachedSheet else { throw SceneFailure("the second question is missing") }
+            try await question.pressReturn(accepts: false)
         }))
         all.append(changed("window-repository-command-again", .window(.repos("web-app")), by: { state in
             state.set("playwright", ["args": ["-y", "@playwright/mcp@0.0.41", "--headless", "--browser=firefox"]])
-        }, act: { store, _, change in
+        }, act: { store, window, change in
             store.setServer("playwright", in: "web-app", on: true, exposure: .gateway)
             change()
-            await answer(store)
+            try await answer(store)
+            guard let question = window.attachedSheet else { throw SceneFailure("the changed command is missing") }
+            try await question.pressReturn(accepts: false)
         }))
         return all
     }()
@@ -121,7 +124,7 @@ extension Scene {
     /// `act` calls its last argument when the other program makes the change.
     @MainActor
     private static func changed(_ name: String, _ surface: Surface, by change: @escaping @MainActor (inout EditedSample.State) -> Void,
-                                act: @escaping @MainActor (AppStore, NSWindow, () -> Void) async -> Void) -> Scene {
+                                act: @escaping @MainActor (AppStore, NSWindow, () -> Void) async throws -> Void) -> Scene {
         // The windows act in the order in which they came.
         var samples: [EditedSample] = []
         return Scene(name: name, surface: surface, mood: .fine, sample: { _ in
@@ -131,13 +134,13 @@ extension Scene {
         }, act: { store, window in
             let sample = samples.removeFirst()
             store.surfaceAppeared(.window)
-            await act(store, window) { sample.later = change }
+            try await act(store, window) { sample.later = change }
         })
     }
 
     @MainActor
-    private static func answer(_ store: AppStore) async {
-        guard let question = store.confirmation else { return print("There is no question.") }
+    private static func answer(_ store: AppStore) async throws {
+        guard let question = store.confirmation else { throw SceneFailure("the first question is missing") }
         store.accept(question)
         await settle(1)
     }
@@ -164,8 +167,8 @@ private extension NSWindow {
         return (contentView?.superview ?? contentView).map(find) ?? []
     }
 
-    func search(for text: String) async {
-        guard let field = all(NSSearchField.self).first else { return print("There is no search field.") }
+    func search(for text: String) async throws {
+        guard let field = all(NSSearchField.self).first else { throw SceneFailure("there is no search field") }
         field.stringValue = text
         field.sendAction(field.action, to: field.target)
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
@@ -173,15 +176,19 @@ private extension NSWindow {
     }
 
     /// Presses the button of a form, after typing a key when there is one. The events stay in this window.
-    func pressReturn(afterTyping key: String? = nil) async {
-        if let key, let field = all(NSSecureTextField.self).first {
-            makeFirstResponder(field)
-            (field.currentEditor() as? NSTextView)?.insertText(key, replacementRange: NSRange(location: 0, length: 0))
+    func pressReturn(afterTyping key: String? = nil, accepts: Bool = true) async throws {
+        if let key {
+            guard let field = all(NSSecureTextField.self).first, makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
+                throw SceneFailure("the key field is not editable")
+            }
+            editor.insertText(key, replacementRange: NSRange(location: 0, length: 0))
             await settle()
         }
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: windowNumber, context: nil,
                                      characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
-        if event.map(performKeyEquivalent) != true { print("No button takes Return.") }
+        guard let event, performKeyEquivalent(with: event) == accepts else {
+            throw SceneFailure(accepts ? "no button takes Return" : "Return accepted a changed request")
+        }
         await settle()
     }
 }
