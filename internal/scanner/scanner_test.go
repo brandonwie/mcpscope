@@ -491,3 +491,21 @@ args = ["--headers", "{\"X-Token\": \"hunter2horse\", \"X-Teams\": \"[web] #1\"}
 		}
 	}
 }
+
+func TestGlobalAndRepositoryShimsHaveDistinctScopes(t *testing.T) {
+	for _, c := range []struct {
+		line, scope string
+	}{
+		{"stdio-shim --global --server clock -- demo", "@global"},
+		{"stdio-shim --repo docs --server clock -- demo --global", "docs"},
+		{"stdio-shim --global --repo docs --server clock -- demo", ""},
+		{"stdio-shim --repo docs --global --server clock -- demo", ""},
+		{"stdio-shim --global=false --server clock -- demo", ""},
+		{"stdio-shim --global --global --server clock -- demo", ""},
+	} {
+		repo, name, ok := ParseStdioShimArgs("/opt/bin/mcpscope", strings.Fields(c.line))
+		if ok != (c.scope != "") || ok && (name != "clock" || repo != c.scope) {
+			t.Errorf("%s: got %q, %q, %v", c.line, repo, name, ok)
+		}
+	}
+}

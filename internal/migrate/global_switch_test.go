@@ -566,3 +566,69 @@ func TestGlobalRepairsMissingPersonalEntryWithoutDroppingBackup(t *testing.T) {
 		t.Fatal("lost replaced entry or newer unrelated settings")
 	}
 }
+
+func TestGlobalUnreviewableFilesStayUntouched(t *testing.T) {
+	for _, c := range []struct {
+		name, agent, file, contents string
+	}{
+		{"invalid personal JSON", "claude", ".claude.json", "{"},
+		{"Codex profile with same name", "codex", ".codex/work.config.toml", "[mcp_servers.clock]\ncommand = \"mine\"\n"},
+		{"damaged Codex profile", "codex", ".codex/damaged.config.toml", "[mcp_servers.clock\n"},
+		{"OpenCode second config", "opencode", ".config/opencode/opencode.jsonc", `{"mcp":{"clock":{"type":"local","command":["my-clock"]}}}`},
+		{"Antigravity before migration", "agy", ".gemini/antigravity/mcp_config.json", "{}"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := globalHome(t)
+			p := filepath.Join(s.home, c.file)
+			s.write(p, c.contents)
+			before := s.read(s.path)
+			o := GlobalOptions{Server: "clock", Enabled: true, Agents: []string{c.agent}, DryRun: true, Replace: true}
+			plan, err := SwitchGlobal(o)
+			s.must(err)
+			if len(plan.Blocked) != 1 || plan.Blocked[0].Replace || plan.Blocked[0].Agent != c.agent || plan.Blocked[0].Path != "~/"+c.file {
+				t.Fatalf("wrong file or an unsafe replacement was offered: %+v", plan.Blocked)
+			}
+			o.DryRun = false
+			if _, err := SwitchGlobal(o); err == nil || s.read(s.path) != before || s.read(p) != c.contents {
+				t.Fatalf("blocked personal setup changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestGlobalRequiresAnIntactFileRecord(t *testing.T) {
+	s := globalHome(t)
+	o := GlobalOptions{Server: "clock", Enabled: true, Agents: []string{"claude"}}
+	s.global(o)
+	p, record := filepath.Join(s.home, ".claude.json"), personalRecordPath(s.state, "clock")
+	before, original := s.read(p), s.read(record)
+	again := s.global(o)
+	if again.BackupID != "" || len(again.Files) != 1 || again.Files[0].Action != "unchanged" {
+		t.Fatal("a repeated request should not rewrite an active server")
+	}
+	for _, content := range []string{"{}", strings.Replace(original, "sha256", "missing", 1)} {
+		s.write(record, content)
+		if _, err := SwitchGlobal(GlobalOptions{Server: "clock"}); err == nil || s.read(p) != before || !s.settings().Global.Servers["clock"].Enabled {
+			t.Fatalf("restored without a valid file record: %v", err)
+		}
+	}
+	s.write(record, original)
+	s.global(GlobalOptions{Server: "clock"})
+	s.write(record, original)
+	if _, err := SwitchGlobal(o); err == nil || !strings.Contains(err.Error(), "outstanding file record") || s.settings().Global.Servers["clock"].Enabled {
+		t.Fatalf("ignored an unfinished earlier move: %v", err)
+	}
+}
+
+func TestGlobalUndoDoesNotReplaceANewerPersonalAccount(t *testing.T) {
+	s := globalHome(t)
+	file := filepath.Join(s.home, ".claude.json")
+	s.write(file, `{"mcpServers":{"clock":{"command":"original"}}}`)
+	s.global(GlobalOptions{Server: "clock", Enabled: true, Agents: []string{"claude"}, Replace: true})
+	off := s.global(GlobalOptions{Server: "clock"})
+	other := strings.Replace(s.read(file), "original", "new-command", 1)
+	s.write(file, other)
+	if _, err := Restore(s.state, off.BackupID); err == nil || !strings.Contains(err.Error(), "changed since this backup") || s.read(file) != other || s.settings().Global.Servers["clock"].Enabled {
+		t.Fatalf("undo replaced a newer personal choice: %v", err)
+	}
+}

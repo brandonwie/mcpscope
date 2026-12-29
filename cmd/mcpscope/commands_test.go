@@ -148,8 +148,10 @@ func TestWrongCommandLines(t *testing.T) {
 		{"cache mode", "expected on or off"},
 		{"cache clear notion", "mcpscope cache clear --server notion"},
 		{"cache stats notion", "stats takes no name"},
-		{"stdio-shim --server playwright -- npx", "needs --repo and --server"},
-		{"stdio-shim --repo web-app -- npx", "needs --repo and --server"},
+		{"stdio-shim --server playwright -- npx", "needs --server and either --global or --repo"},
+		{"stdio-shim --repo web-app -- npx", "needs --server and either --global or --repo"},
+		{"stdio-shim --global -- npx", "needs --server and either --global or --repo"},
+		{"stdio-shim --global --repo web-app --server playwright -- npx", "choose either --global or --repo"},
 		{"vault set-header docs", "needs a header name"},
 		{"scan", "missing <folder>"},
 		{"on notion --repo=", "--repo is empty"}, // as from a script whose variable is not set

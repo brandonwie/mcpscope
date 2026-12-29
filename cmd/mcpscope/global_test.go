@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,5 +50,52 @@ func TestGlobalAppCommandsAndUndoLast(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(personal); strings.Contains(string(data), "linear-team") {
 		t.Fatal("Global entry remained after undo")
+	}
+}
+
+func TestGlobalPreviewExplainsWhatWillReturn(t *testing.T) {
+	home := testHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	path := saveFixture(t, home)
+	succeeds(t, "render")
+	succeeds(t, "off linear --repo docs-site")
+	refuses(t, "on linear --global --vendors unknown", "--vendors does not know")
+	refuses(t, "on linear --global --replace", "--plan-sha")
+	refuses(t, "on linear --dry-run", "require --global")
+	refuses(t, "on github --global", "signs in")
+	refuses(t, "on postgres-local --global", "shim")
+	personal := filepath.Join(home, ".claude.json")
+	before := readFile(t, path)
+	previous := `{"mcpServers":{"linear":{"type":"http","url":"https://personal.example/mcp"}}}`
+	writeFile(t, personal, previous)
+	flags := "linear --global --vendors claude "
+	report := succeeds(t, "on "+flags+"--dry-run", "Preview of Global on", "blocked in claude",
+		"on after Global turns off: web-app", "off after Global turns off: docs-site", "Resolve the blocked files", "plan:")
+	succeeds(t, "on notion --global --vendors claude --dry-run", "no project entry after Global turns off: docs-site, web-app")
+	if strings.Contains(report, "personal.example") || readFile(t, path) != before || readFile(t, personal) != previous {
+		t.Fatal("preview disclosed the existing server URL or wrote to disk")
+	}
+	refuses(t, "on "+flags, "nothing changed")
+	approval := succeeds(t, "on "+flags+"--dry-run --replace", "replace in claude")
+	_, hash, ok := strings.Cut(approval, "  plan: ")
+	if !ok || len(strings.TrimSpace(hash)) != 64 {
+		t.Fatal("preview did not supply a usable plan")
+	}
+	succeeds(t, "on "+flags+"--replace --plan-sha "+strings.TrimSpace(hash), "Global is on for linear.", "undo: mcpscope restore")
+	succeeds(t, "status", "Global", "global", "Global for claude")
+	succeeds(t, "off linear --global", "Global is off for linear.", "restore in claude", "undo: mcpscope restore")
+	if !strings.Contains(readFile(t, personal), "personal.example") || readManifest(t, path).Repos["docs-site"].Servers["linear"].Enabled {
+		t.Fatal("Global did not restore the personal entry and the saved off choice")
+	}
+}
+
+func TestGlobalRefusesOlderServiceBeforeWriting(t *testing.T) {
+	home := testHome(t)
+	saveFixture(t, home)
+	fakeService(t, home, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) })
+	refuses(t, "on linear --global --vendors claude", "does not support Global")
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatal("Global touched personal settings while the older service was running")
 	}
 }
