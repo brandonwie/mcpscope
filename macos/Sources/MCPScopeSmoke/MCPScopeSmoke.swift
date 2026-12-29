@@ -315,8 +315,8 @@ struct MCPScopeSmoke {
             throw NSError(domain: "MCPScopeSmoke", code: 9, userInfo: [NSLocalizedDescriptionKey: "home migration failed: \(migration)"])
         }
 
-        // 1. Scan must mark secret ref safely (NOT containsSecrets!)
-        let scan = try await runner.scan(rootPath: tmpDir.path)
+        // 1. Scan the sample repository. Its parent is the isolated home, which a scan refuses.
+        let scan = try await runner.scan(rootPath: repoDir.path)
         guard let firstCfg = scan.configs.first, firstCfg.hasSecretRefs == true, !firstCfg.containsSecrets else {
             throw NSError(domain: "MCPScopeSmoke", code: 1, userInfo: [NSLocalizedDescriptionKey: "scan secret-ref classification failed"])
         }
