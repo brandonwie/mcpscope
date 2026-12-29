@@ -15,13 +15,17 @@ import (
 )
 
 func TestScanRefusesHomeWithoutAllowHome(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home dir")
+	home := t.TempDir()
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
 	}
-	_, err = ScanRoots([]string{home}, Options{MaxDepth: 1, AllowHome: false})
-	if err == nil || !strings.Contains(err.Error(), "home folder") {
-		t.Fatalf("the refusal does not name the home folder: %v", err)
+	for _, dir := range []string{home, link} {
+		t.Setenv("HOME", dir)
+		_, err := ScanRoots([]string{dir}, Options{MaxDepth: 1, AllowHome: false})
+		if err == nil || !strings.Contains(err.Error(), "home folder") {
+			t.Fatalf("the refusal for %s does not name the home folder: %v", dir, err)
+		}
 	}
 }
 

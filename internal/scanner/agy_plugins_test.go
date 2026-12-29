@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// Antigravity turns a global plugin off by the name of its folder, not by the names of its servers.
-// The setting does not reach a plugin of a project, also when its folder has the same name.
+// A global switch names the plugin folder. Project plugins have their own scope.
 func TestScanSkipsDisabledGlobalPluginsOfAntigravity(t *testing.T) {
 	home, repo := t.TempDir(), realTempDir(t)
 	t.Setenv("HOME", home)
@@ -38,5 +37,8 @@ func TestScanSkipsDisabledGlobalPluginsOfAntigravity(t *testing.T) {
 	}
 	if got, want := paths(report.Configs), []string{project}; !slices.Equal(got, want) {
 		t.Errorf("project configs: got %q, want %q", got, want)
+	}
+	if !slices.Contains(GlobalAGYPaths(home), disabled) {
+		t.Error("cleanup must still find files in disabled plugins")
 	}
 }

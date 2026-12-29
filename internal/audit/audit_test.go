@@ -40,6 +40,58 @@ func TestAGYSourcesAndGlobalPlanHash(t *testing.T) {
 	}
 }
 
+func TestAGYDisabledPluginDoesNotShadowRepo(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := filepath.Join(home, ".gemini/config")
+	plugin := filepath.Join(dir, "plugins/notes-pack/mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(plugin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const address = "https://notes.example/mcp"
+	if err := os.WriteFile(plugin, []byte(`{"mcpServers":{"notes":{"serverUrl":"`+address+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"notes": {Transport: "http", URL: address, AuthTier: "broker"}},
+		Repos: map[string]manifest.RepoConfig{"demo": {Path: repo, Vendors: []string{"agy"},
+			Servers: map[string]manifest.ServerToggle{"notes": {Enabled: true}}}},
+	}
+	check := func(settings string, wantConflict bool) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Run(Options{RepoPath: repo, HomeDir: home, Manifest: m})
+		if err != nil || len(r.Repos) != 1 {
+			t.Fatalf("audit: %+v, %v", r, err)
+		}
+		found := false
+		for _, c := range r.Conflicts {
+			if c.Code == "global_direct_shadows_or_duplicates" && c.Server == "notes" && c.Vendor == "agy" && c.Severity == "critical" {
+				found = true
+			}
+		}
+		if found != wantConflict {
+			t.Fatalf("settings %q, want conflict %t, got %+v", settings, wantConflict, r.Conflicts)
+		}
+		return r.Repos[0].PlanSHA256
+	}
+	on := check(`{"plugins":{"notes-pack":{"enabled":true}}}`, true)
+	off := check(`{"plugins":{"notes-pack":{"enabled":false}}}`, false)
+	if on == off {
+		t.Fatal("disabling a plugin must invalidate the old review")
+	}
+	check(`{"plugins":{"notes-pack":{"enabled":true}}}`, true)
+	check(`{"plugins":{"other":{"enabled":false}}}`, true)
+	check(`{"plugins":{"notes-pack":{}}}`, true)
+	check(`{"plugins":{"notes-pack":{"enabled":"false"}}}`, true)
+	check(`{"plugins":{"notes-pack":{"enabled":false}}`, true) // incomplete settings
+}
+
 // Claude and Codex rewrite their global files all the time. Only a change to the
 // MCP entries may invalidate a reviewed plan.
 func TestPlanHashTracksOnlyMCPEntriesOfGlobalConfigs(t *testing.T) {

@@ -175,7 +175,8 @@ func Run(opts Options) (*Report, error) {
 		}
 	}
 
-	for _, p := range scanner.GlobalAGYPaths(home) {
+	agyPaths, _ := scanner.ActiveAGYPaths(home)
+	for _, p := range agyPaths {
 		globalFiles = append(globalFiles, struct{ vendor, path, format string }{"agy", p, "agy"})
 	}
 	for _, gf := range globalFiles {

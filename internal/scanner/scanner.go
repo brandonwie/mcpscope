@@ -3,6 +3,7 @@ package scanner
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -114,7 +115,7 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 		opts.MaxDepth = 4
 	}
 	home, _ := os.UserHomeDir()
-	cleanHome := filepath.Clean(home)
+	cleanHome := resolvedHome(home)
 
 	report := &ScanReport{
 		RootsScanned: []string{},
@@ -148,7 +149,8 @@ func ScanRoots(roots []string, opts Options) (*ScanReport, error) {
 	}
 
 	globalSeen := map[string]bool{}
-	for _, path := range GlobalAGYPaths(home) {
+	active, _ := ActiveAGYPaths(home)
+	for _, path := range active {
 		if _, err := os.Lstat(path); err == nil {
 			if globalSeen[path] {
 				continue
@@ -358,19 +360,60 @@ func walkRoot(root, cleanHome string, maxDepth int, visited map[devIno]bool, see
 	visit(root, 0)
 }
 
-// GlobalAGYPaths inspects only known settings and one level of plugins.
+// GlobalAGYPaths includes disabled plugins, for cleanup of interrupted writes.
 func GlobalAGYPaths(home string) []string {
+	paths, _ := globalAGYPaths(home, nil)
+	return paths
+}
+
+// ActiveAGYPaths excludes only plugins explicitly switched off in Antigravity.
+// Their files stay on disk. Missing or unreadable settings must not hide a conflict.
+func ActiveAGYPaths(home string) ([]string, error) {
+	var settings struct {
+		Plugins map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"plugins"`
+	}
+	path := filepath.Join(home, ".gemini", "config", "config.json")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return globalAGYPaths(home, nil)
+	}
+	disabled := map[string]bool{}
+	raw, err := os.ReadFile(path)
+	if err == nil && json.Unmarshal(WithoutMark(raw), &settings) == nil {
+		for name, plugin := range settings.Plugins {
+			disabled[name] = plugin.Enabled != nil && !*plugin.Enabled
+		}
+	}
+	return globalAGYPaths(home, disabled)
+}
+
+func globalAGYPaths(home string, disabled map[string]bool) ([]string, error) {
 	dir := filepath.Join(home, ".gemini", "config")
 	paths := []string{filepath.Join(dir, "mcp_config.json"), filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")}
 	plugins := filepath.Join(dir, "plugins")
 	entries, err := os.ReadDir(plugins)
+	if errors.Is(err, os.ErrNotExist) {
+		return paths, nil
+	}
 	if errors.Is(err, os.ErrPermission) { // nobody can tell which files are in it, so it stands for them
 		paths = append(paths, plugins)
 	}
 	for _, e := range entries {
-		paths = append(paths, filepath.Join(plugins, e.Name(), "mcp_config.json"))
+		if disabled[e.Name()] {
+			continue
+		}
+		p := filepath.Join(plugins, e.Name())
+		// A plugin can be a link to a folder. Ignore loose files in plugins.
+		if !e.IsDir() {
+			info, statErr := os.Stat(p)
+			if !errors.Is(statErr, os.ErrPermission) && (statErr != nil || !info.IsDir()) {
+				continue
+			}
+		}
+		paths = append(paths, filepath.Join(p, "mcp_config.json"))
 	}
-	return paths
+	return paths, err
 }
 
 type configFile struct{ rel, format string }
@@ -486,16 +529,21 @@ func Locate(dir string) (gitrepo.Place, error) {
 	return place, err
 }
 
+// Compare the home folder with scan roots and Git paths in their physical form.
+func resolvedHome(home string) string {
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		return real
+	}
+	return filepath.Clean(home)
+}
+
 // HoldsHome reports whether a folder is the home folder or one above it.
 func HoldsHome(dir string) bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false
 	}
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
-	}
-	rel, err := filepath.Rel(dir, home)
+	rel, err := filepath.Rel(dir, resolvedHome(home))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 

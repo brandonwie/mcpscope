@@ -108,23 +108,16 @@ func (o *Options) defaults() error {
 type location struct{ vendor, path string }
 
 func (o Options) locations() ([]location, error) {
-	gemini := filepath.Join(o.HomeDir, ".gemini")
 	paths := []location{
 		{"claude", filepath.Join(o.ClaudeConfigDir, ".claude.json")},
 		{"codex", filepath.Join(o.CodexHome, "config.toml")},
-		{"agy", filepath.Join(gemini, "config", "mcp_config.json")},
-		{"agy", filepath.Join(gemini, "antigravity", "mcp_config.json")},
 	}
-	plugins := filepath.Join(gemini, "config", "plugins")
-	entries, err := os.ReadDir(plugins)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	agyPaths, err := scanner.ActiveAGYPaths(o.HomeDir)
+	if err != nil {
 		return nil, err
 	}
-	for _, e := range entries {
-		p := filepath.Join(plugins, e.Name())
-		if fi, serr := os.Stat(p); serr == nil && fi.IsDir() {
-			paths = append(paths, location{"agy", filepath.Join(p, "mcp_config.json")})
-		}
+	for _, p := range agyPaths {
+		paths = append(paths, location{"agy", p})
 	}
 	return append(paths,
 		location{"cursor", filepath.Join(o.HomeDir, ".cursor", "mcp.json")},

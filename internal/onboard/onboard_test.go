@@ -17,6 +17,33 @@ import (
 	"github.com/brandonwie/mcpscope/internal/renderer"
 )
 
+func TestInventorySkipsDisabledAGYPlugin(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".gemini/config")
+	if err := os.MkdirAll(filepath.Join(dir, "plugins", "inactive"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "plugins", "active")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"active", "inactive"} {
+		folder := filepath.Join(dir, "plugins", name)
+		if err := os.WriteFile(filepath.Join(folder, "mcp_config.json"), []byte(`{"mcpServers":{"`+name+`":{"command":"echo"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"plugins":{"inactive":{"enabled":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugins", ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Scan(Options{HomeDir: home})
+	if err != nil || len(plan.Warnings) != 0 || len(plan.SourcesScanned) != 1 || len(plan.Candidates) != 1 || plan.Candidates[0].Name != "active" {
+		t.Fatalf("unexpected plugin inventory: %+v, %v", plan, err)
+	}
+}
+
 func TestInventoryAndReversibleImport(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
