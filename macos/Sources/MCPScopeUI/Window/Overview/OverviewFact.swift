@@ -39,7 +39,7 @@ public struct OverviewFact: Identifiable, Equatable, Sendable {
 
 extension AppStore {
     /// There is no repository yet. Without its settings MCPScope knows none either, but then the answer says what to do.
-    public var isFirstStart: Bool { snapshot != nil && repos.isEmpty && canUseSettings }
+    public var isFirstStart: Bool { snapshot != nil && repos.isEmpty && !servers.contains(where: \.isGlobal) && canUseSettings }
 
     public var overviewFacts: [OverviewFact] { [serviceFact, signInFact, configFilesFact, commandLineToolFact, lastBackupFact] }
 
@@ -55,7 +55,7 @@ extension AppStore {
             return OverviewFact(kind: .signIns, value: "Not known", place: .servers(), help: "Open Servers")
         }
         let needed = servers.filter {
-            !use(of: $0.name).active.isEmpty && !$0.isPaused && $0.isRemote && $0.isDaemonProxied && $0.signIn != .notNeeded
+            ($0.isGlobal || !use(of: $0.name).active.isEmpty) && !$0.isPaused && $0.isRemote && $0.isDaemonProxied && $0.signIn != .notNeeded
         }
         // A key can be there although the server does not accept it. Only the answer above knows that.
         let refused = attention.filter { [.signIn, .setHeader].contains($0.action) }.compactMap(\.server)

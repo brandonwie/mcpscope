@@ -10,7 +10,11 @@ struct ServerRepositories: View {
         PageSection("Repositories") {
             if store.repos.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Connect a repository to turn this server on.").font(.detail).foregroundStyle(.detail)
+                    Text(server.isGlobal ? "Available to the selected agents in every folder." : "Choose Global or connect a repository to use this server.")
+                        .font(.detail).foregroundStyle(.detail)
+                    if server.globalBlockReason == nil {
+                        Button("Open Global") { store.show(.global(server.name)) }
+                    }
                     Button("Connect Repository…") { store.chooseFolder() }
                 }
             } else {
@@ -44,10 +48,10 @@ private struct ServerRepositoryRow: View {
                         store.show(.global(globalBy))
                     }
                 } else if store.hasSwitch(row, in: repo) {
-                    ServerSwitch(server: row, repo: repo, label: "\(server.name) in \(repo.slug)").controlSize(.small)
+                    ServerSwitch(server: row, repo: repo, label: "\(server.name) in \(repo.slug)")
                 }
             }
-            if row.enabled { TestLine(server: server, repo: repo) }
+            if row.enabled && globalBy == nil { TestLine(server: server, repo: repo) }
             if !row.enabled, let kept = store.stillStartedNote(of: server.name, in: repo.slug) {
                 Text(kept).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
             }
@@ -76,7 +80,7 @@ private struct ServerRepositoryRow: View {
                 }
             } else {
                 let base = globalBy == server.name ? "On globally" : "On globally via \(globalBy)"
-                Text(row.savedEnabled == true ? "\(base) · saved on here" : base)
+                Text(row.partialScope(in: repo) ?? "\(base) · \(row.savedProjectLabel)")
             }
         } else if repo.isReadOnly {
             Text("\(isOn), read only").help("Agents here use their own settings. MCPScope only reads them.")

@@ -14,12 +14,13 @@ struct RepositoryToolbar: ToolbarContent {
                     Button("Rewrite Config Files") { store.rewriteConfigFiles(of: repo.slug) }
                         .disabled(store.isPending(.global(.configFiles)) || !store.canUseSettings)
                     // The menu of a row has this too, but the keyboard does not reach that one.
+                    let removable = repo.servers.filter { !store.isCoveredByGlobal($0, in: repo) }
                     Menu("Remove a Server") {
-                        ForEach(repo.servers) { server in
+                        ForEach(removable) { server in
                             Button(server.name) { store.takeOff(server.name, from: repo.slug) }
                         }
                     }
-                    .disabled(repo.servers.isEmpty)
+                    .disabled(removable.isEmpty)
                 }
                 Divider()
                 Group {

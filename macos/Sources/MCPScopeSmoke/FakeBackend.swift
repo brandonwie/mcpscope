@@ -131,7 +131,7 @@ final class FakeBackend: PartialBackend {
                    "account_status": isRunning ? account : "daemon_offline"]
             return row.merging(kind) { $1 }.merging(serverFacts[name] ?? [:]) { $1 }
         }
-        let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
+        let names = Set(on.values.flatMap(\.keys)).union(globalServers.keys).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
             let repoVendors = (repoFacts[slug]?["vendors"] as? [String]) ?? ["claude"]
             let row: [String: Any] = ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
@@ -139,17 +139,16 @@ final class FakeBackend: PartialBackend {
                  let savedOn = on[slug]![name]!
                  let owner = globalCoveredBy[name] ?? (globalServers[name] != nil ? name : nil)
                  let ownerAgents = owner.flatMap { globalServers[$0] } ?? []
-                 let isCovered = owner != nil && !repoVendors.isEmpty && repoVendors.allSatisfy(ownerAgents.contains)
+                 let isCovered = owner != nil && repoVendors.contains(where: ownerAgents.contains)
+                 let full = isCovered && repoVendors.allSatisfy(ownerAgents.contains)
                  var entry: [String: Any] = [
-                     "enabled": isCovered ? true : savedOn,
+                     "enabled": full ? true : savedOn,
                      "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native",
                  ]
                  if isCovered, let owner {
-                     entry["global_by"] = owner
+                     entry[full ? "global_by" : "partial_global_by"] = owner
                      entry["saved_enabled"] = savedOn
-                     entry["global_agents"] = ownerAgents
-                 } else if !ownerAgents.isEmpty {
-                     entry["global_agents"] = ownerAgents
+                     entry["global_agents"] = repoVendors.filter(ownerAgents.contains)
                  }
                  return server(name).merging(entry) { $1 }
              }]
@@ -258,7 +257,7 @@ final class FakeBackend: PartialBackend {
             throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: global config changed since preview (--plan-sha mismatch)\n")
         }
         let chosenAgents = enabled ? (agents.isEmpty ? Agent.connectable : agents) : (globalServers[server] ?? [])
-        let allBlockers = globalBlockers[server] ?? []
+        let allBlockers = enabled && globalServers[server] == nil ? (globalBlockers[server] ?? []) : []
         let remainingBlockers = enabled && replace
             ? allBlockers.filter { ($0["replace"] as? Bool) != true }
             : allBlockers
@@ -284,9 +283,11 @@ final class FakeBackend: PartialBackend {
             "server": server,
             "enabled": enabled,
             "dry_run": dryRun,
-            "agents": enabled ? chosenAgents : [],
+            "agents": chosenAgents,
             "files": files,
             "project_on": projectOn,
+            "project_off": on.keys.sorted().filter { on[$0]?[server] == false },
+            "project_unlisted": on.keys.sorted().filter { on[$0]?[server] == nil },
             "blocked": remainingBlockers,
             "plan_sha256": globalPlanSHA,
             "notes": globalNotes,

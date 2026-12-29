@@ -2,14 +2,15 @@ import AppKit
 import MCPScopeUI
 import SwiftUI
 
-// mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [name...]
+// mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [--controls] [--exact] [name...]
 //
 // Writes a picture of every scene, or of those whose names start with one of the given names, in dark and
 // light mode. The windows are real, so that materials and controls look as they do on a Mac. They open
 // behind all other windows. The terminal needs the permission to record the screen.
 //
 // --inactive draws the window as it looks behind another app, --contrast with Increase Contrast, and --size
-// gives the main window another size.
+// gives the main window another size. --controls also activates Global review
+// buttons through the sample window’s accessibility tree in check mode.
 // --check runs the scenes with invisible windows, checks the controls and
 // writes no pictures. It needs a Mac desktop but no screen recording access.
 
@@ -26,6 +27,8 @@ private final class ActiveLookingPanel: NSPanel {
 }
 
 private struct Options {
+    var exerciseControls = false
+    var exact = false
     var isInactive = false
     var hasContrast = false
     var size = NSSize(width: 1180, height: 760)
@@ -35,6 +38,8 @@ private struct Options {
         var rest = arguments[...]
         while let word = rest.popFirst() {
             switch word {
+            case "--controls": exerciseControls = true
+            case "--exact": exact = true
             case "--inactive": isInactive = true
             case "--contrast": hasContrast = true
             case "--size":
@@ -54,9 +59,10 @@ private struct Options {
 @MainActor
 private func window(for scene: Scene, store: AppStore, _ options: Options) -> NSWindow {
     let content: AnyView, size: NSSize, isPanel: Bool
+    let panelSize = NSSize(width: Theme.panelWidth, height: Theme.panelMaxHeight)
     switch scene.surface {
-    case let .search(text): (content, size, isPanel) = (AnyView(PanelRootView(store: store, query: text)), NSSize(width: 360, height: 640), true)
-    case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), NSSize(width: 360, height: 640), true)
+    case let .search(text): (content, size, isPanel) = (AnyView(PanelRootView(store: store, query: text)), panelSize, true)
+    case .panel: (content, size, isPanel) = (AnyView(PanelRootView(store: store)), panelSize, true)
     case .window: (content, size, isPanel) = (AnyView(MainWindowView(store: store)), options.size, false)
     case .settings: (content, size, isPanel) = (AnyView(SettingsView(store: store, loginItem: SampleLoginItem())), NSSize(width: 540, height: 0), false)
     case let .form(form): (content, size, isPanel) = (AnyView(form.environment(store).fixedSize()), .zero, false)
@@ -112,7 +118,13 @@ private let endless: AppStore.Timing = {
 /// Returns the names of the pictures that the system refused.
 @MainActor
 private func render(to folder: String, _ options: Options) async -> [String] {
-    let scenes = Scene.all.filter { scene in options.names.isEmpty || options.names.contains { scene.name.hasPrefix($0) } }
+    let scenes = Scene.all.filter { scene in
+        options.names.isEmpty || options.names.contains { options.exact ? scene.name == $0 : scene.name.hasPrefix($0) }
+    }
+    if options.exact {
+        let unknown = Set(options.names).subtracting(scenes.map(\.name))
+        if !unknown.isEmpty { return ["unknown scenes: " + unknown.sorted().joined(separator: ", ")] }
+    }
     if folder == "--check" {
         guard !scenes.isEmpty else { return ["no scenes matched the given names"] }
         guard Set(scenes.map(\.name)).count == scenes.count else { return ["duplicate scene names"] }
@@ -178,6 +190,9 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
         for (window, scene, name, store) in ready {
             if let reason = sceneProblem(window, scene: scene.name, store: store) {
                 missing.append("\(name): \(reason)")
+            } else if options.exerciseControls && (scene.name == "window-global" || scene.name.hasPrefix("form-global-")) {
+                do { try await checkGlobalControls(in: window, scene: scene.name) }
+                catch { missing.append("\(name): \(error)") }
             } else if scene.name == "window-servers-none-selected" || scene.name == "window-servers-one-repository" {
                 do { try await checkServerActions(in: window, scene: scene.name, store: store) }
                 catch { missing.append("\(name): \(error)") }
@@ -193,8 +208,8 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
         return shot
     }
     // The system refuses some of the pictures when it has to take many at once.
-    for start in stride(from: 0, to: ready.count, by: 8) {
-        let shots = ready[start ..< min(start + 8, ready.count)].map { ($0.window, $0.name, shoot($0.window, $0.name)) }
+    for start in stride(from: 0, to: ready.count, by: 4) {
+        let shots = ready[start ..< min(start + 4, ready.count)].map { ($0.window, $0.name, shoot($0.window, $0.name)) }
         for (window, name, shot) in shots {
             shot.waitUntilExit()
             var last = shot
@@ -211,7 +226,7 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
 }
 
 guard CommandLine.arguments.count > 1 else {
-    print("usage: mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [scene name...]")
+    print("usage: mcpscope-snapshots <folder>|--check [--inactive] [--contrast] [--size 900x560] [--controls] [--exact] [scene name...]")
     exit(2)
 }
 private let folder = CommandLine.arguments[1]

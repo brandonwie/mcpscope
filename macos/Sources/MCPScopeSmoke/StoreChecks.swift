@@ -10,7 +10,7 @@ extension MCPScopeSmoke {
         let checks: [@MainActor () async throws -> Void] = [
             checkRefresh, checkOldAnswers, checkLaunch, checkServiceThatEnds, checkFirstRun, checkSwitch, checkQuickSwitches,
             checkMixedPause, checkCommandApproval, checkSignIn, checkEvents, checkActivityLog, checkConnect, checkImport, checkService, checkMigration,
-            checkResults, checkNotices, checkPlaces,
+            checkResults, checkNotices, checkPlaces, checkGlobalReview,
         ]
         for check in checks { try await check() }
     }
@@ -389,7 +389,7 @@ extension MCPScopeSmoke {
         cli.revision += 1
         await early.refresh().value
         await early.signIn(to: "linear").value
-        try expect(early.notices.last?.text == "linear needs no sign-in. Turn it on in a repository to use it.", "what comes next: \(early.notices)")
+        try expect(early.notices.last?.text == "linear needs no sign-in. Turn it on in Global or in a repository.", "what comes next: \(early.notices)")
     }
 
     // MARK: The event stream
@@ -591,7 +591,7 @@ extension MCPScopeSmoke {
         try await eventually("an import") { store.notices.last?.backupID == "backup-2" }
         try expect(cli.calls.filter { $0.hasPrefix("import") } == ["import plan-1 notion prune", "import plan-2 sentry"], "the exact choices")
         try expect(store.notices.last?.kind == .warning && store.notices.last?.detail == """
-            Turn it on in a repository to use it.
+            Turn it on in Global or in a repository.
             MCPScope does not keep timeout of sentry in ~/.claude.json.
             MCPScope left out github.
             """, "what the list did not say before: \(store.notices)")

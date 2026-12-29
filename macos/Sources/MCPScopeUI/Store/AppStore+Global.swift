@@ -36,15 +36,15 @@ extension AppStore {
         return matching.isEmpty ? allowed : matching
     }
 
-    /// Name of the global server that fully covers `server` in `repo`, if any.
+    /// Keep the saved switch fixed while any agent in the project uses Global.
     public func globalOwner(of server: RepoServerRow, in repo: RepoRow) -> String? {
         if let owner = server.coveredByGlobal { return owner }
-        // If `repo.servers` lists this server explicitly, trust Go's `global_by` determination for full coverage.
+        // A listed row already says which agents are covered.
         if repo.servers.contains(where: { $0.name == server.name }) { return nil }
         return globalOwner(ofCatalogServer: server.name, in: repo)
     }
 
-    /// Name of the global server that fully covers catalog server `name` in `repo`, if any.
+    /// Also works before the first status refresh that includes the project row.
     public func globalOwner(ofCatalogServer name: String, in repo: RepoRow) -> String? {
         if let row = repo.servers.first(where: { $0.name == name }) {
             return row.coveredByGlobal
@@ -52,12 +52,12 @@ extension AppStore {
         guard !repo.isReadOnly, !repo.vendors.isEmpty, let catalog = server(name) else { return nil }
         let owner = catalog.isGlobal ? catalog.name : catalog.coveredByGlobal
         guard let owner else { return nil }
-        let agents = catalog.globalAgents
-        guard !agents.isEmpty, repo.vendors.allSatisfy(agents.contains) else { return nil }
+        let agents = server(owner)?.globalAgents ?? catalog.globalAgents
+        guard repo.vendors.contains(where: { agents.contains($0) && catalog.allowedAgents?.contains($0) != false }) else { return nil }
         return owner
     }
 
-    /// True while `server` in `repo` is fully covered by a global server.
+    /// True while Global manages at least one agent in this repository.
     public func isCoveredByGlobal(_ server: RepoServerRow, in repo: RepoRow) -> Bool {
         globalOwner(of: server, in: repo) != nil
     }
@@ -65,20 +65,13 @@ extension AppStore {
     /// Concise one-line summary of which repositories keep `server` on if Global is turned off.
     public func globalKeepersLine(for server: CatalogServerRow) -> String? {
         let keepers = server.projectOn
-        if server.isGlobal {
-            if keepers.isEmpty {
-                return "Turning Global off stops it in all repositories"
-            }
-            let summary = keepers.count > 3
-                ? "\(keepers.prefix(3).joined(separator: ", ")) and \(keepers.count - 3) more"
-                : keepers.inWords
-            return "Stays on in \(summary) after Global off"
+        if keepers.isEmpty {
+            return server.isGlobal ? "Off in all projects when Global ends" : "Off in all projects"
         }
-        guard !keepers.isEmpty else { return nil }
         let summary = keepers.count > 3
             ? "\(keepers.prefix(3).joined(separator: ", ")) and \(keepers.count - 3) more"
             : keepers.inWords
-        return "On in \(summary)"
+        return server.isGlobal ? "Stays on in \(summary) when Global ends" : "On in \(summary)"
     }
 
     /// Runs a read-only `--dry-run` preview of turning `server` on or off globally.
@@ -150,7 +143,11 @@ extension AppStore {
                     box.outcome = .failed("MCPScope reported an unexpected global state for \(preview.server).")
                     return
                 }
+                connectionTests = connectionTests.filter { $0.key.server != preview.server }
                 if backups.value != nil { loadBackups() }
+                if configFiles.value != nil { loadConfigFiles() }
+                if imports.value != nil { loadImports() }
+                Task { await checkFoundRepos() }
                 postGlobalApplied(result, wasGlobal: wasGlobal, item: item)
                 box.outcome = .applied(result)
             } catch is CancellationError {
@@ -174,6 +171,7 @@ extension AppStore {
     public static func isStaleGlobalPreviewError(_ message: String) -> Bool {
         let lower = message.lowercased()
         return lower.contains("plan-sha")
+            || lower.contains("changed after the preview")
             || lower.contains("plan_sha")
             || lower.contains("plan sha")
             || lower.contains("changed since")
@@ -205,5 +203,23 @@ private extension CatalogServerRow {
         if isGlobal { return 0 }
         if globalBlockReason == nil { return 1 }
         return 2
+    }
+}
+
+extension RepoServerRow {
+    /// An absent switch disappears from the project when Global is turned off.
+    var savedProjectLabel: String {
+        switch savedEnabled {
+        case true: return "Restores on"
+        case false: return "Restores off"
+        case nil: return "Leaves project list"
+        }
+    }
+
+    func partialScope(in repo: RepoRow) -> String? {
+        guard partialGlobalBy != nil else { return nil }
+        let project = repo.vendors.filter { !globalAgents.contains($0) && allowedAgents?.contains($0) != false }
+        let state = savedEnabled == nil ? "no project entry" : enabled ? "on in project" : "off in project"
+        return "Global for \(globalAgents.map(Agent.name(of:)).inWords) · \(project.map(Agent.name(of:)).inWords) \(state)"
     }
 }

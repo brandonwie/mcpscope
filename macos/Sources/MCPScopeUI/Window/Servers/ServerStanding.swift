@@ -58,6 +58,9 @@ extension AppStore {
                 return line("No agent gets \(name) in \(use.cutOff.inWords)",
                             "The gateway is off. Agents need it for live servers. Choose In New Sessions below.", .problem)
             }
+            if server.isGlobal {
+                return line(state.word, "Global is on for \(server.globalAgents.map(Agent.name(of:)).inWords).", state.glyph)
+            }
             let isMissed = !use.active.isEmpty || !use.cutOff.isEmpty
             return line(state.word, isMissed ? use.sentence : "\(use.sentence), so no agent misses it.", state.glyph)
         }
@@ -66,13 +69,10 @@ extension AppStore {
             return line(failed.count == 1 ? "The connection test in \(repo) failed" : "\(failed.count) connection tests failed",
                         "The list below says why.", .problem, id: failedTest)
         }
-        if use.all.isEmpty {
-            if server.isGlobal {
-                let agents = server.globalAgents.map(Agent.name(of:)).inWords
-                return line("On globally", agents.isEmpty ? "Active globally." : "Active globally for \(agents).", .fine)
-            }
-            return line("Not in use", use.sentence + ".")
+        if server.isGlobal {
+            return line("On globally", "Available in every folder for \(server.globalAgents.map(Agent.name(of:)).inWords).", .fine)
         }
+        if use.all.isEmpty { return line("Not in use", use.sentence + ".") }
         if use.active.isEmpty { return line(use.sentence, "No agent gets it from MCPScope.") }
         return hasWorked(server) ? line("Works", use.sentence, .fine) : line(use.sentence, whyUnknown(server))
     }

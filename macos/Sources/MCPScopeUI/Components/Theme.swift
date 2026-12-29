@@ -8,7 +8,7 @@ package enum Theme {
     static let gap: CGFloat = 8
 
     package static let panelWidth: CGFloat = 360
-    package static let panelMaxHeight: CGFloat = 640
+    package static let panelMaxHeight: CGFloat = 700
     static let panelEdge: CGFloat = 14
     /// Where a name starts in the panel.
     static let panelText = panelEdge + gutter + gap
@@ -25,15 +25,15 @@ package enum Theme {
     static let sectionSpacing: CGFloat = 20
 
     /// MCPScope's crafted emerald-teal accent for controls, switches, focus rings and prominent buttons.
-    /// Maintains >= 4.8:1 contrast against white button labels in normal mode and >= 7:1 in Increased Contrast.
+    /// Paired with white labels in both appearances. Use BrandInkStyle for text on light surfaces.
     static let brand = Color(nsColor: NSColor(name: nil) { appearance in
         switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
         case .accessibilityHighContrastAqua:
             return NSColor(srgbRed: 0.024, green: 0.369, blue: 0.314, alpha: 1) // #065E50
         case .accessibilityHighContrastDarkAqua:
-            return NSColor(srgbRed: 0.047, green: 0.455, blue: 0.388, alpha: 1) // #0C7463
+            return NSColor(srgbRed: 0.024, green: 0.369, blue: 0.314, alpha: 1) // #065E50
         case .darkAqua:
-            return NSColor(srgbRed: 0.055, green: 0.506, blue: 0.431, alpha: 1) // #0E816E
+            return NSColor(srgbRed: 0.039, green: 0.478, blue: 0.408, alpha: 1) // #0A7A68
         default:
             return NSColor(srgbRed: 0.039, green: 0.478, blue: 0.408, alpha: 1) // #0A7A68
         }
@@ -51,8 +51,8 @@ extension Font {
     static let sectionTitle = Font.system(size: 15, weight: .semibold)
     static let cardTitle = Font.system(size: 14, weight: .semibold)
     static let metricValue = Font.system(size: 15, weight: .semibold)
-    static let navGroup = Font.system(size: 11.5, weight: .semibold)
-    static let navItem = Font.system(size: 13.5, weight: .medium)
+    static let navGroup = Font.system(size: 12, weight: .semibold)
+    static let navItem = Font.system(size: 14, weight: .medium)
     /// Explanations and other text of the second level. Nothing is smaller than 11 points.
     static let detail = Font.system(size: 12)
 }

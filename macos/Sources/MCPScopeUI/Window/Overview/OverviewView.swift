@@ -11,7 +11,7 @@ struct OverviewView: View {
                 AnswerBlock(answer: store.overviewAnswer, style: .hero)
                 if store.isFirstStart {
                     OverviewFirstSteps()
-                } else if !store.repos.isEmpty {
+                } else if !store.repos.isEmpty || store.servers.contains(where: \.isGlobal) {
                     FactStrip()
                     LastRequests(log: store.activity)
                 }

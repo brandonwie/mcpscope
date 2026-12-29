@@ -16,6 +16,13 @@ struct PanelServerRow: View {
         let state = repo.hasSwitches ? store.state(of: server, in: repo) : nil
         VStack(alignment: .leading, spacing: 0) {
             line(state)
+            if let note = server.partialScope(in: repo) {
+                Text(note)
+                    .font(.detail).foregroundStyle(.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, Theme.gutter + Theme.gap)
+                    .padding(.bottom, 6)
+            }
             if let failure = store.failure(of: item) {
                 FailureText(notice: failure, text: failure.detail ?? failure.text).padding(.bottom, 6)
             } else if let note = store.stillStartedNote(of: server.name, in: repo.slug) {
@@ -96,7 +103,8 @@ struct PanelServerRow: View {
                 }
                 if hasSwitch {
                     toggle(sentence(state))
-                        .controlSize(.small)
+                        .controlSize(.regular)
+                        .tint(Theme.brand)
                         .padding(.leading, Theme.gap)
                         .opacity(panel.isDimmed ? 0.6 : 1)
                 }
@@ -139,7 +147,9 @@ struct PanelServerRow: View {
     private func spoken(_ state: ServerState?) -> some View {
         if let globalBy {
             let label = globalBy == server.name ? "\(sentence(state)), Global" : "\(sentence(state)), Global via \(globalBy)"
-            Button(label) { store.leavePanel(for: .global(globalBy)) }
+            Button([label, server.partialScope(in: repo)].compactMap { $0 }.joined(separator: ", ")) {
+                store.leavePanel(for: .global(globalBy))
+            }
         } else if hasSwitch {
             toggle(sentence(state)).accessibilityActions {
                 if store.canUseNow(server, in: repo) { Button("Use Now", action: useNow) }

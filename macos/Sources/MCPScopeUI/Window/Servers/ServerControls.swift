@@ -15,6 +15,7 @@ public struct ServerControls: Equatable, Sendable {
     /// True when the requests go through MCPScope. So it can test the server, and it has a cache for it. A test goes the
     /// way of an agent, so it needs a repository.
     public let canTest: Bool
+    public let canClearCache: Bool
     /// The repositories where the server is on, for a test.
     public let testRepos: [String]
     /// Why no test can pass now.
@@ -37,7 +38,7 @@ extension AppStore {
     public func controls(of server: CatalogServerRow) -> ServerControls {
         let rows = repos.compactMap { repo in repo.servers.first { $0.name == server.name }.map { (repo: repo.slug, server: $0) } }
         let writable = Set(repos.filter { !$0.isReadOnly && !$0.isMissing }.map(\.slug))
-        let testable = rows.filter { $0.server.canTestConnection && writable.contains($0.repo) }
+        let testable = rows.filter { !$0.server.isGlobalCovered && $0.server.canTestConnection && writable.contains($0.repo) }
         let isAllowed = server.allowDaemonStdio == true
         let isProxied = server.isRemote
             ? server.isDaemonProxied
@@ -48,7 +49,8 @@ extension AppStore {
         return ServerControls(
             serviceObstacle: serviceObstacle,
             canPause: canPause(server.name),
-            canTest: isProxied,
+            canTest: isProxied && (!server.isGlobal || !testRepos.isEmpty),
+            canClearCache: isProxied,
             testRepos: testRepos,
             testObstacle: serviceObstacle ?? accountObstacle(of: server) ?? (testRepos.isEmpty ? whyNoRepo : nil),
             key: key(of: server),

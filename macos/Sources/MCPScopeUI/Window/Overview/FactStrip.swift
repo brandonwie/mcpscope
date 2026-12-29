@@ -4,7 +4,7 @@ import SwiftUI
 struct FactStrip: View {
     @Environment(AppStore.self) private var store
 
-    private let columns = [GridItem(.adaptive(minimum: 172, maximum: 280), spacing: 12)]
+    private let columns = [GridItem(.adaptive(minimum: 152, maximum: 280), spacing: 12)]
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
@@ -29,7 +29,7 @@ private struct FactButton: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(fact.glyph.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.brandInk))
                         .accessibilityHidden(true)
-                    Text(fact.kind.title)
+                    Text(fact.kind == .commandLineTool ? "Command line" : fact.kind.title)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.detail)
                         .lineLimit(1)
@@ -52,7 +52,8 @@ private struct FactButton: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 14)
             .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
             .cardContainer(radius: Theme.cardRadius, tint: fact.glyph, isHovered: isHovered)
             .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))

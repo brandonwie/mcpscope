@@ -9,9 +9,13 @@ public struct GlobalServerResult: Codable, Equatable, Sendable {
     public let files: [GlobalFileChange]
     /// Repository slugs where the server remains on via project settings after turning Global off.
     public let projectOn: [String]
+    public let projectOff: [String]
+    public let projectUnlisted: [String]
     /// Files or entries blocking the change. Do not apply while non-empty.
     public let blocked: [GlobalBlocker]
     public let planSHA256: String
+    /// Includes entry identities, independent of whether replacement has been approved.
+    public let reviewSHA256: String?
     public let backupID: String?
     public let notes: [String]
 
@@ -28,7 +32,10 @@ public struct GlobalServerResult: Codable, Equatable, Sendable {
         case server, enabled, agents, files, blocked, notes
         case dryRun = "dry_run"
         case projectOn = "project_on"
+        case projectOff = "project_off"
+        case projectUnlisted = "project_unlisted"
         case planSHA256 = "plan_sha256"
+        case reviewSHA256 = "review_sha256"
         case backupID = "backup_id"
     }
 }

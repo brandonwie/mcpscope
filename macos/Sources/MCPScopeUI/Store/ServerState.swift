@@ -40,7 +40,7 @@ extension AppStore {
         if server.isPaused && server.effectiveStdioMode == "direct" { return ServerState("Paused for Live sessions", short: "Live paused", .paused) }
         let use = use(of: server.name)
         if let state = trouble(with: server) {
-            return state.glyph == .problem && use.active.isEmpty && use.cutOff.isEmpty
+            return state.glyph == .problem && !server.isGlobal && use.active.isEmpty && use.cutOff.isEmpty
                 ? ServerState(state.word, short: state.shortWord) : state
         }
         if !use.cutOff.isEmpty { return ServerState("Not working", .problem) }

@@ -25,6 +25,10 @@ extension AppStore {
     /// - Parameter seen: What the user has switched before, for Undo. Nothing changes when something else has the name now.
     @discardableResult
     func setServer(_ server: String, in repo: String, on: Bool, exposure: Exposure?, since seen: Seen?) -> Task<Void, Never> {
+        if let row = self.repo(repo), let owner = globalOwner(ofCatalogServer: server, in: row) {
+            show(.global(owner))
+            return Task {}
+        }
         if exposure == .gateway, askToRun(server, in: repo, on: on) { return Task {} }
         return setServer(server, in: repo, on: on, exposure: exposure, since: seen, isApproved: false)
     }
@@ -332,7 +336,8 @@ extension AppStore {
     /// A server that lets everybody in can still want a key for one of its tools.
     private func postNoSignIn(at server: String, refused call: RefusedCall?) {
         guard let call else {
-            let next = use(of: server).active.isEmpty ? "Turn it on in a repository to use it." : "Agents can use it already."
+            let next = use(of: server).active.isEmpty && self.server(server)?.isGlobal != true
+                ? "Turn it on in Global or in a repository." : "Agents can use it already."
             return post(.info, "\(server) needs no sign-in. \(next)", about: .server(server))
         }
         let kind = call.tool == nil ? "request" : "tool", name = call.tool ?? call.method

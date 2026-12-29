@@ -124,6 +124,9 @@ private struct Words {
         case let .restoredTrust(slug):
             effect = "Codex uses the settings of \(slug) again."
             kept = "Everything else stays as it is now."
+        case let .restoredGlobalServer(name):
+            effect = "MCPScope brings back the Global setting and selected agents that \(name) had before this restore."
+            kept = "Other servers, sign-ins and keys stay as they are now."
         case let .globalServer(name):
             effect = "MCPScope takes back the global change for \(name)."
             kept = "Other servers, sign-ins and keys stay as they are now."

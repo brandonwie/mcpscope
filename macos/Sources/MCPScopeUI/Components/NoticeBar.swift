@@ -7,7 +7,7 @@ extension View {
     }
 }
 
-/// One grounded status bar. An error stays until the user closes it. Everything else leaves by itself.
+/// An error stays until the user closes it. Other notices expire.
 private struct NoticeBar: View {
     let store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -120,8 +120,9 @@ private struct NoticeBar: View {
                     closeButton
                 }
             }
+            .controlSize(.large)
             .padding(.horizontal, Theme.pageEdge)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
         }
         .background {
             ZStack {
@@ -134,16 +135,61 @@ private struct NoticeBar: View {
     }
 
     private func words(_ text: String, _ detail: String?, lines: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(text).font(.system(size: 13.5, weight: .medium))
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.cardTitle)
             if let detail, !detail.isEmpty {
-                Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines).help(detail)
+                if detail.count > 200 || detail.split(separator: "\n").count > 3 {
+                    NoticeDetails(title: text, detail: detail)
+                } else {
+                    Text(detail).font(.body).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines).help(detail)
+                }
             }
         }
         // The window asks for the least height too. Without a least width the text would answer with one letter in each
         // line, and the whole window would slide up. The ideal width is the least one beside the buttons.
         .frame(minWidth: 160, idealWidth: 180, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Long lists of files should never push a small window out of the way.
+/// Keep the reason visible and make the complete message selectable.
+private struct NoticeDetails: View {
+    let title: String
+    let detail: String
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(detail.split(separator: "\n").first.map(String.init) ?? detail)
+                .font(.body).foregroundStyle(.detail).lineLimit(2)
+            Button {
+                expanded = true
+            } label: {
+                Label("Show full message", systemImage: "text.alignleft")
+                    .font(.body.weight(.medium)).foregroundStyle(.brandInk)
+                    .frame(minHeight: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $expanded, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(title).font(.sectionTitle).accessibilityAddTraits(.isHeader)
+                    Divider()
+                    ScrollView {
+                        Text(detail).lineSpacing(4).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: 255)
+                    HStack {
+                        Button("Copy") { Clipboard.copy(title + "\n" + detail) }
+                        Spacer()
+                        Button("Done") { expanded = false }.keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(18).frame(width: 480)
+            }
+        }
     }
 }
 
@@ -158,7 +204,7 @@ struct CloseButton: View {
             Image(systemName: "xmark")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(isHovered ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
-                .frame(width: 26, height: 26)
+                .frame(width: 32, height: 32)
                 .background {
                     Circle()
                         .fill(isHovered ? AnyShapeStyle(.cardHoverFill) : AnyShapeStyle(Color.clear))

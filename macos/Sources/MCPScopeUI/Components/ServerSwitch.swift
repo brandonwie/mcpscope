@@ -15,6 +15,9 @@ struct ServerSwitch: View {
             LateProgress(isActive: store.isPending(.serverInRepo(server: server.name, repo: repo.slug)))
             Toggle(label ?? server.name, isOn: isOn)
                 .toggleStyle(.switch)
+                .controlSize(.regular)
+                .tint(Theme.brand)
+                .frame(minWidth: 44, minHeight: 32, alignment: .trailing)
                 .hidesLabel(isOn: isOn)
         }
         .contentShape(Rectangle())

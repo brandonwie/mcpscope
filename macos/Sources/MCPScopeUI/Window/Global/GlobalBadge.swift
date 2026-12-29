@@ -31,7 +31,7 @@ struct GlobalLinkBadge: View {
                     .font(.system(size: compact ? 11 : 12, weight: .semibold))
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
+                    .font(.system(size: compact ? 12 : 13, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.right")
@@ -41,7 +41,7 @@ struct GlobalLinkBadge: View {
             }
             .foregroundStyle(.brandInk)
             .padding(.horizontal, compact ? 8 : 10)
-            .frame(minHeight: compact ? 24 : 28)
+            .frame(minHeight: compact ? 28 : 34)
             .background {
                 ZStack {
                     Capsule()

@@ -108,6 +108,11 @@ extension AppStore {
         case .everything:
             let used = repos.filter { !$0.isReadOnly && $0.servers.contains(where: \.enabled) }
             let ready = Set(used.flatMap(\.readyServers).map(\.name)).count
+            let global = servers.filter { $0.isGlobal && !$0.isPaused }
+            if !global.isEmpty && used.isEmpty {
+                return .init(id: "global-ready", glyph: .fine, title: title,
+                             detail: "\(count(global.count, "server")) available in every folder")
+            }
             guard !repos.isEmpty else {
                 return .init(id: "empty", glyph: .fine, title: "No repository yet", detail: "Connect one to choose its servers.", showsGlyph: false)
             }
@@ -133,7 +138,7 @@ extension AppStore {
 
     private func hasReadyServer(in scope: Answer.Scope) -> Bool {
         switch scope {
-        case .everything: return repos.contains { !$0.isReadOnly && !$0.readyServers.isEmpty }
+        case .everything: return servers.contains { $0.isGlobal && !$0.isPaused } || repos.contains { !$0.isReadOnly && !$0.readyServers.isEmpty }
         case let .repo(slug): return repo(slug)?.readyServers.isEmpty == false
         case let .server(name): return server(name)?.isPaused == false
         }

@@ -297,7 +297,7 @@ struct AppChecks {
 
         let keys = [
             "Settings…": ",", "Quit MCPScope": "q", "Connect Repository…": "o", "Undo": "z", "Find": "f",
-            "Overview": "1", "Servers": "2", "Activity": "3", "Repositories": "4", "Connect": "5", "Health": "6", "Backups": "7",
+            "Overview": "1", "Global": "2", "Servers": "3", "Activity": "4", "Repositories": "5", "Connect": "6", "Health": "7", "Backups": "8",
             "Refresh": "r", "MCPScope": "0", "MCPScope Help": "?", "Report an Issue": "",
         ]
         let own = menu.ownItems

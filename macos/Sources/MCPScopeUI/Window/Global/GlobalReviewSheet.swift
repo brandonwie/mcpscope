@@ -19,7 +19,7 @@ struct GlobalReviewRequest: Identifiable, Equatable {
 /// Modal preview and confirmation sheet for turning a server on/off globally or changing its global agents.
 /// Runs read-only `--dry-run` previews, tracks generation tokens to apply only the latest preview hash,
 /// blocks apply on any blocker, and requires explicit opt-in consent for `--replace` only on eligible personal entries.
-struct GlobalReviewSheet: View {
+package struct GlobalReviewSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -29,6 +29,8 @@ struct GlobalReviewSheet: View {
 
     @State private var selectedAgents: Set<String> = []
     @State private var replaceApproved = false
+    @State private var approvedEntries: [GlobalBlocker] = []
+    @State private var approvedReview: String?
     @State private var isLoadingPreview = false
     @State private var isApplying = false
     @State private var previewGeneration = 0
@@ -65,10 +67,11 @@ struct GlobalReviewSheet: View {
         guard let preview, previewKey == currentKey else { return false }
         guard !preview.isBlocked, !preview.planSHA256.isEmpty else { return false }
         if targetEnabled, orderedSelectedAgents.isEmpty { return false }
+        if request.mode == .editAgents && preview.files.allSatisfy(\.isUnchanged) { return false }
         return true
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
@@ -101,7 +104,9 @@ struct GlobalReviewSheet: View {
             Divider()
             footer
         }
-        .frame(width: 580, height: targetEnabled ? 590 : 480)
+        .frame(width: 600, height: targetEnabled ? 540 : 460)
+        .interactiveDismissDisabled(isApplying)
+        .tint(Theme.brand)
         .background(.appCanvas)
         .onAppear {
             if targetEnabled {
@@ -147,6 +152,10 @@ struct GlobalReviewSheet: View {
                 Text(sheetTitle)
                     .font(.pageHeadline)
                     .accessibilityAddTraits(.isHeader)
+                if let identity = serverIdentity {
+                    Text(identity).font(.body.weight(.medium)).foregroundStyle(.brandInk)
+                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(identity)
+                }
                 Text(sheetSubtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(.detail)
@@ -160,20 +169,29 @@ struct GlobalReviewSheet: View {
 
     private var sheetTitle: String {
         switch request.mode {
-        case .enable: return "Turn On \(request.server.name) Globally"
-        case .editAgents: return "Update Global Agents for \(request.server.name)"
-        case .disable: return "Turn Off \(request.server.name) Globally"
+        case .enable: return "Use \(request.server.name) in every folder?"
+        case .editAgents: return "Choose agents for \(request.server.name)"
+        case .disable: return "Restore projects for \(request.server.name)?"
         }
+    }
+
+    private var serverIdentity: String? {
+        let server = request.server
+        let destination = server.isRemote ? server.url.flatMap { URL(string: $0)?.host } : server.command
+        let parts = [destination, server.account].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var sheetSubtitle: String {
         switch request.mode {
         case .enable:
-            return "Choose which agents receive \(request.server.name) globally and review every config file change before applying."
+            return request.server.isRemote
+                ? "Selected agents will use one personal entry, including outside your projects."
+                : "Selected agents can start this local command in any folder. Check it before continuing."
         case .editAgents:
-            return "Add or remove agents for \(request.server.name) globally and review the resulting config file changes."
+            return "Removing an agent gives it back its saved project settings."
         case .disable:
-            return "Review which global entries will be removed and which repositories will keep \(request.server.name) on via project settings."
+            return "Global entries will be removed. Your original project switches will take effect again."
         }
     }
 
@@ -193,7 +211,7 @@ struct GlobalReviewSheet: View {
                     .monospacedDigit()
             }
 
-            VStack(spacing: 6) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(Agent.connectable, id: \.self) { agent in
                     let isAllowed = allowedSet.contains(agent)
                     let isOn = selectedAgents.contains(agent)
@@ -270,15 +288,15 @@ struct GlobalReviewSheet: View {
                 // Blockers & actionable file problems (never exposing config/secret values).
                 if !preview.hardBlockers.isEmpty {
                     blockersCard(
-                        title: preview.hardBlockers.count == 1 ? "1 File Problem Blocks This Change" : "\(preview.hardBlockers.count) File Problems Block This Change",
-                        subtitle: "Resolve these file issues first, then click Refresh Preview. No values are read or shown.",
+                        title: preview.hardBlockers.count == 1 ? "One file needs attention" : "\(preview.hardBlockers.count) files need attention",
+                        subtitle: "Review these files and refresh the preview. Private values stay hidden.",
                         glyph: .critical,
                         blockers: preview.hardBlockers
                     )
                 }
 
                 if targetEnabled && (!preview.replaceableBlockers.isEmpty || replaceApproved) {
-                    replaceConsentSection(replaceable: preview.replaceableBlockers)
+                    replaceConsentSection(replaceable: replaceApproved ? approvedEntries : preview.replaceableBlockers)
                 } else if !targetEnabled && !preview.replaceableBlockers.isEmpty {
                     blockersCard(
                         title: "File Problems Block Turning Off",
@@ -288,11 +306,8 @@ struct GlobalReviewSheet: View {
                     )
                 }
 
-                // Planned file changes.
-                filesSection(preview.files)
-
-                // Affected repositories & project_on keepers.
                 affectedRepositoriesSection(preview)
+                filesSection(preview.files)
 
                 // Additional CLI notes.
                 if !preview.notes.isEmpty {
@@ -370,12 +385,12 @@ struct GlobalReviewSheet: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     GlyphView(glyph: .problem, size: 14)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(replaceApproved ? "Personal Entries Approved for Replacement" : "Existing Personal Entries Found")
+                        Text(replaceApproved ? "Entries to replace" : "This name is already in use")
                             .font(.cardTitle)
                             .accessibilityAddTraits(.isHeader)
                         Text(replaceApproved
-                             ? "MCPScope will back up and replace the eligible personal entries listed below."
-                             : "These agent files already define a personal entry for \(request.server.name). MCPScope will not overwrite them unless you explicitly approve replacement below.")
+                             ? "Check each entry marked Replace in the file list below."
+                             : "Leave the agent unchecked to keep its own settings.")
                             .font(.detail)
                             .foregroundStyle(.detail)
                             .fixedSize(horizontal: false, vertical: true)
@@ -419,21 +434,24 @@ struct GlobalReviewSheet: View {
                     get: { replaceApproved },
                     set: { newValue in
                         guard !isApplying else { return }
+                        approvedEntries = newValue ? replaceable : []
+                        approvedReview = newValue ? preview?.reviewSHA256 : nil
                         replaceApproved = newValue
                         applyError = nil
                         loadPreview()
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Replace eligible existing personal entries for \(request.server.name)")
+                        Text("I checked the account. Replace these entries.")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("MCPScope saves a backup first so you can undo this change later.")
+                        Text("The originals return when you turn Global off.")
                             .font(.detail)
                             .foregroundStyle(.detail)
                     }
                 }
                 .toggleStyle(.checkbox)
-                .disabled(isApplying)
+                .accessibilityIdentifier("global.replace")
+                .disabled(isApplying || isLoadingPreview)
                 .padding(.top, 2)
             }
         }
@@ -445,7 +463,7 @@ struct GlobalReviewSheet: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Planned Config Changes")
+                Text("Files to change")
                     .font(.sectionTitle)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -474,75 +492,46 @@ struct GlobalReviewSheet: View {
     }
 
     private func affectedRepositoriesSection(_ preview: GlobalServerResult) -> some View {
-        let repoFileSlugs = Array(Set(preview.files.compactMap { $0.repo?.isEmpty == false ? $0.repo : nil })).sorted()
         let keepers = preview.projectOn
-
+        let off = preview.projectOff
+        let unlisted = preview.projectUnlisted
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Affected Repositories")
-                .font(.sectionTitle)
-                .accessibilityAddTraits(.isHeader)
-
-            SectionCard(padding: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !targetEnabled {
-                        if keepers.isEmpty {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.detail)
-                                    .accessibilityHidden(true)
-                                Text("No repository keeps \(request.server.name) on individually. Turning Global off stops it everywhere.")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.detail)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "folder.fill")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.brandInk)
-                                        .accessibilityHidden(true)
-                                    Text("Stays on in \(keepers.inWords)")
-                                        .font(.system(size: 13, weight: .semibold))
-                                }
-                                Text("These repositories have their own project setting turned on, so \(request.server.name) stays active there after Global is turned off.")
-                                    .font(.detail)
-                                    .foregroundStyle(.detail)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+            if !keepers.isEmpty || !off.isEmpty || !unlisted.isEmpty {
+                Text(targetEnabled ? "When you turn Global off" : "Project settings after this change")
+                    .font(.sectionTitle).accessibilityAddTraits(.isHeader)
+                SectionCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !keepers.isEmpty {
+                            projectSummary("On", icon: "checkmark.circle.fill", names: keepers, active: true)
                         }
-                    } else if !keepers.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.brandInk)
-                                .accessibilityHidden(true)
-                            Text("Already on in \(keepers.inWords). Their repository settings are preserved if you later turn Global off.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.detail)
-                                .fixedSize(horizontal: false, vertical: true)
+                        if !off.isEmpty {
+                            if !keepers.isEmpty { Divider() }
+                            projectSummary("Off", icon: "minus.circle", names: off, active: false)
                         }
-                    }
-
-                    if !repoFileSlugs.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: "doc.badge.gearshape")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.detail)
-                                .accessibilityHidden(true)
-                            Text("Repository config files updated: \(repoFileSlugs.inWords).")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.detail)
-                                .fixedSize(horizontal: false, vertical: true)
+                        if !unlisted.isEmpty {
+                            if !off.isEmpty || !keepers.isEmpty { Divider() }
+                            projectSummary("Not listed", icon: "folder", names: unlisted, active: false)
                         }
-                    } else if targetEnabled && keepers.isEmpty {
-                        Text("No repository config files need changes. Connected repositories using the selected agents will inherit \(request.server.name) from Global.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.detail)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+        }
+    }
+
+    private func projectSummary(_ label: String, icon: String, names: [String], active: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label(label, systemImage: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(active ? AnyShapeStyle(.brandInk) : AnyShapeStyle(.detail))
+                .frame(width: 100, alignment: .leading)
+            if names.count > 4 {
+                DisclosureGroup("\(names.count) projects") {
+                    Text(names.inWords).frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.tint(Theme.brand)
+            } else {
+                Text(names.isEmpty ? "No projects" : names.inWords)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -571,49 +560,41 @@ struct GlobalReviewSheet: View {
             Button {
                 staleNotice = nil
                 applyError = nil
+                replaceApproved = false
                 loadPreview()
             } label: {
-                Label("Refresh Preview", systemImage: "arrow.clockwise")
+                Image(systemName: "arrow.clockwise")
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.bordered)
             .disabled(isLoadingPreview || isApplying || (targetEnabled && orderedSelectedAgents.isEmpty))
-            .help("Re-check agent config files and regenerate the plan")
-
-            if let statusText = footerStatusText {
-                Text(statusText)
-                    .font(.detail)
-                    .foregroundStyle(.detail)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            .help("Refresh preview").accessibilityLabel("Refresh preview")
+            .accessibilityIdentifier("global.refresh")
+            if let status = footerStatusText {
+                Text(status).font(.detail).foregroundStyle(.detail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Spacer(minLength: 8)
-
-            if isApplying {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Applying global change")
-            }
-
+            Spacer(minLength: 6)
+            if isApplying { ProgressView().controlSize(.small).accessibilityLabel("Applying change") }
             Button("Cancel", role: .cancel) { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .disabled(isApplying)
-
+                .keyboardShortcut(.cancelAction).disabled(isApplying)
+                .accessibilityIdentifier("global.cancel")
             Button(confirmButtonTitle, action: apply)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(Theme.brand)
                 .keyboardShortcut(staleNotice == nil && !replaceApproved ? .defaultAction : nil)
                 .disabled(!canApply)
+                .accessibilityIdentifier("global.confirm")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .controlSize(.large)
+        .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.cardFill)
     }
 
     private var confirmButtonTitle: String {
         switch request.mode {
-        case .enable: return replaceApproved ? "Replace and Turn On" : "Turn On Globally"
-        case .editAgents: return replaceApproved ? "Replace and Update" : "Update Global Agents"
-        case .disable: return "Turn Off Globally"
+        case .enable: return replaceApproved ? "Replace and Turn On" : "Turn On Global"
+        case .editAgents: return replaceApproved ? "Replace and Update" : "Update Agents"
+        case .disable: return "Turn Off Global"
         }
     }
 
@@ -623,10 +604,13 @@ struct GlobalReviewSheet: View {
         if previewError != nil { return "Preview failed" }
         if preview?.isBlocked == true {
             return preview?.canUnblockWithReplace == true && targetEnabled
-                ? "Approve replacement or resolve files"
-                : "Blocked — resolve file issues above"
+                ? "Review existing entries"
+                : "Check the files above"
         }
-        if canApply { return "Creates backup first" }
+        if request.mode == .editAgents && preview?.files.allSatisfy(\.isUnchanged) == true {
+            return "Choose different agents to update"
+        }
+        if canApply { return "A backup is saved first" }
         return nil
     }
 
@@ -658,6 +642,17 @@ struct GlobalReviewSheet: View {
                     replace: key.replace
                 )
                 guard !Task.isCancelled, generation == previewGeneration else { return }
+                if key.replace {
+                    let reviewed = Set(approvedEntries.map { "\($0.agent)|\($0.path)" })
+                    let replacing = Set(result.files.filter { $0.kind == .replace }.map { "\($0.agent)|\($0.path)" })
+                    if reviewed != replacing || approvedReview != result.reviewSHA256 {
+                        replaceApproved = false
+                        approvedEntries = []
+                        staleNotice = "The personal entries changed. Check them again before replacing them."
+                        loadPreview()
+                        return
+                    }
+                }
                 preview = result
                 previewKey = key
                 isLoadingPreview = false
@@ -667,7 +662,7 @@ struct GlobalReviewSheet: View {
                 guard !Task.isCancelled, generation == previewGeneration else { return }
                 preview = nil
                 previewKey = nil
-                previewError = error.localizedDescription
+                previewError = store.describe(error).asSentence
                 isLoadingPreview = false
             }
         }
@@ -687,6 +682,8 @@ struct GlobalReviewSheet: View {
             case .applied:
                 dismiss()
             case let .blocked(blockedResult):
+                replaceApproved = false
+                approvedEntries = []
                 preview = blockedResult
                 previewKey = currentKey
                 if blockedResult.isBlocked {
@@ -737,13 +734,9 @@ private struct AgentToggleRow: View {
                 Spacer(minLength: 8)
 
                 if !isAllowed {
-                    Text("Not allowed for this server")
+                    Text("Unavailable")
                         .font(.detail)
                         .foregroundStyle(.detail)
-                } else {
-                    Text(isOn ? "Selected" : "Not selected")
-                        .font(.detail)
-                        .foregroundStyle(isOn ? AnyShapeStyle(.brandInk) : AnyShapeStyle(.detail))
                 }
             }
             .padding(.horizontal, 12)
@@ -765,6 +758,7 @@ private struct AgentToggleRow: View {
         .buttonStyle(.plain)
         .disabled(isDisabled)
         .onHover { isHovered = $0 }
+        .accessibilityIdentifier("global.agent.\(agent)")
         .accessibilityLabel(Agent.name(of: agent))
         .accessibilityValue(!isAllowed ? "Not allowed" : isOn ? "Selected" : "Not selected")
         .accessibilityAddTraits(.isButton)
@@ -838,5 +832,11 @@ private struct GlobalFileChangeRow: View {
                 .foregroundStyle(file.isUnchanged ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
         }
         .frame(width: 90, alignment: .leading)
+    }
+}
+
+extension GlobalReviewSheet {
+    package init(server: CatalogServerRow, enabled: Bool) {
+        self.init(request: GlobalReviewRequest(server: server, mode: enabled ? (server.isGlobal ? .editAgents : .enable) : .disable))
     }
 }

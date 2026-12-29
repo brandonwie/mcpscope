@@ -76,6 +76,10 @@ struct PageForm<Content: View>: View {
         GeometryReader { page in
             Form { content }
                 .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .background(.appCanvas)
+                .environment(\.defaultMinListRowHeight, 44)
+                .tint(Theme.brand)
                 // The empty sides scroll too, and the scroll bar stands at the edge of the window.
                 .contentMargins(.horizontal, max(0, (page.size.width - Theme.formWidth) / 2), for: .scrollContent)
         }

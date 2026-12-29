@@ -111,7 +111,7 @@ private struct NoServers: View {
             ServiceProblem(problem: problem)
         } else if store.servers.isEmpty {
             EmptyPage("No Servers Yet", symbol: "server.rack",
-                      text: "Take over the servers that your agents already use, or add one yourself. Then turn it on in a repository.") {
+                      text: "Take over the servers that your agents already use, or add one yourself. Then turn it on in Global or in a repository.") {
                 Button("Import Servers…") { store.show(.connect) }.buttonStyle(.borderedProminent)
                 Button("Add Server…") { isAdding = true }
             }

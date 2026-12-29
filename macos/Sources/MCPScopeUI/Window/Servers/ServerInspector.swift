@@ -19,6 +19,7 @@ struct ServerInspector: View {
 }
 
 private struct ServerDetails: View {
+    @Environment(AppStore.self) private var store
     let server: CatalogServerRow
 
     var body: some View {
@@ -29,6 +30,10 @@ private struct ServerDetails: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
+                if server.isGlobal || server.coveredByOtherGlobal != nil {
+                    let owner = server.coveredByGlobal ?? server.name
+                    GlobalLinkBadge(owner: owner, serverName: server.name) { store.show(.global(owner)) }
+                }
                 ServerAnswer(server: server)
                 if server.signIn != .byAgent {
                     Divider()

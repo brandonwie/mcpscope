@@ -44,6 +44,7 @@ extension BackupRecord {
         case let .trustedRepo(slug): return ("Let Codex trust \(slug)", "Letting Codex trust \(slug)")
         case let .globalServer(name): return ("Changed global settings for \(name)", "Changing global settings for \(name)")
         case let .restoredRepo(name), let .restoredServer(name): return ("Restored \(name)", "Restoring \(name)")
+        case let .restoredGlobalServer(name): return ("Restored Global for \(name)", "Restoring Global for \(name)")
         case .restoredImport: return ("Took back an import", "Taking back an import")
         case .restoredHome: return ("Took back the move of the old data", "Taking back the move of the old data")
         case .restoredSettings: return ("Brought the old settings back", "Bringing the old settings back")
@@ -85,7 +86,10 @@ extension BackupRecord {
     }
 
     /// The repo that the change was about. An import, a server and the settings have no folder.
-    private var subject: String { repoPath.isEmpty ? "\(repoSlug) \(server ?? "")" : repoPath }
+    private var subject: String {
+        if let globalServer { return "Global \(globalServer)" }
+        return repoPath.isEmpty ? "\(repoSlug) \(server ?? "")" : repoPath
+    }
 
     public var onlyCopyWarning: String? {
         onlyCopyOf.isEmpty ? nil : "This backup holds the only copy of \(onlyCopyOf.inWords)."

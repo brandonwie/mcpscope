@@ -7,6 +7,13 @@ struct OverviewFirstSteps: View {
     var body: some View {
         PageSection("Get Started", symbol: "arrow.right.circle") {
             VStack(alignment: .leading, spacing: 12) {
+                if !store.servers.isEmpty {
+                    StepCard(symbol: "globe", title: "Use a server in every folder",
+                             text: "Choose which agents get it. You can change your mind later.") {
+                        Button("Open Global") { store.show(.global()) }
+                            .buttonStyle(.bordered).controlSize(.large)
+                    }
+                }
                 StepCard(
                     symbol: "folder.badge.plus",
                     title: "Connect a repository",

@@ -24,7 +24,7 @@ struct ServerCell: View {
         case .tools:
             ToolCount(row: row)
         case .usedBy:
-            Text(store.users(of: row)).lineLimit(1).truncationMode(.tail).help(row.usedBy.joined(separator: "\n"))
+            Text(store.users(of: row)).lineLimit(1).truncationMode(.tail).help(row.isGlobal ? "Available in every folder" : row.usedBy.joined(separator: "\n"))
         case let .repo(slug):
             if let repo = store.repo(slug) { RepoCheckbox(store: store, server: row.name, repo: repo) }
         }
@@ -84,7 +84,7 @@ private struct RepoCheckbox: View {
                     Image(systemName: "globe")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.brandInk)
-                        .frame(width: 24, height: 22)
+                        .frame(width: 32, height: 32)
                         .background {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(.brandWash)
@@ -103,7 +103,10 @@ private struct RepoCheckbox: View {
                     set: { store.setServer(server, in: repo.slug, on: $0) }
                 ))
                 .toggleStyle(.checkbox)
+                .controlSize(.large)
                 .labelsHidden()
+                .frame(minWidth: 32, minHeight: 32)
+                .contentShape(Rectangle())
                 .overlay(alignment: .trailing) {
                     LateProgress(isActive: store.isPending(.serverInRepo(server: server, repo: repo.slug))).offset(x: 20)
                 }

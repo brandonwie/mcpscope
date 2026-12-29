@@ -41,6 +41,26 @@ func sceneProblem(_ window: NSWindow, scene: String, store: AppStore) -> String?
         return "invalid content bounds \(view.bounds)"
     }
     switch scene {
+    case "window-global", "window-global-many":
+        guard store.section == .global, store.globalCatalogServers.first?.isGlobal == true,
+              store.globalCatalogServers.contains(where: { !$0.isGlobal }) else {
+            return "Global must show active and available servers"
+        }
+    case "window-global-first", "panel-global-first", "window-global-details":
+        guard !store.isFirstStart, store.server("notion")?.isGlobal == true,
+              store.repos.isEmpty, store.serversToPause.contains(where: { $0.name == "notion" }) else {
+            return "a Global setup needs no project"
+        }
+    case "window-global-partial":
+        guard let repo = store.repo("web-app"), let row = repo.servers.first(where: { $0.name == "notion" }),
+              row.partialGlobalBy == "notion", row.savedEnabled == false, !row.enabled else {
+            return "Global for one agent changed another agent’s saved choice"
+        }
+    case "window-global-repository":
+        guard let repo = store.repo("web-app"), let row = repo.servers.first(where: { $0.name == "notion" }),
+              store.isCoveredByGlobal(row, in: repo), !store.hasSwitch(row, in: repo) else {
+            return "a Global server must link to Global in the repository"
+        }
     case "window-servers", "window-servers-none-selected", "window-servers-many", "window-servers-one-repository",
          "window-servers-local", "window-servers-found", "window-servers-error",
          "window-servers-tested", "window-servers-details-toggled", "window-servers-read-only":

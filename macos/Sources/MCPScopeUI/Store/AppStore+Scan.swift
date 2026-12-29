@@ -134,7 +134,7 @@ extension AppStore {
             var checked = repos, waiting = repos.indices.makeIterator()
             func checkNext() {
                 guard let index = waiting.next() else { return }
-                group.addTaskUnlessCancelled { (index, await self.check(repos[index])) }
+                _ = group.addTaskUnlessCancelled { (index, await self.check(repos[index])) }
             }
             for _ in 0..<4 { checkNext() }
             for await (index, repo) in group {

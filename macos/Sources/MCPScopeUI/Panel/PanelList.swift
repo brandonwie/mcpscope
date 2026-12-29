@@ -121,26 +121,30 @@ private struct FloatingScroller: NSViewRepresentable {
     }
 }
 
-/// The two ways to begin, with full-width easy-to-click buttons and icons + words.
+/// Entry points when the user has not connected a project yet.
 private struct PanelFirstSteps: View {
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Without a service the header has the prominent button already.
-            if panel.lines.first?.line.button == nil {
-                connectButton.buttonStyle(.borderedProminent)
-            } else {
-                connectButton.buttonStyle(.bordered)
+            if !store.servers.isEmpty {
+                Button {
+                    store.leavePanel(for: .global())
+                } label: {
+                    Label("Global Servers", systemImage: "globe")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PanelStartButton(prominent: panel.lines.first?.line.button == nil && !store.isFirstStart))
             }
+            connectButton.buttonStyle(PanelStartButton(prominent: panel.lines.first?.line.button == nil && store.isFirstStart))
             Button {
                 store.leavePanel(for: .connect)
             } label: {
                 Label("Import Servers…", systemImage: "square.and.arrow.down")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(PanelStartButton(prominent: false))
         }
         .controlSize(.large)
         .padding(.horizontal, Theme.panelEdge)
@@ -155,5 +159,24 @@ private struct PanelFirstSteps: View {
             Label("Connect Repository…", systemImage: "folder.badge.plus")
                 .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// An opaque label surface keeps button text legible over the panel material.
+private struct PanelStartButton: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .frame(minHeight: 36)
+            .background {
+                RoundedRectangle(cornerRadius: Theme.controlRadius)
+                    .fill(prominent ? AnyShapeStyle(Theme.brand) : AnyShapeStyle(.cardFill))
+                    .strokeBorder(.cardBorder, lineWidth: 1)
+            }
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(Rectangle())
     }
 }

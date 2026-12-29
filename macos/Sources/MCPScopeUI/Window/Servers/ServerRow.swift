@@ -17,6 +17,7 @@ public struct ServerRow: Identifiable, Equatable, Sendable {
     public let toolCount: Int?
     /// The repositories where it is on, sorted by name.
     public let usedBy: [String]
+    public let isGlobal: Bool
     /// MCPScope has no switch for a server with own sign-in.
     private let hasSwitch: Bool
 
@@ -27,6 +28,7 @@ public struct ServerRow: Identifiable, Equatable, Sendable {
         target = server.isRemote ? server.url ?? "" : server.commandPreview
         toolCount = server.toolCount.flatMap { $0 > 0 ? $0 : nil }
         self.usedBy = usedBy
+        self.isGlobal = server.isGlobal
         hasSwitch = server.signIn != .byAgent
     }
 
@@ -61,7 +63,8 @@ extension AppStore {
     /// The repositories that use a server, in one line. A repository that MCPScope only reads counts like the others,
     /// because the server can be off there.
     public func users(of row: ServerRow) -> String {
-        repos.count > 1 && repos.map(\.slug).allSatisfy(row.usedBy.contains) ? "All repositories" : row.usedBy.joined(separator: ", ")
+        if row.isGlobal { return "Global" }
+        return repos.count > 1 && repos.map(\.slug).allSatisfy(row.usedBy.contains) ? "All repositories" : row.usedBy.joined(separator: ", ")
     }
 
     /// Where a server runs, and who starts it.

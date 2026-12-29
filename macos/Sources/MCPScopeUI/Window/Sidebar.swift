@@ -41,15 +41,18 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             SidebarBrandHeader()
             Divider().opacity(0.6)
+            // Keep Global within reach when the project list is long.
+            RailGroup(title: "Workspace") {
+                ForEach(primaryDestinations) { destination in
+                    sectionRow(destination)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        RailGroup(title: "Workspace") {
-                            ForEach(primaryDestinations) { destination in
-                                sectionRow(destination)
-                            }
-                        }
-
                         SidebarRepositories(selectedItem: selectedItem)
 
                         RailGroup(title: "Setup") {
@@ -62,13 +65,12 @@ struct Sidebar: View {
                     .padding(.vertical, 12)
                 }
                 .scrollIndicators(.automatic)
-                // The panel, a link or a button can open a place that a long list does not show now. In a new window the
-                // scroll view has no size yet. Without the wait it would scroll away from a place that it shows anyway.
                 .task(id: selectedItem) {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    if !Task.isCancelled, let place = selectedItem {
-                        scroll.scrollTo(place, anchor: .center)
-                    }
+                    guard let place = selectedItem else { return }
+                    if case let .section(section) = place,
+                       primaryDestinations.contains(where: { $0.section == section }) { return }
+                    await Task.yield()
+                    if !Task.isCancelled { scroll.scrollTo(place) }
                 }
             }
             Divider().opacity(0.6)
@@ -220,7 +222,7 @@ private struct RailRow: View {
                     .accessibilityHidden(true)
 
                 Text(title)
-                    .font(isSelected ? .system(size: 13.5, weight: .semibold) : .navItem)
+                    .font(isSelected ? .navItem.weight(.semibold) : .navItem)
                     .foregroundStyle(textColor)
                     .lineLimit(1)
                     .truncationMode(truncatesMiddle ? .middle : .tail)
@@ -354,7 +356,7 @@ private struct SidebarRepositories: View {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(isAddHovered ? AnyShapeStyle(.brandInk) : AnyShapeStyle(SidebarDetail()))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 32, height: 32)
                         .background {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(isAddHovered ? AnyShapeStyle(.brandWash) : AnyShapeStyle(Color.clear))

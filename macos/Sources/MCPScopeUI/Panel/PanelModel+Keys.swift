@@ -133,7 +133,9 @@ extension PanelModel {
 
     private func pressMainButton() -> Bool {
         guard let line = lines.first?.line else { return false }
-        if line.id == PanelLine.noRepository {
+        if line.id == "global-ready" {
+            store.leavePanel(for: .global())
+        } else if line.id == PanelLine.noRepository {
             store.chooseFolderFromPanel()
         } else if line.button != nil, store.canFix(line) {
             store.fixFromPanel(line)

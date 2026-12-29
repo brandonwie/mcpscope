@@ -36,8 +36,8 @@ struct ImportSection: View {
                 Button(draft.isEverythingSelected ? "Select None" : "Select All") {
                     store.setAllImports(selected: !draft.isEverythingSelected)
                 }
-                .buttonStyle(.link)
-                .font(.detail)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
                 .disabled(isImporting)
             }
         }
@@ -69,16 +69,22 @@ struct ImportSection: View {
         if let error = store.imports.error { FactRow("MCPScope could not read these settings again", error, glyph: .problem) {} }
         HStack(spacing: Theme.gap) {
             if !list.rows.isEmpty {
-                Text(isOne ? "The server is off at first. You turn it on in a repository." : "The servers are off at first. You turn them on in a repository.")
+                Text(list.rows.contains(where: \.canSelect)
+                     ? "Imported servers start off. Turn them on in Global or in a repository."
+                     : "No servers are available to import. Review the notes above.")
                     .font(.detail).foregroundStyle(.detail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 16)
             LateProgress(isActive: store.imports.isLoading || isImporting)
             Button("Check Again") { store.loadImports() }
-            if !list.rows.isEmpty {
-                Button(list.button) { store.importSelected() }.disabled(!list.canImport || isImporting)
+            if list.rows.contains(where: \.canSelect) {
+                Button(list.button) { store.importSelected() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!list.canImport || isImporting)
             }
         }
+        .controlSize(.large)
     }
 
     private func knownServers(_ names: [String]) -> some View {
@@ -86,11 +92,13 @@ struct ImportSection: View {
     }
 
     private func warnings(_ texts: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Check these settings").font(.cardTitle).accessibilityAddTraits(.isHeader)
             ForEach(texts, id: \.self) { text in
                 HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-                    GlyphView(glyph: .problem, size: 13)
-                    Text(text).textSelection(.enabled)
+                    GlyphView(glyph: .problem, size: 16)
+                    Text(text).textSelection(.enabled).font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -104,17 +112,45 @@ private struct ImportRow: View {
     let row: ImportList.Row
 
     var body: some View {
-        Toggle(isOn: Binding { row.isSelected } set: { store.setImport(row.candidate, selected: $0) }) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.candidate.name).foregroundStyle(row.canSelect ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
-                    if let note = row.note { Text(note).font(.detail).foregroundStyle(.detail) }
+        Group {
+            if row.canSelect {
+                Toggle(isOn: Binding { row.isSelected } set: { store.setImport(row.candidate, selected: $0) }) {
+                    description.contentShape(Rectangle())
                 }
-                Spacer(minLength: 16)
-                Text(row.agents).font(.detail).foregroundStyle(.detail)
+                .toggleStyle(.checkbox)
+                .controlSize(.large)
+                .disabled(store.isPending(.global(.importing)))
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.brandInk)
+                        .font(.title3)
+                        .accessibilityHidden(true)
+                    description
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Unavailable for import")
             }
         }
-        .toggleStyle(.checkbox)
-        .disabled(!row.canSelect || store.isPending(.global(.importing)))
+        .frame(minHeight: 38)
+        .padding(.vertical, 3)
+    }
+
+    private var description: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(row.candidate.name).font(.cardTitle).textSelection(.enabled)
+                Spacer(minLength: 4)
+                Text(row.agents)
+                    .font(.detail.weight(.medium))
+                    .foregroundStyle(.brandInk)
+                    .multilineTextAlignment(.trailing)
+            }
+            if let note = row.note {
+                Text(note).font(.body).foregroundStyle(.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

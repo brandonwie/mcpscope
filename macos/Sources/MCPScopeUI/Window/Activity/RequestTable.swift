@@ -53,7 +53,7 @@ struct RequestTable: View {
             .alignment(.trailing)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
-        .environment(\.defaultMinListRowHeight, 26)
+        .environment(\.defaultMinListRowHeight, 36)
         .background(TableBridge(columns: [.init(name: "Time", width: time), .init(name: "Server", width: 122), .init(name: "Request", width: 178),
                                           .init(name: "Repository", width: 130), .init(name: "Result", width: 204), .init(name: "Duration", width: 64)],
                                 scroll: scroll))

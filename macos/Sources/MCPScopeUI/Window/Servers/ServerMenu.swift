@@ -17,15 +17,23 @@ struct ServerMenuItems: View {
         // `Section` brings its own two lines.
         if let globalTarget {
             Button("Manage in Global") { store.show(.global(globalTarget)) }
-            if hasMain || can.canTest || hasMore { Divider() }
+            if hasMain || can.canClearCache || hasMore { Divider() }
+        } else if server.globalBlockReason == nil {
+            Button("Open in Global…") { store.show(.global(server.name)) }
+            Divider()
         }
         if hasMain { mainActions(can, canSignIn: canSignIn) }
-        if hasMain, can.canTest { Divider() }
+        if hasMain, can.canClearCache { Divider() }
         if can.canTest { tests(can) }
-        if hasMain || can.canTest, hasMore { Divider() }
+        if can.canClearCache {
+            Button("Clear Cache") { store.clearCache(of: server.name) }.disabled(can.serviceObstacle != nil)
+        }
+        if hasMain || can.canClearCache, hasMore { Divider() }
         if hasMore { more(can) }
-        if hasMain || can.canTest || hasMore { Divider() }
-        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }.disabled(store.isPending(.server(server.name)))
+        if hasMain || can.canClearCache || hasMore { Divider() }
+        Button("Remove Server…", role: .destructive) { store.askToRemoveServer(server.name) }
+            .disabled(store.isPending(.server(server.name)) || server.isGlobal)
+            .help(server.isGlobal ? "Turn off Global before removing this server" : "Remove this server")
     }
 
     @ViewBuilder
@@ -56,7 +64,6 @@ struct ServerMenuItems: View {
             }
         }
         .disabled(can.testObstacle != nil)
-        Button("Clear Cache") { store.clearCache(of: server.name) }.disabled(can.serviceObstacle != nil)
     }
 
     @ViewBuilder

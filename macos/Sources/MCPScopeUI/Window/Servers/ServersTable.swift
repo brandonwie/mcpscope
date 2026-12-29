@@ -22,7 +22,7 @@ struct ServersTable: View {
         let columns = columns
         table(columns.all)
             .tableStyle(.inset(alternatesRowBackgrounds: false))
-            .environment(\.defaultMinListRowHeight, 28)
+            .environment(\.defaultMinListRowHeight, 40)
             .background(TableBridge(columns: columns.all.map { .init(name: $0.kind.name, width: $0.width) }, spacing: columns.spacing,
                                     selection: selectedRow) { chosenWidths = $0 })
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }

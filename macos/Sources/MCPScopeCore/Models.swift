@@ -281,12 +281,14 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public let allowedAgents: [String]?
     /// Name of the global server when this repository row is fully covered by Global.
     public let globalBy: String?
+    /// A subset of this repository’s agents uses a personal entry.
+    public let partialGlobalBy: String?
     /// Underlying repository switch saved while covered by Global.
     public let savedEnabled: Bool?
     /// Agents receiving this server globally when applicable.
     public let globalAgents: [String]
 
-    public var coveredByGlobal: String? { globalBy.flatMap { $0.isEmpty ? nil : $0 } }
+    public var coveredByGlobal: String? { (globalBy ?? partialGlobalBy).flatMap { $0.isEmpty ? nil : $0 } }
     public var isGlobalCovered: Bool { coveredByGlobal != nil }
 
     enum CodingKeys: String, CodingKey {
@@ -299,6 +301,7 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
         case brokerAlive = "broker_alive"
         case oauthStatus = "oauth_status"
         case globalBy = "global_by"
+        case partialGlobalBy = "partial_global_by"
         case savedEnabled = "saved_enabled"
         case globalAgents = "global_agents"
     }
@@ -313,7 +316,7 @@ extension RepoServerRow {
             authTier: server.authTier, account: server.account, enabled: enabled, exposure: exposure,
             brokerID: server.brokerID, brokerAlive: server.brokerAlive, killed: server.killed,
             oauthStatus: server.oauthStatus, allowedAgents: server.allowedAgents,
-            globalBy: nil, savedEnabled: nil, globalAgents: []
+            globalBy: nil, partialGlobalBy: nil, savedEnabled: nil, globalAgents: []
         )
     }
 }

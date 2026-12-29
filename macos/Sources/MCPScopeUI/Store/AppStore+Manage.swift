@@ -12,13 +12,18 @@ extension AppStore {
         let server = draft.server
         return attempt(.server(server.name), failure: "Could not add \(server.name)") { [self] in
             try await backend.addServer(server)
-            post(.success, "Added \(server.name).", detail: "Turn it on in a repository to use it.", about: .server(server.name))
+            post(.success, "Added \(server.name).", detail: "Turn it on in Global or in a repository.", about: .server(server.name))
             Task { await checkFoundRepos() }
         }
     }
 
     /// Asks if a server should leave the catalog and every repo.
     public func askToRemoveServer(_ name: String, after news: String? = nil) {
+        if server(name)?.isGlobal == true {
+            show(.global(name))
+            post(.info, "Turn off Global for \(name) first.", detail: "This will restore your project settings before you remove the server.", about: .server(name))
+            return
+        }
         let seen = seen(.server(name))
         ask("Remove \(name) from MCPScope?", lossOfRemoval(of: name), after: news, button: "Remove", isDestructive: true,
             about: .server(name)) { [self] in
@@ -127,6 +132,10 @@ extension AppStore {
     /// - Parameter seen: What the user has added before, for Undo.
     @discardableResult
     public func takeOff(_ server: String, from slug: String, since seen: Seen? = nil) -> Task<Void, Never> {
+        if let project = repo(slug), let owner = globalOwner(ofCatalogServer: server, in: project) {
+            show(.global(owner))
+            return Task {}
+        }
         let item = PendingItem.serverInRepo(server: server, repo: slug)
         let row = repo(slug)?.servers.first { $0.name == server }
         var after = self.seen(item)

@@ -30,8 +30,8 @@ struct RepositoryServerRow: View {
                 .readsAs("\(server.name), \(word)")
             }
         }
-        // A form gives each row as much room as a page of settings with three switches needs.
-        .padding(.vertical, -2)
+        .frame(minHeight: 36)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
         .contextMenu { RepositoryServerMenu(server: server, repo: repo) }
     }
@@ -83,7 +83,6 @@ private struct ServerWithSwitch: View {
             }
             .accessibilityHidden(true) // The switch says it too.
             ServerSwitch(server: server, repo: repo, label: [server.name, state?.word].compactMap { $0 }.joined(separator: ", "))
-                .controlSize(.small)
         }
     }
 }
@@ -113,10 +112,10 @@ private struct GlobalCoveredServerRow: View {
                                     if let glyph = state.glyph { GlyphView(glyph: glyph, size: 12) }
                                     Text(state.word).font(.detail).foregroundStyle(.detail).lineLimit(1)
                                 }
-                            } else if server.savedEnabled == true {
-                                Text("Saved on here").font(.detail).foregroundStyle(.detail).lineLimit(1)
-                                    .help("Stays on in \(repo.slug) if Global is turned off.")
                             }
+                            Text(server.savedProjectLabel)
+                                .font(.detail).foregroundStyle(.detail).fixedSize()
+                                .help("The saved switch for \(repo.slug) returns when you turn Global off.")
                             GlobalLinkBadge(owner: globalBy, serverName: server.name) {
                                 store.show(.global(globalBy))
                             }
@@ -124,6 +123,9 @@ private struct GlobalCoveredServerRow: View {
                         .frame(minWidth: 140, alignment: .trailing)
                     }
                 }
+            }
+            if let summary = server.partialScope(in: repo) {
+                Text(summary).font(.body).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
             }
             if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
                 let above = offered.union(store.repairsInAnswer(for: repo, server: server.name))
@@ -137,7 +139,7 @@ private struct GlobalCoveredServerRow: View {
 private struct ServerName: View {
     let name: String
 
-    var body: some View { Text(name).lineLimit(1).truncationMode(.middle).help(name) }
+    var body: some View { Text(name).font(.cardTitle).lineLimit(1).truncationMode(.middle).help(name) }
 }
 
 /// The name, and what is known about the server: in a column of its own, or below the name in a small window.
@@ -180,9 +182,11 @@ private struct RepositoryServerMenu: View {
         }
         Button("Show in Servers") { store.show(.servers(server.name)) }
         if globalBy != nil || store.hasSwitch(server, in: repo) {
-            let reason = store.whyNotTested(server)
-            Button("Test Connection") { store.testConnections(in: repo.slug, of: [server.name]) }
-                .disabled(reason != nil).help(reason ?? "")
+            if globalBy == nil {
+                let reason = store.whyNotTested(server)
+                Button("Test Connection") { store.testConnections(in: repo.slug, of: [server.name]) }
+                    .disabled(reason != nil).help(reason ?? "")
+            }
             // The words of the test itself, for somebody who looks for the cause.
             if let source = store.testResult(of: server.name, in: repo.slug)?.source, !source.isEmpty {
                 Button("Copy Test Result") { Clipboard.copy(source) }

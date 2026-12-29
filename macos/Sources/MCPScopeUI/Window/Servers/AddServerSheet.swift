@@ -9,7 +9,7 @@ public struct AddServerSheet: View {
     public init(draft: ServerDraft = ServerDraft()) { _draft = State(initialValue: draft) }
 
     public var body: some View {
-        FormSheet(title: "Add a server", explanation: "It is off everywhere until you turn it on in a repository.",
+        FormSheet(title: "Add a server", explanation: "Choose Global or a repository to turn it on after adding it.",
                   button: "Add", item: .server(draft.server.name),
                   missing: (draft.kind == .remote && draft.usesKey ? store.keyObstacle : nil) ?? draft.problem(names: store.servers.map(\.name)),
                   holdsFields: true, submit: add) {

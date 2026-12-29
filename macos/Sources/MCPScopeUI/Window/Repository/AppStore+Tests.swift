@@ -49,6 +49,7 @@ extension AppStore {
 
     /// Why a test of this server cannot pass now. Nil when a test makes sense.
     public func whyNotTested(_ server: RepoServerRow) -> String? {
+        if server.isGlobalCovered { return "This server uses Global. A project test would use a different connection." }
         if let serviceObstacle { return serviceObstacle }
         if server.signIn == .byAgent { return "Each agent signs in to \(server.name) on its own, so MCPScope cannot test it." }
         if !server.enabled { return "\(server.name) is off here." }

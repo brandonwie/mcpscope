@@ -127,6 +127,8 @@ extension MCPScopeSmoke {
         func route(_ link: String) -> Route? { URL(string: link).flatMap(Route.init(link:)) }
         let known: [String: Route] = [
             "mcpscope://show/overview": .overview,
+            "mcpscope://show/global": .global(),
+            "mcpscope://show/global/linear": .global("linear"),
             "mcpscope://show/repos": .repos(),
             "mcpscope://show/repos/": .repos(),
             "mcpscope://show/repos/web-app": .repos("web-app"),
@@ -149,7 +151,7 @@ extension MCPScopeSmoke {
         for section in Route.Section.allCases {
             try expect(route("mcpscope://show/\(section.rawValue)")?.section == section, "a link to \(section)")
         }
-        try expect(Route.Section.sidebar.map(\.title) == ["Overview", "Servers", "Activity", "Repositories", "Connect", "Health", "Backups"],
+        try expect(Route.Section.sidebar.map(\.title) == ["Overview", "Global", "Servers", "Activity", "Repositories", "Connect", "Health", "Backups"],
                    "the places of the window, for the sidebar, the menu and the pages: \(Route.Section.sidebar.map(\.title))")
         try expect(Route(.health, name: "x") == .health && Route(.repos, name: "x").name == "x", "routes from a section")
     }

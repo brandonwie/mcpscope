@@ -111,7 +111,7 @@ extension AppStore {
         if let name = problem.server {
             guard let server = server(name) else { return ("\(name) was removed", nil) }
             let use = use(of: name)
-            guard !use.active.isEmpty else { return use.all.isEmpty ? ("\(name) is off everywhere", nil) : nil }
+            guard server.isGlobal || !use.active.isEmpty else { return use.all.isEmpty ? ("\(name) is off everywhere", nil) : nil }
             let isNewSignIn = problem.code == "sign_in_required" && server.signIn == .signedIn
             return (isNewSignIn ? "\(name) is signed in" : "\(name) works again", "Agents can use it now.")
         }
@@ -133,7 +133,7 @@ extension AppStore {
 
     /// The servers that somebody uses or that are paused already. Only these are worth a pause everywhere.
     package var serversToPause: [CatalogServerRow] {
-        servers.filter { ($0.isPaused || !use(of: $0.name).active.isEmpty) && canPause($0.name) }
+        servers.filter { ($0.isGlobal || $0.isPaused || !use(of: $0.name).active.isEmpty) && canPause($0.name) }
     }
 
     /// Whether the user can have the last switch in sessions that already run, instead of in the next one.

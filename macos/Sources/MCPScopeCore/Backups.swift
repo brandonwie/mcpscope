@@ -26,7 +26,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         /// Codex uses the settings of the repo since then.
         case trustedRepo(String)
         /// A server was turned on or off globally.
-        case globalServer(String)
+        case globalServer(String), restoredGlobalServer(String)
         /// A restore took back a change of this repo, the removal of this server, an import, the move of the old data,
         /// a new start, or the trust of Codex in this repo. Its own backup can bring that change back.
         case restoredRepo(String), restoredServer(String), restoredImport, restoredHome, restoredSettings, restoredTrust(String)
@@ -42,6 +42,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     public let repoPath: String
     /// The server that the change removed, or that its restore brought back. Nil for every other change.
     public let server: String?
+    public let globalServer: String?
     /// The sign-in of `server` went away with it. A restore cannot bring that back.
     public let signedOut: Bool?
     public let planSHA256: String?
@@ -75,9 +76,10 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "trust": return .trustedRepo(repoSlug)
-        case "global", "global_on", "global_off": return .globalServer(server ?? "a server")
+        case "global": return .globalServer(globalServer ?? "a server")
         // It names the repo, and like every backup of the trust it has no folder of it. The next restore gives the trust back.
         case "restore" where items.contains { $0.isCodexTrust && $0.trustLevel == "trusted" }: return .trustedRepo(repoSlug)
+        case "restore" where globalServer != nil: return .restoredGlobalServer(globalServer ?? "a server")
         case "restore" where items.contains(where: \.isCodexTrust): return .restoredTrust(repoSlug)
         case "restore": return isRepo ? .restoredRepo(repoSlug) : server.map(Reason.restoredServer) ?? restoredReason
         default: return .other(repo: isRepo ? repoSlug : nil)
@@ -102,6 +104,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case globalServer = "global_server"
         case id, kind, items, server, later, ahead
         case onlyCopyOf = "only_copy_of"
         case createdAt = "created_at"

@@ -73,6 +73,7 @@ struct FolderSection: View {
                 Button("Choose Folder…") { store.chooseFolder() }.buttonStyle(.borderedProminent)
                 FolderHints()
             }
+            .controlSize(.large)
             .padding(.top, 8)
         }
         .frame(maxWidth: .infinity)
@@ -138,8 +139,11 @@ private struct FolderHints: View {
                     Button((folder as NSString).abbreviatingWithTildeInPath) { store.scan(folder: URL(fileURLWithPath: folder)) }
                 }
             }
-            .menuStyle(.button)
-            .buttonStyle(.bordered)
+            .menuStyle(.borderlessButton)
+            .foregroundStyle(.brandInk)
+            .padding(.horizontal, 10)
+            .frame(minHeight: Theme.minHitHeight)
+            .background(.brandWash, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
             .fixedSize()
         }
     }
@@ -152,7 +156,7 @@ struct PartHeading: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.headline).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
+            Text(title).font(.sectionTitle).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
             if let text { Text(text).font(.detail).foregroundStyle(.detail) }
         }
         .fixedSize(horizontal: false, vertical: true)
