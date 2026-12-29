@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The desktop window: the places at the left, one page at the right.
+/// The desktop window: the grouped navigation rail at the left, one page at the right.
 public struct MainWindowView: View {
     private let store: AppStore
 
@@ -9,10 +9,12 @@ public struct MainWindowView: View {
 
     public var body: some View {
         NavigationSplitView {
-            Sidebar().navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 216, ideal: 244, max: 320)
         } detail: {
             page
         }
+        .tint(Theme.brand)
         .showsQuestions(of: store)
         .environment(store)
         // Somebody may have moved a folder in the Finder, repaired a config file, or turned a server off in T3 Code. No event of

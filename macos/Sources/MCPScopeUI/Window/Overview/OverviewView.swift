@@ -1,25 +1,25 @@
 import MCPScopeCore
 import SwiftUI
 
-/// Answers "is everything fine?", then five facts, then what the agents did last.
+/// Answers "is everything fine?", then five scannable status cards, then what the agents did last.
 struct OverviewView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 0) {
-                AnswerBlock(answer: store.overviewAnswer).padding(Theme.pageEdge).overviewWidth()
+            VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
+                AnswerBlock(answer: store.overviewAnswer, style: .hero)
                 if store.isFirstStart {
-                    Divider()
-                    OverviewFirstSteps().overviewWidth()
+                    OverviewFirstSteps()
                 } else if !store.repos.isEmpty {
-                    Divider()
-                    FactStrip().overviewWidth()
-                    Divider()
-                    LastRequests(log: store.activity).padding(Theme.pageEdge).overviewWidth()
+                    FactStrip()
+                    LastRequests(log: store.activity)
                 }
             }
+            .padding(Theme.overviewEdge)
+            .overviewWidth()
         }
+        .background(.appCanvas)
         .navigationTitle(Route.Section.overview.title)
         .toolbar { ReloadButton(isLoading: store.configFiles.isLoading || store.backups.isLoading) }
         .loadsResults {

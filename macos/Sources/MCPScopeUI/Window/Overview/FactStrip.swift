@@ -1,42 +1,61 @@
 import SwiftUI
 
-/// The five facts in one row, quiet words over the value. Only a fact that is not fine gets a symbol.
+/// The five facts as a responsive grid of clickable cards. Only a fact that needs attention gets a warning glyph and tint.
 struct FactStrip: View {
     @Environment(AppStore.self) private var store
 
+    private let columns = [GridItem(.adaptive(minimum: 172, maximum: 280), spacing: 12)]
+
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(store.overviewFacts) { FactButton(fact: $0).frame(maxWidth: .infinity, alignment: .leading) }
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(store.overviewFacts) { fact in
+                FactButton(fact: fact)
+            }
         }
-        // The words start at the edge of the page. The highlight of a fact reaches a little further.
-        .padding(.horizontal, Theme.pageEdge - FactButton.inset)
-        .padding(.vertical, 10)
     }
 }
 
 private struct FactButton: View {
-    static let inset: CGFloat = 8
-
     @Environment(AppStore.self) private var store
+    @Environment(\.colorSchemeContrast) private var contrast
     let fact: OverviewFact
     @State private var isHovered = false
 
     var body: some View {
         Button { store.show(fact.place) } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(fact.kind.title).font(.detail).foregroundStyle(.detail)
-                HStack(spacing: 5) {
-                    Text(fact.value).fontWeight(.medium)
-                    if let glyph = fact.glyph { GlyphView(glyph: glyph, size: 13) }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: fact.kind.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(fact.glyph.map { AnyShapeStyle($0.color) } ?? AnyShapeStyle(.brandInk))
+                        .accessibilityHidden(true)
+                    Text(fact.kind.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.detail)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.detail)
+                        .opacity(isHovered || contrast == .increased ? 0.95 : 0.4)
+                        .accessibilityHidden(true)
+                }
+
+                HStack(alignment: .center, spacing: 6) {
+                    if let glyph = fact.glyph {
+                        GlyphView(glyph: glyph, size: 14)
+                    }
+                    Text(fact.value)
+                        .font(.metricValue)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            // The columns are equal, but in the smallest window a fact with long words takes more than its share.
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, FactButton.inset)
-            .padding(.vertical, 6)
-            .background(.quaternary.opacity(isHovered ? 0.6 : 0), in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+            .cardContainer(radius: Theme.cardRadius, tint: fact.glyph, isHovered: isHovered)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

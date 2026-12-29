@@ -13,8 +13,11 @@ struct ServerSwitch: View {
         let isOn = Binding { server.enabled } set: { store.setServer(server.name, in: repo.slug, on: $0) }
         HStack(spacing: 6) {
             LateProgress(isActive: store.isPending(.serverInRepo(server: server.name, repo: repo.slug)))
-            Toggle(label ?? server.name, isOn: isOn).toggleStyle(.switch).hidesLabel(isOn: isOn)
+            Toggle(label ?? server.name, isOn: isOn)
+                .toggleStyle(.switch)
+                .hidesLabel(isOn: isOn)
         }
+        .contentShape(Rectangle())
     }
 }
 

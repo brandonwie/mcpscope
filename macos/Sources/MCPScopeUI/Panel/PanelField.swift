@@ -6,17 +6,21 @@ import SwiftUI
 struct PanelField: View {
     @Environment(PanelModel.self) private var panel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let hasKeyboard: FocusState<Bool>.Binding
 
     var body: some View {
         @Bindable var panel = panel
         let isVisible = panel.hasLongLists || !panel.query.isEmpty
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.detail).accessibilityHidden(true)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(hasKeyboard.wrappedValue ? AnyShapeStyle(.brandInk) : AnyShapeStyle(.detail))
+                .accessibilityHidden(true)
             TextField("Search", text: $panel.query, prompt: Text(""))
                 .textFieldStyle(.plain)
                 .overlay(alignment: .leading) { if panel.query.isEmpty { prompt } }
-                .font(.system(size: 13))
+                .font(.system(size: 13.5))
                 .autocorrectionDisabled()
                 .focused(hasKeyboard)
                 .accessibilityLabel("Search servers and repositories")
@@ -25,15 +29,28 @@ struct PanelField: View {
                         keyboardMoved: { panel.isKeyboardOnButton = $0 }
                 }
             if !panel.query.isEmpty {
-                Button("Clear", systemImage: "xmark.circle.fill") { panel.query = "" }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Clear the search")
+                Button {
+                    panel.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.detail)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+                .help("Clear the search")
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        .padding(.leading, 10)
+        .padding(.trailing, panel.query.isEmpty ? 10 : 4)
+        .frame(height: 34)
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(CardFillStyle().opacity(colorScheme == .dark ? 0.72 : 0.88))
+                .strokeBorder(fieldBorder, lineWidth: contrast == .increased ? 1.5 : 1)
+        }
         .padding(.top, 10)
         .padding(.horizontal, Theme.panelEdge)
         // Without a height nobody sees it, but VoiceOver still finds it.
@@ -41,11 +58,19 @@ struct PanelField: View {
         .clipped()
     }
 
+    private var fieldBorder: Color {
+        if hasKeyboard.wrappedValue && !panel.isKeyboardOnButton {
+            return contrast == .increased ? Theme.brand : Theme.brand.opacity(colorScheme == .dark ? 0.65 : 0.5)
+        }
+        return CardBorderStyle.color(colorScheme: colorScheme, contrast: contrast)
+    }
+
     /// The field is lighter than the panel. In dark mode the system's colour for a prompt is too weak on it, and a text
     /// field takes no other colour.
     private var prompt: some View {
         Text("Search servers and repositories")
-            .foregroundStyle(colorScheme == .dark ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
+            .font(.system(size: 13.5))
+            .foregroundStyle(colorScheme == .dark ? AnyShapeStyle(Color.primary.opacity(0.82)) : AnyShapeStyle(.detail))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

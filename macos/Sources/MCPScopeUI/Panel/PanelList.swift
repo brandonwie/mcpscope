@@ -52,7 +52,7 @@ private struct PanelList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 2) {
             if panel.isSearching {
                 let results = panel.results, current = panel.current
                 ForEach(results) { result in
@@ -62,10 +62,9 @@ private struct PanelList: View {
             } else {
                 let repos = panel.repos, open = panel.openRepo?.slug
                 ForEach(repos) { repo in
-                    // A line above and below the open repository shows where its servers end.
-                    if repo.slug == open, repo.id != repos.first?.id { PanelDivider().padding(.vertical, 6) }
-                    PanelRepo(repo: repo, isOpen: repo.slug == open)
-                    if repo.slug == open, repo.id != repos.last?.id { PanelDivider().padding(.vertical, 6) }
+                    let isOpen = repo.slug == open
+                    PanelRepo(repo: repo, isOpen: isOpen)
+                        .padding(.vertical, isOpen ? 3 : 0)
                 }
             }
         }
@@ -86,6 +85,7 @@ private struct NoResult: View {
         .foregroundStyle(.detail)
         .padding(.leading, Theme.panelText)
         .padding(.trailing, Theme.panelEdge)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: Theme.panelRow, alignment: .leading)
     }
 }
@@ -121,23 +121,39 @@ private struct FloatingScroller: NSViewRepresentable {
     }
 }
 
-/// The two ways to begin.
+/// The two ways to begin, with full-width easy-to-click buttons and icons + words.
 private struct PanelFirstSteps: View {
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
 
     var body: some View {
-        HStack(spacing: Theme.gap) {
+        VStack(alignment: .leading, spacing: 8) {
             // Without a service the header has the prominent button already.
             if panel.lines.first?.line.button == nil {
-                Button("Connect Repository…") { store.chooseFolderFromPanel() }.buttonStyle(.borderedProminent)
+                connectButton.buttonStyle(.borderedProminent)
             } else {
-                Button("Connect Repository…") { store.chooseFolderFromPanel() }
+                connectButton.buttonStyle(.bordered)
             }
-            Button("Import Servers…") { store.leavePanel(for: .connect) }
+            Button {
+                store.leavePanel(for: .connect)
+            } label: {
+                Label("Import Servers…", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
         }
-        .padding(.leading, Theme.panelText)
-        .padding(.top, 4)
-        .padding(.bottom, 14)
+        .controlSize(.large)
+        .padding(.horizontal, Theme.panelEdge)
+        .padding(.top, 2)
+        .padding(.bottom, 12)
+    }
+
+    private var connectButton: some View {
+        Button {
+            store.chooseFolderFromPanel()
+        } label: {
+            Label("Connect Repository…", systemImage: "folder.badge.plus")
+                .frame(maxWidth: .infinity)
+        }
     }
 }

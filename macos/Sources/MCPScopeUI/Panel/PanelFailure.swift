@@ -13,8 +13,8 @@ struct FailureText: View {
     let text: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.gap) {
-            GlyphView(glyph: .problem).frame(width: Theme.gutter).accessibilityHidden(true)
+        HStack(alignment: .center, spacing: Theme.gap) {
+            GlyphView(glyph: .problem, size: 14).frame(width: Theme.gutter).accessibilityHidden(true)
             Text(text)
                 .font(.detail)
                 .foregroundStyle(.detail)
@@ -22,11 +22,13 @@ struct FailureText: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .help(notice.sentence)
                 .accessibilityLabel(notice.sentence)
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
             Button("Details") { store.leavePanel(for: store.place(of: notice)) }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
                 .fixedSize()
-            CloseButton { store.dismiss(notice) }.controlSize(.small)
+            CloseButton { store.dismiss(notice) }
         }
+        .padding(.vertical, 2)
     }
 }

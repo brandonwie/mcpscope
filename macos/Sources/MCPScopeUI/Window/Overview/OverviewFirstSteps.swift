@@ -1,29 +1,47 @@
 import SwiftUI
 
-/// What a new user does first. Both steps are on the Connect page.
+/// What a new user does first. Both steps are inviting, clear action cards.
 struct OverviewFirstSteps: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Step(symbol: "folder.badge.plus", title: "Connect a repository",
-                 text: "You see what changes there before anything changes, and MCPScope makes a backup first.") {
-                // The answer above has the one prominent button when something is wrong.
-                if store.overviewAnswer.headline.button == nil {
-                    connect.buttonStyle(.borderedProminent)
-                } else {
-                    connect
+        PageSection("Get Started", symbol: "arrow.right.circle") {
+            VStack(alignment: .leading, spacing: 12) {
+                StepCard(
+                    symbol: "folder.badge.plus",
+                    title: "Connect a repository",
+                    text: "You see what changes there before anything changes, and MCPScope makes a backup first."
+                ) {
+                    // The answer above has the one prominent button when something is wrong.
+                    if store.overviewAnswer.headline.button == nil {
+                        connect.buttonStyle(.borderedProminent).controlSize(.large)
+                    } else {
+                        connect.buttonStyle(.bordered).controlSize(.large)
+                    }
+                }
+                StepCard(
+                    symbol: "square.and.arrow.down",
+                    title: "Import the servers that your agents have",
+                    text: importText
+                ) {
+                    Button {
+                        store.show(.connect)
+                    } label: {
+                        Label("Import Servers…", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                 }
             }
-            Step(symbol: "square.and.arrow.down", title: "Import the servers that your agents have", text: importText) {
-                Button("Import Servers…") { store.show(.connect) }
-            }
         }
-        .padding(Theme.pageEdge)
     }
 
     private var connect: some View {
-        Button("Connect Repository…") { store.chooseFolder() }
+        Button {
+            store.chooseFolder()
+        } label: {
+            Label("Connect Repository…", systemImage: "folder.badge.plus")
+        }
     }
 
     /// The store looks into the settings of the agents on the first start.
@@ -38,26 +56,60 @@ struct OverviewFirstSteps: View {
     }
 }
 
-private struct Step<Action: View>: View {
+private struct StepCard<Action: View>: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let symbol: String
     let title: String
     let text: String
     @ViewBuilder let action: Action
 
     var body: some View {
-        HStack(spacing: Theme.gap) {
-            Image(systemName: symbol)
-                .font(.system(size: 18))
-                .foregroundStyle(.detail)
-                .frame(width: 32)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(text).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
+        SectionCard(padding: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 14) {
+                    badge
+                    copy
+                    Spacer(minLength: 16)
+                    action.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 14) {
+                        badge
+                        copy
+                    }
+                    action.padding(.leading, 54)
+                }
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 16)
-            action
         }
+    }
+
+    private var badge: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.brandWash)
+                .strokeBorder(
+                    contrast == .increased ? Theme.brand : Theme.brand.opacity(0.25),
+                    lineWidth: contrast == .increased ? 1.5 : 1
+                )
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.brandInk)
+        }
+        .frame(width: 40, height: 40)
+        .accessibilityHidden(true)
+    }
+
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.cardTitle)
+                .foregroundStyle(.primary)
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(.detail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minWidth: 220, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

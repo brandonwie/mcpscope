@@ -14,6 +14,16 @@ public struct OverviewFact: Identifiable, Equatable, Sendable {
             case .lastBackup: return "Last Backup"
             }
         }
+
+        var symbol: String {
+            switch self {
+            case .service: return "bolt.circle"
+            case .signIns: return "person.badge.key"
+            case .configFiles: return "doc.text"
+            case .commandLineTool: return "terminal"
+            case .lastBackup: return "clock.arrow.circlepath"
+            }
+        }
     }
 
     public var id: Kind { kind }

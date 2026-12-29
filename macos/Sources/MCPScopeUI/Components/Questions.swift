@@ -44,28 +44,71 @@ private struct Questions: ViewModifier {
 private struct CommandQuestion: View {
     let question: Confirmation
     let store: AppStore
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(question.title).font(.headline)
-            Text(question.message).fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Text(question.command ?? "")
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.brandWash)
+                        .strokeBorder(contrast == .increased ? Theme.brand : Theme.brand.opacity(0.25), lineWidth: 1)
+                    Image(systemName: "terminal")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.brandInk)
+                }
+                .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
+
+                Text(question.title)
+                    .font(.pageHeadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .frame(maxHeight: 160)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-            HStack {
+
+            Text(question.message)
+                .font(.callout)
+                .foregroundStyle(.detail)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    Text(question.command ?? "")
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
+                .frame(maxHeight: 170)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .background {
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(.cardFill)
+                    .strokeBorder(.cardBorder, lineWidth: contrast == .increased ? 1.5 : 1)
+            }
+
+            HStack(spacing: 10) {
+                if let command = question.command, !command.isEmpty {
+                    Button {
+                        Clipboard.copy(command)
+                    } label: {
+                        Label("Copy Command", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Spacer()
-                Button("Cancel", role: .cancel) { store.cancelConfirmation() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { store.cancelConfirmation() }
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.large)
                 Button(question.button) { store.accept(question) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
         }
-        .padding(20)
-        .frame(width: 460)
+        .padding(22)
+        .frame(minWidth: 460, idealWidth: 500)
+        .tint(Theme.brand)
     }
 }

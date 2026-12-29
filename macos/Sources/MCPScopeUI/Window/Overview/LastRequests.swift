@@ -7,16 +7,41 @@ struct LastRequests: View {
     let log: ActivityLog
 
     var body: some View {
-        PageSection("Recent Requests") {
-            if !log.events.isEmpty {
-                RequestGrid(requests: requests)
-            } else if let reason {
-                Text(reason).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
-            } else {
-                LateProgress(isActive: true)
+        PageSection("Recent Requests", symbol: "list.bullet.rectangle") {
+            SectionCard(padding: log.events.isEmpty ? 18 : 16) {
+                if !log.events.isEmpty {
+                    RequestGrid(requests: requests)
+                } else if let reason {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.detail)
+                            .frame(width: 22, height: 22)
+                            .accessibilityHidden(true)
+                        Text(reason)
+                            .font(.callout)
+                            .foregroundStyle(.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        LateProgress(isActive: true)
+                        Text("Loading recent requests…")
+                            .font(.callout)
+                            .foregroundStyle(.detail)
+                    }
+                }
             }
         } aside: {
-            if !log.events.isEmpty { Button("Show All") { store.show(.activity()) }.buttonStyle(.link).help("Open Activity") }
+            if !log.events.isEmpty {
+                Button {
+                    store.show(.activity())
+                } label: {
+                    Label("Show All", systemImage: "arrow.up.right")
+                }
+                .buttonStyle(.bordered)
+                .help("Open Activity")
+            }
         }
     }
 
@@ -41,11 +66,10 @@ private struct RequestGrid: View {
     var body: some View {
         // Long names get their whole width as long as the other columns still have enough.
         ViewThatFits(in: .horizontal) {
-            grid(nameWidth: nil, spacing: 14)
-            grid(nameWidth: 120, spacing: 14)
-            grid(nameWidth: 72, spacing: 10)
+            grid(nameWidth: nil, spacing: 16)
+            grid(nameWidth: 124, spacing: 14)
+            grid(nameWidth: 76, spacing: 10)
         }
-        .padding(.top, 2)
     }
 
     private func grid(nameWidth: CGFloat?, spacing: CGFloat) -> some View {
@@ -58,12 +82,19 @@ private struct RequestGrid: View {
                 Text("Result")
                 Text("Duration").gridColumnAlignment(.trailing)
             }
-            .font(.detail)
+            .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(.detail)
-            .padding(.bottom, 5)
+            .padding(.bottom, 8)
             .accessibilityHidden(true)
+
             Divider()
-            ForEach(requests) { RequestCells(request: $0, nameWidth: nameWidth) }
+
+            ForEach(Array(requests.enumerated()), id: \.element.id) { index, request in
+                RequestCells(request: request, nameWidth: nameWidth)
+                if index < requests.count - 1 {
+                    Divider().opacity(0.45)
+                }
+            }
         }
     }
 }
@@ -76,32 +107,45 @@ private struct RequestCells: View {
     var body: some View {
         // The eye finds the server first, and then a result that needs somebody.
         GridRow {
-            Text(RequestRow.time(request.event.time)).monospacedDigit().fixedSize()
+            Text(RequestRow.time(request.event.time))
+                .monospacedDigit()
+                .fixedSize()
                 .accessibilityLabel(request.sentence)
             Group {
-                name(request.server).foregroundStyle(Color.primary)
+                name(request.server)
+                    .fontWeight(.medium)
+                    .foregroundStyle(Color.primary)
                 // Its last word often is the one that matters.
-                Text(request.request).truncationMode(.middle).help(request.request)
+                Text(request.request)
+                    .truncationMode(.middle)
+                    .help(request.request)
                     .frame(minWidth: 100, idealWidth: 100, maxWidth: .infinity, alignment: .leading)
                 name(request.repo ?? "")
-                HStack(spacing: 5) {
-                    if let glyph = request.glyph { GlyphView(glyph: glyph, size: 12) }
+                HStack(spacing: 6) {
+                    if let glyph = request.glyph { GlyphView(glyph: glyph, size: 13) }
                     // The tooltip of a failure has the whole error.
-                    Text(request.result ?? "").foregroundStyle(request.glyph == nil ? AnyShapeStyle(.detail) : AnyShapeStyle(Color.primary))
+                    Text(request.result ?? "")
+                        .fontWeight(request.glyph == nil ? .regular : .medium)
+                        .foregroundStyle(request.glyph == nil ? AnyShapeStyle(.detail) : AnyShapeStyle(Color.primary))
                         .help(request.error ?? request.result ?? "")
                 }
                 .frame(minWidth: 154, idealWidth: 154, maxWidth: .infinity, alignment: .leading)
-                Text(request.duration ?? "").monospacedDigit().fixedSize()
+                Text(request.duration ?? "")
+                    .monospacedDigit()
+                    .fixedSize()
             }
             .accessibilityHidden(true)
         }
+        .font(.system(size: 13))
         .lineLimit(1)
         .foregroundStyle(.detail)
-        .frame(minHeight: 26)
+        .frame(minHeight: 34)
     }
 
     private func name(_ text: String) -> some View {
-        Text(text).truncationMode(.middle).help(text)
+        Text(text)
+            .truncationMode(.middle)
+            .help(text)
             .frame(minWidth: nameWidth ?? 72, maxWidth: nameWidth, alignment: .leading)
             .fixedSize(horizontal: nameWidth == nil, vertical: false)
     }

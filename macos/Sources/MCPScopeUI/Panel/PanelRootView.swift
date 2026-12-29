@@ -16,7 +16,9 @@ public struct PanelRootView: View {
     // The window of the panel keeps this value for ever, and a model in it would live as long. A new identity
     // only runs the body again.
     public var body: some View {
-        OpenPanel(PanelModel(store: store, query: query)).environment(store)
+        OpenPanel(PanelModel(store: store, query: query))
+            .tint(Theme.brand)
+            .environment(store)
     }
 }
 
@@ -36,7 +38,7 @@ private struct OpenPanel: View {
                 PanelHeader()
                 PanelField(hasKeyboard: $isInField)
             }
-            .padding(.top, 12)
+            .padding(.top, 10)
             .padding(.bottom, 10)
             .accessibilityElement(children: .contain)
             PanelBody()

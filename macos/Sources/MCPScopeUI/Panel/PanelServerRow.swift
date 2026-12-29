@@ -32,7 +32,11 @@ struct PanelServerRow: View {
         .modifier(RowLight(isHighlighted: isHighlighted))
         .contentShape(Rectangle())
         .contextMenu {
-            Button("Show in MCPScope") { store.leavePanel(for: .servers(server.name)) }
+            Button {
+                store.leavePanel(for: .servers(server.name))
+            } label: {
+                Label("Show in MCPScope", systemImage: "macwindow")
+            }
             if hasSwitch { CopyCommandButton(store.command(for: item)) }
         }
     }
@@ -46,7 +50,7 @@ struct PanelServerRow: View {
         HStack(spacing: 0) {
             // The spinner of `ServerSwitch` would take room from the name, so here it stands in the gutter.
             ZStack {
-                if let glyph = state?.glyph, !store.isPending(item) { GlyphView(glyph: glyph) }
+                if let glyph = state?.glyph, !store.isPending(item) { GlyphView(glyph: glyph, size: 14) }
                 LateProgress(isActive: store.isPending(item))
             }
             .frame(width: Theme.gutter)
@@ -61,12 +65,18 @@ struct PanelServerRow: View {
             }
             if store.canUseNow(server, in: repo) {
                 Button("Use Now", action: useNow)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()
                     .padding(.leading, 6)
                     .help("Also use \(server.name) in sessions that already run")
             }
-            if hasSwitch { toggle(sentence(state)).controlSize(.mini).padding(.leading, Theme.gap).opacity(panel.isDimmed ? 0.6 : 1) }
+            if hasSwitch {
+                toggle(sentence(state))
+                    .controlSize(.small)
+                    .padding(.leading, Theme.gap)
+                    .opacity(panel.isDimmed ? 0.6 : 1)
+            }
         }
         .frame(height: Theme.panelRow)
         .accessibilityElement(children: .ignore)
@@ -77,6 +87,7 @@ struct PanelServerRow: View {
         HStack(spacing: 0) {
             Text(server.name)
                 .font(.panelBody)
+                .fontWeight(quiet ? .regular : .medium)
                 .foregroundStyle(quiet ? AnyShapeStyle(.detail) : AnyShapeStyle(.primary))
                 .fixedSize(horizontal: !cutsNames, vertical: false)
             if isResult {

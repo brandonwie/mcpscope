@@ -1,10 +1,12 @@
 import MCPScopeCore
 import SwiftUI
 
-/// One repository. Closed, it names the servers that are on. Open, it lists its servers with their switches.
+/// One repository. Closed, it names the servers that are on. Open, it frames its servers and switches in a grounded card.
 struct PanelRepo: View {
     @Environment(PanelModel.self) private var panel
     @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let repo: RepoRow
     let isOpen: Bool
 
@@ -14,7 +16,11 @@ struct PanelRepo: View {
                 .buttonStyle(PanelRowStyle(isHighlighted: panel.current == .repo(repo.slug)))
                 .help(repo.shortPath)
                 .contextMenu {
-                    Button("Show in MCPScope") { store.leavePanel(for: .repos(repo.slug)) }
+                    Button {
+                        store.leavePanel(for: .repos(repo.slug))
+                    } label: {
+                        Label("Show in MCPScope", systemImage: "macwindow")
+                    }
                     Divider()
                     RepositoryFolderItems(store: store, repo: repo)
                 }
@@ -23,6 +29,15 @@ struct PanelRepo: View {
                 .accessibilityAddTraits(panel.current == .repo(repo.slug) ? .isSelected : [])
                 .id(PanelRow.repo(repo.slug))
             if isOpen { OpenRepo(repo: repo).transition(.opacity) }
+        }
+        .padding(.vertical, isOpen ? 4 : 0)
+        .background {
+            if isOpen {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(CardFillStyle().opacity(colorScheme == .dark ? 0.55 : 0.72))
+                    .strokeBorder(CardBorderStyle.color(colorScheme: colorScheme, contrast: contrast), lineWidth: contrast == .increased ? 1.5 : 1)
+                    .padding(.horizontal, 6)
+            }
         }
     }
 
@@ -42,7 +57,7 @@ struct PanelRepo: View {
             }
         }
         .frame(minHeight: Theme.panelRow)
-        .padding(.vertical, isShort ? 0 : 7)
+        .padding(.vertical, isShort ? 1 : 7)
     }
 }
 
@@ -62,7 +77,7 @@ private struct OpenRepo: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, Theme.panelText)
                     .padding(.trailing, Theme.panelEdge)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 6)
             }
             ForEach(panel.servers(of: repo)) { server in
                 let row = PanelRow.server(server.name, repo: repo.slug)
@@ -74,12 +89,21 @@ private struct OpenRepo: View {
                         Button(server.name) { store.setServer(server.name, in: repo.slug, on: true) }
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Text("Turn On Another Server").font(.system(size: 13))
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+                    HStack(spacing: Theme.gap) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.brandInk)
+                            .frame(width: Theme.gutter)
+                            .accessibilityHidden(true)
+                        Text("Turn On Another Server")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.detail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.detail)
+                            .accessibilityHidden(true)
+                        Spacer(minLength: 0)
                     }
-                    .foregroundStyle(.detail)
-                    .padding(.leading, Theme.gutter + Theme.gap)
                     .frame(height: Theme.panelRow)
                 }
                 .menuStyle(.button)

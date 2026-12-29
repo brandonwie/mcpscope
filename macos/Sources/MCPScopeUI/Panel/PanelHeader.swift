@@ -6,6 +6,8 @@ import SwiftUI
 struct PanelHeader: View {
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let lines = panel.lines
@@ -20,16 +22,41 @@ struct PanelHeader: View {
                         }
                         .frame(height: Headline.titleHeight)
                     }
+                    // Outer inset (6) + inner padding (8) == Theme.panelEdge (14), keeping the gutter aligned.
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
+                    .background {
+                        headlineBackground(for: first.line.glyph)
+                    }
+                    .padding(.horizontal, 6)
             }
-            ForEach(panel.furtherLines) { held in
-                KeepsRoom(held: held) { FurtherLine(line: $0) }
+            if !panel.furtherLines.isEmpty || panel.hiddenLines > 0 || !panel.otherFailures.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(panel.furtherLines) { held in
+                        KeepsRoom(held: held) { FurtherLine(line: $0) }
+                    }
+                    if panel.hiddenLines > 0 { MoreProblems(count: panel.hiddenLines) }
+                    // An action that failed at a place that the user does not see any more.
+                    ForEach(panel.otherFailures) { FailureText(notice: $0, text: $0.sentence) }
+                }
+                .padding(.horizontal, Theme.panelEdge)
             }
-            if panel.hiddenLines > 0 { MoreProblems(count: panel.hiddenLines) }
-            // An action that failed at a place that the user does not see any more.
-            ForEach(panel.otherFailures) { FailureText(notice: $0, text: $0.sentence) }
         }
-        .padding(.horizontal, Theme.panelEdge)
         .onChange(of: lines, initial: true) { _, lines in panel.remember(lines) }
+    }
+
+    @ViewBuilder
+    private func headlineBackground(for glyph: StateGlyph?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        if let glyph {
+            shape
+                .fill(glyph.surface(colorScheme: colorScheme, contrast: contrast))
+                .strokeBorder(glyph.border(colorScheme: colorScheme, contrast: contrast), lineWidth: contrast == .increased ? 1.5 : 1)
+        } else {
+            shape
+                .fill(CardFillStyle().opacity(colorScheme == .dark ? 0.55 : 0.7))
+                .strokeBorder(CardBorderStyle.color(colorScheme: colorScheme, contrast: contrast), lineWidth: contrast == .increased ? 1.5 : 1)
+        }
     }
 }
 
@@ -48,11 +75,11 @@ private struct KeepsRoom<Content: View>: View {
 
 private struct Headline: View {
     /// The title and the buttons beside it.
-    static let titleHeight: CGFloat = 24
+    static let titleHeight: CGFloat = 28
     /// Above and below the title. So its first line stands beside the buttons, no matter how many follow.
-    private static let titleEdge: CGFloat = 3
+    private static let titleEdge: CGFloat = 4
     /// Two lines in every state, so that the list below does not jump.
-    private static let height: CGFloat = 40
+    private static let height: CGFloat = 42
 
     @Environment(AppStore.self) private var store
     @Environment(PanelModel.self) private var panel
@@ -60,9 +87,17 @@ private struct Headline: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.gap) {
-            Glyph(line: line, size: 20).frame(height: Self.height)
+            Group {
+                if line.glyph != nil {
+                    Glyph(line: line, size: 20)
+                } else {
+                    BrandMark(size: 22).frame(width: Theme.gutter)
+                }
+            }
+            .frame(height: Self.height)
+
             PlaceLink(line: line) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 0) {
                         // A long name takes two lines beside the button, and what is wrong comes after it.
                         Text(line.title)
@@ -107,16 +142,19 @@ private struct FurtherLine: View {
     let line: PanelLine
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 0) {
-                Glyph(line: line, size: 14).padding(.trailing, Theme.gap)
+                Glyph(line: line, size: 15).padding(.trailing, Theme.gap)
                 PlaceLink(line: line) {
-                    Text(line.title).font(.system(size: 13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    Text(line.title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: Theme.gap)
                 LineButton(line: line).buttonStyle(.bordered)
             }
-            .frame(minHeight: 24)
+            .frame(minHeight: 30)
             // A pause may leave a direct command running in some repositories.
             if line.problem?.isPause == true, line.problem?.repos != nil, let detail = line.detail {
                 Text(detail).font(.detail).foregroundStyle(.detail).fixedSize(horizontal: false, vertical: true)
@@ -192,11 +230,15 @@ private struct MoreProblems: View {
 
     var body: some View {
         HStack {
-            Text("\(count) more").font(.system(size: 13))
+            Text("\(count) more")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.detail)
             Spacer()
             Button("Show All") { store.leavePanel(for: .overview) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
         .padding(.leading, Theme.gutter + Theme.gap)
-        .frame(minHeight: 24)
+        .frame(minHeight: 28)
     }
 }

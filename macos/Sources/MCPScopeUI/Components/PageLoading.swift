@@ -46,6 +46,7 @@ struct ReloadButton: View {
             wasAsked = true
             store.refresh()
         }
+        .labelStyle(.titleAndIcon)
         .help(title)
         .onChange(of: isBusy) { if !isBusy { wasAsked = false } }
     }

@@ -18,7 +18,12 @@ struct CopyCommandButton: View {
 
     var body: some View {
         if let command, !command.isEmpty {
-            Button("Copy Command") { Clipboard.copy(command) }.help(command)
+            Button {
+                Clipboard.copy(command)
+            } label: {
+                Label("Copy Command", systemImage: "doc.on.doc")
+            }
+            .help(command)
         }
     }
 }
@@ -28,8 +33,16 @@ struct FolderMenuItems: View {
     let path: String
 
     var body: some View {
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
-        Button("Copy Path") { Clipboard.copy(path) }
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } label: {
+            Label("Show in Finder", systemImage: "folder")
+        }
+        Button {
+            Clipboard.copy(path)
+        } label: {
+            Label("Copy Path", systemImage: "doc.on.doc")
+        }
     }
 }
 

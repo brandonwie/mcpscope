@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// A few words in the place of a page or a list that has nothing to show, and at times a button. The colours that the
-/// system gives such words are too weak in light mode.
+/// A clear, welcoming empty state for a page or list that has nothing to show, with generous action buttons.
 struct EmptyPage<Actions: View>: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     private let title: String
     private let symbol: String
     private let text: String
@@ -13,14 +13,45 @@ struct EmptyPage<Actions: View>: View {
     }
 
     var body: some View {
-        ContentUnavailableView {
-            Label { Text(title).foregroundStyle(.primary) } icon: { Image(systemName: symbol) }
-        } description: {
-            // It can be the text of an error, and somebody wants to look for that elsewhere.
-            Text(text).foregroundStyle(.detail).textSelection(.enabled)
-        } actions: {
-            actions
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.brandWash)
+                    .strokeBorder(
+                        contrast == .increased ? Theme.brand : Theme.brand.opacity(0.25),
+                        lineWidth: contrast == .increased ? 1.5 : 1
+                    )
+                Image(systemName: symbol)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.brandInk)
+            }
+            .frame(width: 56, height: 56)
+            .accessibilityHidden(true)
+
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(.pageHeadline)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                // It can be the text of an error, and somebody wants to look for that elsewhere.
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.detail)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if Actions.self != EmptyView.self {
+                HStack(spacing: 10) { actions }
+                    .controlSize(.large)
+                    .padding(.top, 4)
+            }
         }
+        .frame(maxWidth: 440)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -30,11 +61,18 @@ struct NoSelection: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text)
-            .foregroundStyle(.detail)
-            .multilineTextAlignment(.center)
-            .padding(Theme.pageEdge)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 10) {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(.detail)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(.detail)
+                .multilineTextAlignment(.center)
+        }
+        .padding(Theme.pageEdge)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

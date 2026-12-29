@@ -1,8 +1,8 @@
 import SwiftUI
 
 extension Theme {
-    /// The height of a row with one line in the panel.
-    static let panelRow: CGFloat = 30
+    /// The height of a row with one line in the panel — generous enough for comfortable clicking.
+    static let panelRow: CGFloat = 34
 }
 
 private struct PanelMaxHeight: EnvironmentKey {
@@ -54,7 +54,7 @@ struct PanelDivider: View {
     }
 }
 
-/// A row that does something on a click. It lights up under the pointer, like an item in a menu.
+/// A row that does something on a click. It lights up clearly under the pointer or keyboard highlight.
 struct PanelRowStyle: ButtonStyle {
     var isHighlighted = false
 
@@ -67,8 +67,8 @@ struct PanelRowStyle: ButtonStyle {
     }
 }
 
-/// The light behind a row that the arrow keys have reached, or that the pointer is over. It is grey, because
-/// blue means "on" and "press me".
+/// The highlight behind a row reached by the arrow keys or hovered by the pointer.
+/// Keyboard selection uses a subtle brand-tinted pill and border; pointer hover uses a crisp neutral wash.
 struct RowLight: ViewModifier {
     let isHighlighted: Bool
     var followsPointer = false
@@ -84,29 +84,65 @@ struct RowLight: ViewModifier {
             .environment(\.isOverLight, isLit)
             .opacity(isEnabled ? 1 : 0.5)
             .background {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.primary.opacity(strength))
-                    // More light would make the text harder to read. So with more contrast the row gets a line.
-                    .strokeBorder(.primary.opacity(isLit && contrast == .increased ? 0.7 : 0), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(fillColor)
+                    .strokeBorder(strokeColor, lineWidth: contrast == .increased ? 1.5 : 1)
                     .padding(.horizontal, 6)
             }
             .onHover { isPointerOver = followsPointer && $0 }
     }
 
-    private var isLit: Bool { strength > 0 }
-    private var strength: Double {
-        guard isEnabled else { return 0 }
-        return isHighlighted ? 0.12 : isPointerOver ? 0.07 : 0
+    private var isLit: Bool { isEnabled && (isHighlighted || isPointerOver) }
+
+    private var fillColor: Color {
+        guard isEnabled else { return .clear }
+        if isHighlighted {
+            return colorScheme == .dark
+                ? Color(red: 0.24, green: 0.84, blue: 0.67).opacity(contrast == .increased ? 0.28 : 0.18)
+                : Color(red: 0.04, green: 0.49, blue: 0.42).opacity(contrast == .increased ? 0.20 : 0.13)
+        }
+        if isPointerOver {
+            return .primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
+        }
+        return .clear
+    }
+
+    private var strokeColor: Color {
+        guard isEnabled else { return .clear }
+        if isHighlighted {
+            return contrast == .increased
+                ? Theme.brand
+                : Theme.brand.opacity(colorScheme == .dark ? 0.50 : 0.35)
+        }
+        if isPointerOver && contrast == .increased {
+            return .primary.opacity(0.65)
+        }
+        return .clear
     }
 }
 
-/// The keys of a shortcut at the right end of a row.
+/// The keys of a shortcut in a subtle, legible keycap pill at the right end of a row.
 struct ShortcutHint: View {
     let keys: String
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(_ keys: String) { self.keys = keys }
 
     var body: some View {
-        Text(keys).font(.system(size: 13)).foregroundStyle(.detail).accessibilityHidden(true)
+        Text(keys)
+            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(.detail)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
+                    .strokeBorder(
+                        .primary.opacity(contrast == .increased ? 0.45 : (colorScheme == .dark ? 0.14 : 0.10)),
+                        lineWidth: 1
+                    )
+            }
+            .accessibilityHidden(true)
     }
 }

@@ -7,33 +7,54 @@ extension View {
     }
 }
 
-/// One quiet bar. An error stays until the user closes it. Everything else leaves by itself.
+/// One grounded status bar. An error stays until the user closes it. Everything else leaves by itself.
 private struct NoticeBar: View {
     let store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 0) {
             // An error is never replaced by a success.
             if let notice = store.notices.last(where: { $0.kind == .error }) ?? newestNotice {
-                bar(glyph: notice.kind.glyph, text: notice.text, detail: notice.detail) {
+                bar(glyph: notice.kind.glyph, accent: accentColor(for: notice.kind), text: notice.text, detail: notice.detail) {
                     if notice.kind == .error || notice.namesRepair || notice.detail?.contains("\n") == true {
-                        Button("Copy") { Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n")) }
+                        Button {
+                            Clipboard.copy([notice.text, notice.detail].compactMap { $0 }.joined(separator: "\n"))
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
                     }
                     if let id = notice.backupID {
-                        Button("Undo…") { store.askToUndo(notice) }.disabled(store.isPending(.backup(id)))
+                        Button {
+                            store.askToUndo(notice)
+                        } label: {
+                            Label("Undo…", systemImage: "arrow.uturn.backward")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(store.isPending(.backup(id)))
                     }
                     if let repo = notice.review.flatMap(store.repo) {
-                        Button("Review…") {
+                        Button {
                             store.dismiss(notice)
                             store.review(repo)
+                        } label: {
+                            Label("Review…", systemImage: "eye")
                         }
+                        .buttonStyle(.borderedProminent)
                     }
                 } close: { store.dismiss(notice) }
                 .id(notice.id)
             } else if let undo = visibleSwitch {
-                bar(glyph: nil, text: undo.text + ".", detail: nil) {
-                    Button("Undo") { store.undoLastSwitch() }
+                bar(glyph: .fine, accent: Theme.brand, text: undo.text + ".", detail: nil) {
+                    Button {
+                        store.undoLastSwitch()
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.bordered)
                 } close: { store.seenSwitch = undo.id }
                 .id(undo.id)
                 .task(id: undo.id) {
@@ -57,42 +78,64 @@ private struct NoticeBar: View {
         }
     }
 
-    private func bar(glyph: StateGlyph?, text: String, detail: String?, @ViewBuilder buttons: () -> some View,
-                     close: @escaping () -> Void) -> some View {
-        let symbol = glyph.map { GlyphView(glyph: $0, size: 14).frame(width: 16) }
+    private func accentColor(for kind: Notice.Kind) -> Color {
+        switch kind {
+        case .error: return StateGlyph.critical.color
+        case .warning: return StateGlyph.problem.color
+        case .success: return StateGlyph.fine.color
+        case .info: return Theme.brand
+        }
+    }
+
+    private func bar(
+        glyph: StateGlyph?,
+        accent: Color,
+        text: String,
+        detail: String?,
+        @ViewBuilder buttons: () -> some View,
+        close: @escaping () -> Void
+    ) -> some View {
+        let symbol = glyph.map { GlyphView(glyph: $0, size: 15).frame(width: 20) }
         let buttons = buttons(), closeButton = CloseButton(action: close)
         return VStack(spacing: 0) {
-            Divider()
+            Rectangle()
+                .fill(accent.opacity(contrast == .increased ? 0.9 : 0.55))
+                .frame(height: contrast == .increased ? 2 : 1.5)
             // Beside the inspector of a small window two buttons would leave no room for the words, so there they stand below.
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
                     symbol
                     words(text, detail, lines: 6)
                     Spacer(minLength: 12)
-                    buttons
+                    HStack(spacing: 8) { buttons }
                     closeButton
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    symbol
+                HStack(alignment: .top, spacing: 10) {
+                    symbol.padding(.top, 2)
                     VStack(alignment: .leading, spacing: 8) {
                         words(text, detail, lines: 10)
-                        HStack(spacing: 10) { buttons }
+                        HStack(spacing: 8) { buttons }
                     }
                     Spacer(minLength: 0)
                     closeButton
                 }
             }
             .padding(.horizontal, Theme.pageEdge)
-            .padding(.vertical, 10)
+            .padding(.vertical, 11)
         }
-        .background(.bar)
+        .background {
+            ZStack {
+                Rectangle().fill(.bar)
+                Rectangle().fill(accent.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            }
+        }
         .accessibilityElement(children: .contain)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     private func words(_ text: String, _ detail: String?, lines: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(text)
+            Text(text).font(.system(size: 13.5, weight: .medium))
             if let detail, !detail.isEmpty {
                 Text(detail).font(.detail).foregroundStyle(.detail).textSelection(.enabled).lineLimit(lines).help(detail)
             }
@@ -104,12 +147,32 @@ private struct NoticeBar: View {
     }
 }
 
-/// Takes a notice away.
+/// Takes a notice away, with a comfortable click target and hover ring.
 struct CloseButton: View {
     let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        Button("Close", systemImage: "xmark", action: action).labelStyle(.iconOnly).buttonStyle(.borderless).help("Close")
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? AnyShapeStyle(.primary) : AnyShapeStyle(.detail))
+                .frame(width: 26, height: 26)
+                .background {
+                    Circle()
+                        .fill(isHovered ? AnyShapeStyle(.cardHoverFill) : AnyShapeStyle(Color.clear))
+                        .strokeBorder(
+                            isHovered || contrast == .increased ? AnyShapeStyle(.cardBorder) : AnyShapeStyle(Color.clear),
+                            lineWidth: contrast == .increased ? 1.25 : 1
+                        )
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel("Close")
+        .help("Close")
     }
 }
 
@@ -118,7 +181,8 @@ extension Notice.Kind {
         switch self {
         case .success: return .fine
         case .info: return nil
-        case .warning, .error: return .problem
+        case .warning: return .problem
+        case .error: return .critical
         }
     }
 }
