@@ -25,6 +25,8 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case startedOver
         /// Codex uses the settings of the repo since then.
         case trustedRepo(String)
+        /// A server was turned on or off globally.
+        case globalServer(String)
         /// A restore took back a change of this repo, the removal of this server, an import, the move of the old data,
         /// a new start, or the trust of Codex in this repo. Its own backup can bring that change back.
         case restoredRepo(String), restoredServer(String), restoredImport, restoredHome, restoredSettings, restoredTrust(String)
@@ -73,6 +75,7 @@ public struct BackupRecord: Codable, Equatable, Identifiable, Sendable {
         case "remove": return .removedServer(server ?? "a server")
         case "start_over": return .startedOver
         case "trust": return .trustedRepo(repoSlug)
+        case "global", "global_on", "global_off": return .globalServer(server ?? "a server")
         // It names the repo, and like every backup of the trust it has no folder of it. The next restore gives the trust back.
         case "restore" where items.contains { $0.isCodexTrust && $0.trustLevel == "trusted" }: return .trustedRepo(repoSlug)
         case "restore" where items.contains(where: \.isCodexTrust): return .restoredTrust(repoSlug)

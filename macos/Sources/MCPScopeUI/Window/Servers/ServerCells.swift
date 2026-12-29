@@ -77,7 +77,27 @@ private struct RepoCheckbox: View {
 
     var body: some View {
         if let row = store.server(server).map(repo.row(for:)) {
-            if store.hasSwitch(row, in: repo) {
+            if let globalBy = store.globalOwner(of: row, in: repo) {
+                Button {
+                    store.show(.global(globalBy))
+                } label: {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.brandInk)
+                        .frame(width: 24, height: 22)
+                        .background {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(.brandWash)
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(globalBy == server
+                      ? "\(server) is on globally. Click to open Global."
+                      : "\(server) is covered globally by \(globalBy). Click to open Global.")
+                .accessibilityLabel("\(server) in \(repo.slug), on globally")
+                .accessibilityHint("Opens \(globalBy) in Global")
+            } else if store.hasSwitch(row, in: repo) {
                 Toggle("\(server) in \(repo.slug)", isOn: Binding(
                     get: { row.enabled },
                     set: { store.setServer(server, in: repo.slug, on: $0) }

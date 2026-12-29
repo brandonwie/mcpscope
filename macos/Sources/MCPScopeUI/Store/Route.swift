@@ -6,6 +6,8 @@ import Foundation
 /// such a link, so a route only says where to go. It never changes anything.
 public enum Route: Hashable, Sendable {
     case overview
+    /// The global servers screen, optionally highlighting one server by name.
+    case global(String? = nil)
     /// The connected repos, with one of them selected by its slug.
     case repos(String? = nil)
     /// The catalog, with one server selected by its name.
@@ -21,7 +23,7 @@ public enum Route: Hashable, Sendable {
 
     /// The raw values are the words in links.
     public enum Section: String, CaseIterable, Identifiable, Sendable {
-        case overview, servers, activity, repos, connect, health, backups, settings
+        case overview, global, servers, activity, repos, connect, health, backups, settings
         public var id: String { rawValue }
         /// The sections of the main window in the order of its sidebar. The settings have their own window.
         public static let sidebar = allCases.filter { $0 != .settings }
@@ -33,6 +35,7 @@ public enum Route: Hashable, Sendable {
     public init(_ section: Section, name: String? = nil) {
         switch section {
         case .overview: self = .overview
+        case .global: self = .global(name)
         case .repos: self = .repos(name)
         case .servers: self = .servers(name)
         case .activity: self = .activity(name)
@@ -64,6 +67,7 @@ public enum Route: Hashable, Sendable {
     public var section: Section {
         switch self {
         case .overview: return .overview
+        case .global: return .global
         case .repos: return .repos
         case .servers: return .servers
         case .activity: return .activity
@@ -77,7 +81,7 @@ public enum Route: Hashable, Sendable {
     /// The selected item of the section.
     public var name: String? {
         switch self {
-        case let .repos(name), let .servers(name), let .activity(name), let .backups(name): return name
+        case let .global(name), let .repos(name), let .servers(name), let .activity(name), let .backups(name): return name
         case .overview, .connect, .health, .settings: return nil
         }
     }

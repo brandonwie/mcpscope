@@ -38,7 +38,9 @@ final class StatusItemController: NSObject {
 
     private func smallMenu() -> NSMenu {
         let menu = NSMenu()
-        for (title, action, key) in [("Open MCPScope", #selector(openWindow), "0"), ("Settings…", #selector(openSettings), ","),
+        for (title, action, key) in [("Open MCPScope", #selector(openWindow), "0"),
+                                     ("Global Servers", #selector(openGlobal), ""),
+                                     ("Settings…", #selector(openSettings), ","),
                                      ("Quit MCPScope", #selector(quit), "q")] {
             if action == #selector(quit) { menu.addItem(.separator()) }
             menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
@@ -47,6 +49,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func openWindow() { host.openWindow() }
+    @objc private func openGlobal() { store.show(.global()) }
     @objc private func openSettings() { host.openSettings() }
     @objc private func quit() { host.quit() }
 }

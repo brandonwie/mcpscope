@@ -39,6 +39,15 @@ final class FakeBackend: PartialBackend {
     var ownSignIn: Set<String> = []
     /// More facts about a repo, such as `track_only`, and about a server, such as `url`.
     var repoFacts: [String: [String: Any]] = [:], serverFacts: [String: [String: Any]] = [:]
+    /// Global server state: active global agents by catalog server name, suggested agents, unsupported reasons, coverage and blockers.
+    var globalServers: [String: [String]] = [:]
+    var globalSuggestedAgents: [String: [String]] = [:]
+    var globalProblems: [String: String] = [:]
+    var globalCoveredBy: [String: String] = [:]
+    var globalBlockers: [String: [[String: Any]]] = [:]
+    var globalNotes: [String] = []
+    var globalPlanSHA = "global-plan-1"
+    var globalBackupID = "backup-global-1"
     /// Whether Codex uses the settings of a repo, in the words of `adopt` and `trust`.
     var codexTrust: [String: String] = [:]
     private var codexTrustBefore: [String: String] = [:]
@@ -124,10 +133,25 @@ final class FakeBackend: PartialBackend {
         }
         let names = Set(on.values.flatMap(\.keys)).union(on.isEmpty ? [] : ["sentry"]).sorted()
         let repos = on.keys.sorted().map { slug -> [String: Any] in
+            let repoVendors = (repoFacts[slug]?["vendors"] as? [String]) ?? ["claude"]
             let row: [String: Any] = ["slug": slug, "path": "/tmp/\(slug)", "vendors": ["claude"], "gateway_enabled": true,
              "servers": on[slug]!.keys.sorted().map { name in
-                 server(name).merging(["enabled": on[slug]![name]!,
-                                       "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native"]) { $1 }
+                 let savedOn = on[slug]![name]!
+                 let owner = globalCoveredBy[name] ?? (globalServers[name] != nil ? name : nil)
+                 let ownerAgents = owner.flatMap { globalServers[$0] } ?? []
+                 let isCovered = owner != nil && !repoVendors.isEmpty && repoVendors.allSatisfy(ownerAgents.contains)
+                 var entry: [String: Any] = [
+                     "enabled": isCovered ? true : savedOn,
+                     "exposure": gateway.contains("\(slug)/\(name)") ? "gateway" : "native",
+                 ]
+                 if isCovered, let owner {
+                     entry["global_by"] = owner
+                     entry["saved_enabled"] = savedOn
+                     entry["global_agents"] = ownerAgents
+                 } else if !ownerAgents.isEmpty {
+                     entry["global_agents"] = ownerAgents
+                 }
+                 return server(name).merging(entry) { $1 }
              }]
             return row.merging(repoFacts[slug] ?? [:]) { $1 }
         }
@@ -151,7 +175,20 @@ final class FakeBackend: PartialBackend {
             "instance_id": isRunning ? instance : "", "revision": isRunning ? revision : 0,
             "socket_path": "/tmp/state/run/mcpscope.sock",
             "catalog": names.map { name in
-                server(name).merging(["used_by": on.keys.sorted().filter { on[$0]?[name] == true }]) { $1 }
+                let projectOn = on.keys.sorted().filter { on[$0]?[name] == true }
+                var extra: [String: Any] = ["used_by": projectOn]
+                if let agents = globalServers[name] {
+                    extra["global"] = true
+                    extra["global_agents"] = agents
+                    extra["project_on"] = projectOn
+                    extra["global_by"] = globalCoveredBy[name] ?? name
+                } else {
+                    if let suggested = globalSuggestedAgents[name] { extra["global_agents"] = suggested }
+                    if let owner = globalCoveredBy[name] { extra["global_by"] = owner }
+                    if !projectOn.isEmpty { extra["project_on"] = projectOn }
+                }
+                if let problem = globalProblems[name] { extra["global_problem"] = problem }
+                return server(name).merging(extra) { $1 }
             },
             "repos": repos, "attention": self.attention ?? attention,
             "cache": ["entries": 0, "max_entries": 1, "hits": 0, "misses": 0, "coalesced": 0, "shadow_hits": 0,
@@ -206,6 +243,57 @@ final class FakeBackend: PartialBackend {
         var payload: [String: Any] = ["repo": repo, "server": server, "enabled": enabled, "applies_to": isLive ? "live" : "new_sessions",
                                       "outdated": outdated ?? NSNull(), "problem": switchProblem ?? NSNull()]
         if let switchRender { payload["render"] = ["actions": switchRender] }
+        return try answer(payload)
+    }
+
+    func setGlobal(server: String, enabled: Bool, agents: [String], replace: Bool,
+                   planSHA: String?, dryRun: Bool) async throws -> GlobalServerResult {
+        var parts = ["global", enabled ? "on" : "off", server]
+        if dryRun { parts.append("dry-run") }
+        if enabled, !agents.isEmpty { parts.append("vendors=" + agents.joined(separator: ",")) }
+        if enabled, replace { parts.append("replace") }
+        if !dryRun, let planSHA, !planSHA.isEmpty { parts.append("plan-sha=" + planSHA) }
+        try await run(parts.joined(separator: " "))
+        if !dryRun, let planSHA, planSHA != globalPlanSHA {
+            throw CLIRunnerError.executionFailed(code: 1, stderr: "mcpscope: global config changed since preview (--plan-sha mismatch)\n")
+        }
+        let chosenAgents = enabled ? (agents.isEmpty ? Agent.connectable : agents) : (globalServers[server] ?? [])
+        let allBlockers = globalBlockers[server] ?? []
+        let remainingBlockers = enabled && replace
+            ? allBlockers.filter { ($0["replace"] as? Bool) != true }
+            : allBlockers
+        let replacedPaths = Set(allBlockers.filter { ($0["replace"] as? Bool) == true }.compactMap { $0["path"] as? String })
+        let files: [[String: Any]] = chosenAgents.map { agent in
+            let path = "/tmp/.\(agent).json"
+            let action: String
+            if !enabled {
+                action = "remove"
+            } else if replace, replacedPaths.contains(path) {
+                action = "replace"
+            } else {
+                action = globalServers[server]?.contains(agent) == true ? "unchanged" : "add"
+            }
+            return ["agent": agent, "path": path, "action": action]
+        }
+        let projectOn = on.keys.sorted().filter { on[$0]?[server] == true }
+        if !dryRun, remainingBlockers.isEmpty {
+            globalServers[server] = enabled ? chosenAgents : nil
+            revision += 1
+        }
+        var payload: [String: Any] = [
+            "server": server,
+            "enabled": enabled,
+            "dry_run": dryRun,
+            "agents": enabled ? chosenAgents : [],
+            "files": files,
+            "project_on": projectOn,
+            "blocked": remainingBlockers,
+            "plan_sha256": globalPlanSHA,
+            "notes": globalNotes,
+        ]
+        if !dryRun, remainingBlockers.isEmpty {
+            payload["backup_id"] = globalBackupID
+        }
         return try answer(payload)
     }
 

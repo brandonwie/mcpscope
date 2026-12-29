@@ -29,6 +29,7 @@ public struct MainWindowView: View {
     private var page: some View {
         switch store.route {
         case .overview, .settings: OverviewView().showsNotices(of: store)
+        case let .global(selected): GlobalView(highlighted: selected).showsNotices(of: store)
         // This page shows the notices beside its inspector, so that they cover no button there.
         case .servers: ServersView()
         case .activity: ActivityView().showsNotices(of: store)

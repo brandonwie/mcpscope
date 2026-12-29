@@ -10,10 +10,15 @@ struct ServerMenuItems: View {
 
     var body: some View {
         let can = store.controls(of: server), canSignIn = store.canSignIn(to: server.name)
+        let globalTarget = server.isGlobal ? server.name : server.coveredByGlobal
         let hasMain = hasMainActions && (canSignIn || can.key == .enter || can.canPause)
         let hasMore = can.canPause || can.key == .insteadOfSignIn || can.canWithdrawPermission || !can.permissionRepos.isEmpty
         // A line stands only between two groups. The system draws every line, also one at the top and two in a row, and a
         // `Section` brings its own two lines.
+        if let globalTarget {
+            Button("Manage in Global") { store.show(.global(globalTarget)) }
+            if hasMain || can.canTest || hasMore { Divider() }
+        }
         if hasMain { mainActions(can, canSignIn: canSignIn) }
         if hasMain, can.canTest { Divider() }
         if can.canTest { tests(can) }

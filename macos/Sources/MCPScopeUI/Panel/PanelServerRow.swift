@@ -31,7 +31,22 @@ struct PanelServerRow: View {
         .padding(.horizontal, Theme.panelEdge)
         .modifier(RowLight(isHighlighted: isHighlighted))
         .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                if let globalBy {
+                    store.leavePanel(for: .global(globalBy))
+                }
+            },
+            including: globalBy == nil ? .none : .all
+        )
         .contextMenu {
+            if let globalBy {
+                Button {
+                    store.leavePanel(for: .global(globalBy))
+                } label: {
+                    Label("Manage in Global", systemImage: "globe")
+                }
+            }
             Button {
                 store.leavePanel(for: .servers(server.name))
             } label: {
@@ -42,6 +57,7 @@ struct PanelServerRow: View {
     }
 
     private var item: PendingItem { .serverInRepo(server: server.name, repo: repo.slug) }
+    private var globalBy: String? { store.globalOwner(of: server, in: repo) }
     private var hasSwitch: Bool { store.hasSwitch(server, in: repo) }
     /// A server that is off steps back, but not in a search, because there it is what the user looks for.
     private func isQuiet(_ state: ServerState?) -> Bool { hasSwitch && !server.enabled && !isResult && state?.glyph == nil }
@@ -63,19 +79,27 @@ struct PanelServerRow: View {
                 words(nil, quiet: isQuiet(state)).help(sentence(state))
                 words(isResult ? nil : state?.shortWord, quiet: isQuiet(state), cutsNames: true).help(sentence(state))
             }
-            if store.canUseNow(server, in: repo) {
-                Button("Use Now", action: useNow)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .padding(.leading, 6)
-                    .help("Also use \(server.name) in sessions that already run")
-            }
-            if hasSwitch {
-                toggle(sentence(state))
-                    .controlSize(.small)
-                    .padding(.leading, Theme.gap)
-                    .opacity(panel.isDimmed ? 0.6 : 1)
+            if let globalBy {
+                GlobalLinkBadge(owner: globalBy, serverName: server.name, compact: true) {
+                    store.leavePanel(for: .global(globalBy))
+                }
+                .padding(.leading, Theme.gap)
+                .opacity(panel.isDimmed ? 0.6 : 1)
+            } else {
+                if store.canUseNow(server, in: repo) {
+                    Button("Use Now", action: useNow)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .padding(.leading, 6)
+                        .help("Also use \(server.name) in sessions that already run")
+                }
+                if hasSwitch {
+                    toggle(sentence(state))
+                        .controlSize(.small)
+                        .padding(.leading, Theme.gap)
+                        .opacity(panel.isDimmed ? 0.6 : 1)
+                }
             }
         }
         .frame(height: Theme.panelRow)
@@ -113,7 +137,10 @@ struct PanelServerRow: View {
     /// The row for VoiceOver, with its actions.
     @ViewBuilder
     private func spoken(_ state: ServerState?) -> some View {
-        if hasSwitch {
+        if let globalBy {
+            let label = globalBy == server.name ? "\(sentence(state)), Global" : "\(sentence(state)), Global via \(globalBy)"
+            Button(label) { store.leavePanel(for: .global(globalBy)) }
+        } else if hasSwitch {
             toggle(sentence(state)).accessibilityActions {
                 if store.canUseNow(server, in: repo) { Button("Use Now", action: useNow) }
             }

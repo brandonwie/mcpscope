@@ -42,6 +42,7 @@ extension BackupRecord {
         case let .removedServer(name): return ("Removed \(name)", "Removing \(name)")
         case .startedOver: return ("Started over", "Starting over")
         case let .trustedRepo(slug): return ("Let Codex trust \(slug)", "Letting Codex trust \(slug)")
+        case let .globalServer(name): return ("Changed global settings for \(name)", "Changing global settings for \(name)")
         case let .restoredRepo(name), let .restoredServer(name): return ("Restored \(name)", "Restoring \(name)")
         case .restoredImport: return ("Took back an import", "Taking back an import")
         case .restoredHome: return ("Took back the move of the old data", "Taking back the move of the old data")

@@ -12,7 +12,9 @@ extension PanelModel {
         let open = openRepo?.slug
         return repos.flatMap { repo -> [PanelRow] in
             guard repo.slug == open, repo.hasSwitches else { return [.repo(repo.slug)] }
-            return [.repo(repo.slug)] + servers(of: repo).filter { store.hasSwitch($0, in: repo) }.map { .server($0.name, repo: repo.slug) }
+            return [.repo(repo.slug)] + servers(of: repo).filter {
+                store.hasSwitch($0, in: repo) || store.isCoveredByGlobal($0, in: repo)
+            }.map { .server($0.name, repo: repo.slug) }
         }
     }
 
@@ -37,7 +39,13 @@ extension PanelModel {
         case let .server(name, slug)?:
             let repo = store.repo(slug), server = repo?.servers.first { $0.name == name }
             let state = server.flatMap { server in repo.flatMap { store.state(of: server, in: $0) } }
-            return [isSearching ? "\(name) in \(slug)" : name, state?.word, server?.enabled == true ? "on" : "off"]
+            let status: String
+            if let server, let repo, let globalBy = store.globalOwner(of: server, in: repo) {
+                status = globalBy == name ? "Global" : "Global via \(globalBy)"
+            } else {
+                status = server?.enabled == true ? "on" : "off"
+            }
+            return [isSearching ? "\(name) in \(slug)" : name, state?.word, status]
                 .compactMap { $0 }.joined(separator: ", ")
         case nil:
             return nil
@@ -110,7 +118,14 @@ extension PanelModel {
     private func press() -> Bool {
         switch chosen {
         case let .repo(slug)?: toggle(slug)
-        case let .server(name, slug)?: store.setServer(name, in: slug, on: !isOn(name, in: slug))
+        case let .server(name, slug)?:
+            if let repo = store.repo(slug),
+               let row = repo.servers.first(where: { $0.name == name }),
+               let globalBy = store.globalOwner(of: row, in: repo) {
+                store.leavePanel(for: .global(globalBy))
+            } else {
+                store.setServer(name, in: slug, on: !isOn(name, in: slug))
+            }
         case nil: return false
         }
         return true

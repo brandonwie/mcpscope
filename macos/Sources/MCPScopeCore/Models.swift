@@ -176,11 +176,26 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
     /// The names of the environment values of a local server. The values never leave the CLI.
     public let envNames: [String]
     public let allowedAgents: [String]?
+    /// True when this catalog server is currently enabled globally.
+    public var global: Bool?
+    /// Selected agents when global or already used, or suggested agents otherwise.
+    public var globalAgents: [String]
+    /// Why this server cannot be enabled globally. Nil or empty for eligible rows.
+    public let globalProblem: String?
+    /// Name of the global server covering this entry, if any.
+    public let globalBy: String?
+    /// Repository slugs that stay on via their own project settings when Global is turned off.
+    public var projectOn: [String]
+
     public var isConnected: Bool { connected ?? brokerAlive }
     public var tokenExpiryDate: Date? { tokenExpiresAt.flatMap(Date.init(goTimestamp:)) }
+    public var isGlobal: Bool { global == true }
+    public var globalBlockReason: String? { globalProblem.flatMap { $0.isEmpty ? nil : $0 } }
+    public var coveredByGlobal: String? { globalBy.flatMap { $0.isEmpty ? nil : $0 } }
+    public var coveredByOtherGlobal: String? { coveredByGlobal.flatMap { $0 == name ? nil : $0 } }
 
     enum CodingKeys: String, CodingKey {
-        case name, transport, command, args, url, account, killed, connected
+        case name, transport, command, args, url, account, killed, connected, global
         case stdioMode = "stdio_mode"
         case allowDaemonStdio = "allow_daemon_stdio"
         case authTier = "auth_tier"
@@ -196,6 +211,10 @@ public struct CatalogServerRow: Codable, Equatable, Identifiable, Sendable, Serv
         case keyHeaders = "key_headers"
         case envNames = "env_names"
         case allowedAgents = "vendors"
+        case globalAgents = "global_agents"
+        case globalProblem = "global_problem"
+        case globalBy = "global_by"
+        case projectOn = "project_on"
     }
 }
 
@@ -260,6 +279,15 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
     public var killed: Bool
     public let oauthStatus: String?
     public let allowedAgents: [String]?
+    /// Name of the global server when this repository row is fully covered by Global.
+    public let globalBy: String?
+    /// Underlying repository switch saved while covered by Global.
+    public let savedEnabled: Bool?
+    /// Agents receiving this server globally when applicable.
+    public let globalAgents: [String]
+
+    public var coveredByGlobal: String? { globalBy.flatMap { $0.isEmpty ? nil : $0 } }
+    public var isGlobalCovered: Bool { coveredByGlobal != nil }
 
     enum CodingKeys: String, CodingKey {
         case name, transport, command, args, account, enabled, exposure, killed
@@ -270,6 +298,9 @@ public struct RepoServerRow: Codable, Equatable, Identifiable, Sendable, ServerF
         case brokerID = "broker_id"
         case brokerAlive = "broker_alive"
         case oauthStatus = "oauth_status"
+        case globalBy = "global_by"
+        case savedEnabled = "saved_enabled"
+        case globalAgents = "global_agents"
     }
 }
 
@@ -281,7 +312,8 @@ extension RepoServerRow {
             allowDaemonStdio: server.allowDaemonStdio, command: server.command, args: server.args,
             authTier: server.authTier, account: server.account, enabled: enabled, exposure: exposure,
             brokerID: server.brokerID, brokerAlive: server.brokerAlive, killed: server.killed,
-            oauthStatus: server.oauthStatus, allowedAgents: server.allowedAgents
+            oauthStatus: server.oauthStatus, allowedAgents: server.allowedAgents,
+            globalBy: nil, savedEnabled: nil, globalAgents: []
         )
     }
 }

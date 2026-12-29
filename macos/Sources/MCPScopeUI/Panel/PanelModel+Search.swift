@@ -23,7 +23,7 @@ extension PanelModel {
         var found: [(result: SearchResult, rank: [Int])] = []
         for (place, repo) in repos.enumerated() where repo.hasSwitches {
             let others = store.addableServers(for: repo).map { RepoServerRow($0, enabled: false, exposure: nil) }
-            for server in repo.servers.filter({ store.hasSwitch($0, in: repo) }) + others {
+            for server in repo.servers.filter({ store.hasSwitch($0, in: repo) || store.isCoveredByGlobal($0, in: repo) }) + others {
                 guard let score = search.score(server: server.name, repo: repo.slug) else { continue }
                 // Of equal results the ones in the first repository come first, because that is where the user is.
                 // Only facts from the opening of the panel count, so a switch never moves a result.
@@ -75,13 +75,25 @@ extension PanelModel {
     package var hint: String? {
         guard isSearching else { return nil }
         guard case let .server(name, slug)? = current else { return "Escape clears the search" }
+        if let repo = store.repo(slug),
+           let row = repo.servers.first(where: { $0.name == name }),
+           let globalBy = store.globalOwner(of: row, in: repo) {
+            return "Return opens \(globalBy) in Global"
+        }
         return "Return turns \(isOn(name, in: slug) ? "off" : "on") \(name) in \(slug)"
     }
 
     /// The place that the window opens at, with its name: where the user looks now. Nil when that is nowhere in particular.
     package var placeToOpen: (name: String, route: Route)? {
         guard isSearching else { return openRepo.map { ($0.slug, .repos($0.slug)) } }
-        if case let .server(_, slug)? = chosen { return (slug, .repos(slug)) }
+        if case let .server(name, slug)? = chosen {
+            if let repo = store.repo(slug),
+               let row = repo.servers.first(where: { $0.name == name }),
+               let globalBy = store.globalOwner(of: row, in: repo) {
+                return (globalBy, .global(globalBy))
+            }
+            return (slug, .repos(slug))
+        }
         return miss.map { ($0.name, $0.place) }
     }
 }

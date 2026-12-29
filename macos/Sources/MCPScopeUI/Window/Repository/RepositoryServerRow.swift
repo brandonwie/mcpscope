@@ -15,7 +15,9 @@ struct RepositoryServerRow: View {
 
     var body: some View {
         Group {
-            if store.hasSwitch(server, in: repo) {
+            if let globalBy = store.globalOwner(of: server, in: repo) {
+                GlobalCoveredServerRow(server: server, repo: repo, globalBy: globalBy, shared: shared, offered: offered, first: first)
+            } else if store.hasSwitch(server, in: repo) {
                 ServerWithSwitch(server: server, repo: repo, shared: shared, offered: offered, first: first)
             } else {
                 let word = store.state(of: server, in: repo)?.word ?? ""
@@ -86,6 +88,52 @@ private struct ServerWithSwitch: View {
     }
 }
 
+/// A repository server covered by Global: clearly indicates Global and links to Global instead of toggling locally.
+private struct GlobalCoveredServerRow: View {
+    @Environment(AppStore.self) private var store
+    let server: RepoServerRow
+    let repo: RepoRow
+    let globalBy: String
+    let shared: SharedFindings
+    let offered: Set<TestProblem.Repair>
+    let first: TestProblem?
+
+    var body: some View {
+        let state = store.state(of: server, in: repo), fact = store.fact(about: server, in: repo)
+        let result = store.testResult(of: server.name, in: repo.slug), own = result?.without(shared)
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                ForEach([false, true], id: \.self) { isNarrow in
+                    HStack(spacing: 12) {
+                        NameAndFact(name: server.name, fact: fact, hint: fact?.reason,
+                                    isRunning: result?.isRunning == true, isNarrow: isNarrow)
+                        HStack(spacing: 8) {
+                            if let state {
+                                HStack(spacing: 5) {
+                                    if let glyph = state.glyph { GlyphView(glyph: glyph, size: 12) }
+                                    Text(state.word).font(.detail).foregroundStyle(.detail).lineLimit(1)
+                                }
+                            } else if server.savedEnabled == true {
+                                Text("Saved on here").font(.detail).foregroundStyle(.detail).lineLimit(1)
+                                    .help("Stays on in \(repo.slug) if Global is turned off.")
+                            }
+                            GlobalLinkBadge(owner: globalBy, serverName: server.name) {
+                                store.show(.global(globalBy))
+                            }
+                        }
+                        .frame(minWidth: 140, alignment: .trailing)
+                    }
+                }
+            }
+            if let result, let own, !(own.problems.isEmpty && own.notes.isEmpty) {
+                let above = offered.union(store.repairsInAnswer(for: repo, server: server.name))
+                TestFindings(problems: own.problems, notes: own.notes, repo: repo,
+                             offered: above.union(shared.problems.filter(result.problems.contains).map(\.repair)), first: first)
+            }
+        }
+    }
+}
+
 private struct ServerName: View {
     let name: String
 
@@ -126,8 +174,12 @@ private struct RepositoryServerMenu: View {
     let repo: RepoRow
 
     var body: some View {
+        let globalBy = store.globalOwner(of: server, in: repo)
+        if let globalBy {
+            Button("Manage in Global") { store.show(.global(globalBy)) }
+        }
         Button("Show in Servers") { store.show(.servers(server.name)) }
-        if store.hasSwitch(server, in: repo) {
+        if globalBy != nil || store.hasSwitch(server, in: repo) {
             let reason = store.whyNotTested(server)
             Button("Test Connection") { store.testConnections(in: repo.slug, of: [server.name]) }
                 .disabled(reason != nil).help(reason ?? "")
@@ -139,9 +191,13 @@ private struct RepositoryServerMenu: View {
                 Button(catalog.pauseButton) { store.setPaused(!server.isPaused, server: server.name) }
                     .disabled(store.serviceObstacle != nil).help(store.serviceObstacle ?? "")
             }
-            CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))
+            if globalBy == nil {
+                CopyCommandButton(store.command(for: .serverInRepo(server: server.name, repo: repo.slug)))
+            }
         }
-        Divider()
-        Button("Remove from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        if globalBy == nil {
+            Divider()
+            Button("Remove from \(repo.slug)") { store.takeOff(server.name, from: repo.slug) }
+        }
     }
 }

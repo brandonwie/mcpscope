@@ -23,6 +23,7 @@ struct Sidebar: View {
     private var primaryDestinations: [Destination] {
         [
             Destination(section: .overview, symbol: "gauge.with.dots.needle.50percent", problems: store.overviewProblemCount),
+            Destination(section: .global, symbol: "globe"),
             Destination(section: .servers, symbol: "server.rack"),
             Destination(section: .activity, symbol: "list.bullet.rectangle"),
         ]

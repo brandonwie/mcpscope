@@ -19,6 +19,9 @@ extension AppStore {
     /// The state of a server in one repo. Nil while there is nothing to say: the server works, or it is off.
     public func state(of server: RepoServerRow, in repo: RepoRow) -> ServerState? {
         if server.signIn == .byAgent { return .ownSignIn }
+        if isCoveredByGlobal(server, in: repo) {
+            return trouble(with: server)
+        }
         let isLate = waitsForNewSession(server.name, in: repo.slug)
         guard server.enabled else {
             if !stillStartedFiles(of: server.name, in: repo.slug).isEmpty {
@@ -45,10 +48,13 @@ extension AppStore {
         return nil
     }
 
-    /// Whether the server has a switch at all. Agents sign in to some servers on their own, and then
-    /// MCPScope cannot turn the server on or off.
+    /// Whether the server has a switch at all. Agents sign in to some servers on their own, and servers
+    /// covered globally are managed in Global rather than toggled per repository.
     public func hasSwitch(_ server: some ServerFacts, in repo: RepoRow) -> Bool {
-        repo.hasSwitches && server.signIn != .byAgent
+        guard repo.hasSwitches, server.signIn != .byAgent else { return false }
+        if let row = server as? RepoServerRow, isCoveredByGlobal(row, in: repo) { return false }
+        if let catalog = server as? CatalogServerRow, globalOwner(ofCatalogServer: catalog.name, in: repo) != nil { return false }
+        return true
     }
 
     func trouble(with server: some ServerFacts) -> ServerState? {

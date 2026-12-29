@@ -14,6 +14,11 @@ struct MoreMenu: View {
                 Label("Open Overview", systemImage: "gauge.with.dots.needle.50percent")
             }
             Button {
+                store.leavePanel(for: .global())
+            } label: {
+                Label("Open Global Servers", systemImage: "globe")
+            }
+            Button {
                 store.chooseFolderFromPanel()
             } label: {
                 Label("Connect Repository…", systemImage: "folder.badge.plus")

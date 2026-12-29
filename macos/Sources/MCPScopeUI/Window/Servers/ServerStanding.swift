@@ -66,7 +66,13 @@ extension AppStore {
             return line(failed.count == 1 ? "The connection test in \(repo) failed" : "\(failed.count) connection tests failed",
                         "The list below says why.", .problem, id: failedTest)
         }
-        if use.all.isEmpty { return line("Not in use", use.sentence + ".") }
+        if use.all.isEmpty {
+            if server.isGlobal {
+                let agents = server.globalAgents.map(Agent.name(of:)).inWords
+                return line("On globally", agents.isEmpty ? "Active globally." : "Active globally for \(agents).", .fine)
+            }
+            return line("Not in use", use.sentence + ".")
+        }
         if use.active.isEmpty { return line(use.sentence, "No agent gets it from MCPScope.") }
         return hasWorked(server) ? line("Works", use.sentence, .fine) : line(use.sentence, whyUnknown(server))
     }
