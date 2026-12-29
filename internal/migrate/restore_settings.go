@@ -74,8 +74,12 @@ func (r *restoration) entryBack() error {
 	case is != "" && now == "":
 		r.skip("Somebody disconnected %s after this change, so it stays disconnected.", renderer.Tilde(dir))
 	case is != "":
+		entry = r.entryWithout(entry, r.after.Repos[is], r.now.Repos[now])
+		if err := r.now.CheckSavedSwitches(now, entry); err != nil {
+			return err
+		}
 		delete(r.next.Repos, now)
-		if entry = r.entryWithout(entry, r.after.Repos[is], r.now.Repos[now]); was == is || now != is {
+		if was == is || now != is {
 			was = now // else the change gave it another name
 		}
 		r.connect(was, entry)

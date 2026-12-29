@@ -632,3 +632,64 @@ func TestGlobalUndoDoesNotReplaceANewerPersonalAccount(t *testing.T) {
 		t.Fatalf("undo replaced a newer personal choice: %v", err)
 	}
 }
+
+func TestGlobalRejectsUndoThatChangesASavedProject(t *testing.T) {
+	s := globalHome(t)
+	dir := s.newRepo("demo")
+	s.connect(dir, with("linear"))
+	change := s.connect(dir, with("notion"))
+	s.global(GlobalOptions{Server: "notion", Enabled: true, Agents: []string{"claude"}})
+	before := s.read(s.path)
+	if _, err := Restore(s.state, change.BackupID); err == nil || !strings.Contains(err.Error(), "Global") || s.read(s.path) != before {
+		t.Fatalf("an old repository backup changed a saved choice while Global was on: %v", err)
+	}
+	s.global(GlobalOptions{Server: "notion"})
+	if !s.settings().Repos["demo"].Servers["notion"].Enabled {
+		t.Fatal("the project did not return to on")
+	}
+	s.restore(change.BackupID)
+	if _, listed := s.settings().Repos["demo"].Servers["notion"]; listed {
+		t.Fatal("the original backup was no longer usable after turning Global off")
+	}
+}
+
+func TestGlobalRejectsUndoOfOldServerRemoval(t *testing.T) {
+	s := globalHome(t)
+	s.connect(s.newRepo("demo"), with("notion"))
+	server := s.settings().Servers["notion"]
+	removed := s.remove("notion")
+	// This account returned through an import, without any project switches.
+	m := s.settings()
+	m.Servers["notion"] = server
+	s.save(m)
+	s.global(GlobalOptions{Server: "notion", Enabled: true, Agents: []string{"claude"}})
+	before := s.read(s.path)
+	if _, err := RestoreBackup(s.state, removed.BackupID); err == nil || !strings.Contains(err.Error(), "Global") || s.read(s.path) != before {
+		t.Fatalf("an older removal restored a switch under Global: %v", err)
+	}
+	s.global(GlobalOptions{Server: "notion"})
+	if _, listed := s.settings().Repos["demo"].Servers["notion"]; listed {
+		t.Fatal("a server without a saved choice appeared in the project")
+	}
+	s.takeBack(removed.BackupID)
+	if !s.settings().Repos["demo"].Servers["notion"].Enabled {
+		t.Fatal("could not take back the original removal after turning Global off")
+	}
+}
+
+func TestGlobalSavedAliasSurvivesRemovalAttempt(t *testing.T) {
+	s := globalHome(t)
+	m := s.settings()
+	m.Servers["clock-copy"] = m.Servers["clock"]
+	s.save(m)
+	s.connect(s.newRepo("demo"), with("clock-copy"))
+	s.global(GlobalOptions{Server: "clock", Enabled: true, Agents: []string{"claude"}})
+	before := s.read(s.path)
+	if _, err := RemoveServer(RemoveOptions{Server: "clock-copy"}); err == nil || !strings.Contains(err.Error(), "Global") || s.read(s.path) != before {
+		t.Fatalf("could delete a project choice hidden by a Global alias: %v", err)
+	}
+	s.global(GlobalOptions{Server: "clock"})
+	if !s.settings().Repos["demo"].Servers["clock-copy"].Enabled {
+		t.Fatal("the saved project alias did not return")
+	}
+}

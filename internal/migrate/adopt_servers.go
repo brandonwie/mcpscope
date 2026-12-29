@@ -178,6 +178,9 @@ func (c *connection) pickServers() error {
 		}
 		c.noteOpened()
 	}
+	if err := c.before.CheckSavedSwitches(c.folder.Name, c.repo); err != nil {
+		return err
+	}
 	c.noteTurnedOn(sources)
 	c.reportServers(adopted, kept)
 	return nil

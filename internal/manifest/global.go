@@ -127,6 +127,41 @@ func (m *Manifest) GlobalFor(name, agent string) string {
 	return ""
 }
 
+// CheckProjectSwitch protects the stored project choice while any of its
+// agents uses Global, including a second name for the same account.
+func (m *Manifest) CheckProjectSwitch(slug, name string, agents []string) error {
+	for _, a := range agents {
+		if owner := m.GlobalFor(name, a); owner != "" {
+			return fmt.Errorf("%s is Global. Turn Global off first to change the saved switch in %s", owner, slug)
+		}
+	}
+	return nil
+}
+
+// CheckSavedSwitches also covers reconnecting an existing project or undoing
+// an older connection. A new project may still choose its initial settings.
+func (m *Manifest) CheckSavedSwitches(slug string, next RepoConfig) error {
+	saved, known := m.Repos[slug]
+	if !known || len(m.Global.Servers) == 0 {
+		return nil
+	}
+	names := map[string]ServerToggle{}
+	maps.Copy(names, saved.Servers)
+	maps.Copy(names, next.Servers)
+	agents := slices.Concat(saved.Vendors, next.Vendors)
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		before, wasListed := saved.Servers[name]
+		after, isListed := next.Servers[name]
+		if wasListed == isListed && before == after {
+			continue
+		}
+		if err := m.CheckProjectSwitch(slug, name, agents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // GlobalAgentsIn lists agents using personal settings for this server in a
 // repository. Others may still use the saved project setting.
 func (m *Manifest) GlobalAgentsIn(repo RepoConfig, name string) (agents []string) {

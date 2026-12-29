@@ -280,9 +280,8 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		if !ok {
 			return unknownRepo(m, s.repo)
 		}
-		if covered := m.GlobalAgentsIn(repo, s.server); len(covered) > 0 {
-			by := m.GlobalFor(s.server, covered[0])
-			return fmt.Errorf("%s is Global. Turn Global off first to change the saved switch in %s", by, s.repo)
+		if err := m.CheckProjectSwitch(s.repo, s.server, repo.Vendors); err != nil {
+			return err
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
 		res.trust = audit.LoadCodexTrust().Of(repo)

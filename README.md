@@ -118,7 +118,8 @@ For example, suppose a server is on in `web-app`, off in `docs`, and absent from
 selected agents can use it in all three and in other folders. Turn Global off and `web-app` gets it back on,
 `docs` gets it back off, and `tools` still has no entry. You can change the selected agents without first
 turning Global off. Other agents keep their project settings. If a project uses both kinds of agents,
-its row names each group. Turn Global off before editing the saved switch for that project.
+its row names each group. Turn Global off before editing the saved switch for that project. This also
+applies when reconnecting the project or undoing an older change that would replace the saved switch.
 
 ```sh
 mcpscope on notion --global --vendors claude,codex --dry-run

@@ -20,6 +20,8 @@ It checks startup, recovery, restart, and shutdown without installing a login it
 
 - The Go suite includes unit tests, integrations with temporary Git repositories and local servers, and command-line
   tests. The verification tests exercise the gateway, a local process, and a pause followed by a restore.
+  Global checks also cover reconnecting a folder, adding a worktree, changing agents, and restoring an
+  earlier backup without losing a saved project choice.
 - The Swift smoke executable checks models, store behavior and the JSON contract with the Go CLI, including a
   repository import and restore. It checks Global with saved on and off choices using the actual helper,
   plus replacement consent, stale previews and an installation with no repositories using sample data.

@@ -113,6 +113,11 @@ func (r serverRestore) plan() (err error) {
 	if err := r.planServer(); err != nil {
 		return err
 	}
+	for _, repo := range r.repos {
+		if err := r.now.CheckSavedSwitches(repo.slug, r.next.Repos[repo.slug]); err != nil {
+			return err
+		}
+	}
 	if err := r.next.Validate(); err != nil {
 		return fmt.Errorf("nothing was restored, because %s does not fit into the settings of today: %w", r.name, err)
 	}

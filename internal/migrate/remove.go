@@ -119,6 +119,9 @@ func (r *removal) plan() (err error) {
 	delete(r.after.Servers, r.Server)
 	for _, slug := range usersOf(r.before, r.Server) {
 		repo := r.after.Repos[slug]
+		if err := r.before.CheckProjectSwitch(slug, r.Server, repo.Vendors); err != nil {
+			return err
+		}
 		if r.rep.Repos = append(r.rep.Repos, slug); repo.Servers[r.Server].Enabled {
 			r.rep.On = append(r.rep.On, slug)
 		}

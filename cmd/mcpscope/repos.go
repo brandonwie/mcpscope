@@ -382,6 +382,9 @@ func (r *newRepo) add(path string) (rendered *renderer.Report, err error) {
 		if err := r.apply(m); err != nil {
 			return err
 		}
+		if err := r.before.CheckSavedSwitches(r.slug, m.Repos[r.slug]); err != nil {
+			return err
+		}
 		if err := r.losesNothing(path, m); err != nil {
 			return err
 		}

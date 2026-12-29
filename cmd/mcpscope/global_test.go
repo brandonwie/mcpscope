@@ -99,3 +99,63 @@ func TestGlobalRefusesOlderServiceBeforeWriting(t *testing.T) {
 		t.Fatal("Global touched personal settings while the older service was running")
 	}
 }
+
+func TestGlobalReconnectKeepsSavedSwitches(t *testing.T) {
+	for _, line := range []string{
+		"adopt docs-site --servers linear --dry-run",
+		"adopt docs-site --servers linear",
+		"add-repo docs-site --servers linear",
+		"add-repo docs-site --from-config personal.json",
+		"add-repo docs-site --servers linear --vendors codex",
+		"adopt docs-site --servers notion",
+	} {
+		t.Run(line, func(t *testing.T) {
+			home := testHome(t)
+			t.Setenv("CODEX_HOME", "")
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			path := saveFixture(t, home)
+			t.Chdir(home)
+			succeeds(t, "render")
+			succeeds(t, "off linear --repo docs-site")
+			name := "linear"
+			if strings.HasSuffix(line, " notion") {
+				name = "notion"
+			}
+			succeeds(t, "on "+name+" --global --vendors claude")
+			writeFile(t, "personal.json", `{"mcpServers":{"linear":{"type":"http","url":"https://linear.example.com/mcp"}}}`)
+			personal := readFile(t, ".claude.json")
+			refuses(t, line, "Global", "docs-site")
+			if readFile(t, ".claude.json") != personal {
+				t.Fatal("reconnect touched personal settings")
+			}
+			succeeds(t, "off "+name+" --global")
+			saved := readManifest(t, path).Repos["docs-site"].Servers
+			if entry, ok := saved["linear"]; !ok || entry.Enabled {
+				t.Fatal("lost the saved off choice")
+			}
+			if _, listed := saved["notion"]; listed {
+				t.Fatal("an unlisted server was added")
+			}
+		})
+	}
+}
+
+func TestGlobalReconnectCanKeepTheSameSwitchOrChangeOtherAgents(t *testing.T) {
+	home := testHome(t)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := saveFixture(t, home)
+	t.Chdir(home)
+	succeeds(t, "render")
+	succeeds(t, "on linear --global --vendors claude")
+	succeeds(t, "add-repo docs-site --servers linear,notion")
+	succeeds(t, "on notion --global --vendors codex")
+	succeeds(t, "off notion --repo docs-site")
+	succeeds(t, "adopt docs-site --servers notion")
+	succeeds(t, "off linear --global")
+	succeeds(t, "off notion --global")
+	saved := readManifest(t, path).Repos["docs-site"].Servers
+	if !saved["linear"].Enabled || !saved["notion"].Enabled {
+		t.Fatal("Global changed the saved switch of an unaffected agent")
+	}
+}
