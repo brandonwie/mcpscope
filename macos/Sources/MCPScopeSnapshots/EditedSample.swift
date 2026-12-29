@@ -59,6 +59,7 @@ final class EditedSample: PartialBackend {
 
     /// The service does not come up again after a restart.
     var hangsAtStart = false
+    var globalExample = GlobalExample.ordinary
     /// The service does not answer yet when the store looks for the first time.
     var hasJustStarted = false
     private var looks = 0

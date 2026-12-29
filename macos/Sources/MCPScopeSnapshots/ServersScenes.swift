@@ -161,7 +161,7 @@ extension Scene {
 @MainActor
 private func settle(_ seconds: Double = 0.3) async { try? await Task.sleep(for: .seconds(seconds)) }
 
-private extension NSWindow {
+extension NSWindow {
     private func all<View: NSView>(_ type: View.Type) -> [View] {
         func find(_ view: NSView) -> [View] { ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap(find) }
         return (contentView?.superview ?? contentView).map(find) ?? []
@@ -176,7 +176,7 @@ private extension NSWindow {
     }
 
     /// Presses the button of a form, after typing a key when there is one. The events stay in this window.
-    func pressReturn(afterTyping key: String? = nil, accepts: Bool = true) async throws {
+    fileprivate func pressReturn(afterTyping key: String? = nil, accepts: Bool = true) async throws {
         if let key {
             guard let field = all(NSSecureTextField.self).first, makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
                 throw SceneFailure("the key field is not editable")

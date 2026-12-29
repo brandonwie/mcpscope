@@ -134,6 +134,10 @@ def swift_tests(work, out, env):
     commands = {"smoke": [smoke], "controllers": [app, "--background"], "scenes": [scenes, "--check"]}
     for label in SUITES:
         run_swift_suite(work, label, commands[label])
+    # Exercise the Global review using real controls in the sample's own
+    # windows. Merge this narrow, high-contrast pass into the scene suite.
+    run_swift_suite(work, "scenes", [scenes, "--check", "--controls", "--contrast", "--size", "900x560",
+                                     "window-global", "panel-global", "form-global"])
     run("go", "tool", "covdata", "textfmt", "-i=" + str(counters), "-o", out / "go-cli.out", env=env)
     return export_swift(work, out, bins, env)
 
@@ -156,6 +160,7 @@ def build_app_checks(work, bins, env):
 
 
 def run_swift_suite(work, label, command):
+    previous = set(work.glob(label + "-*.profraw"))
     with isolated_home() as isolated:
         # A fallback in a UI check must never discover the installed CLI.
         binary = str(work / "mcpscope")
@@ -163,7 +168,7 @@ def run_swift_suite(work, label, command):
                         MCPSCOPE_TEST_CLI=binary, GOCOVERDIR=str(work / "counters"),
                         LLVM_PROFILE_FILE=str(work / (label + "-%p.profraw")))
         run(*command, env=isolated, timeout=900)
-    if not any(p.stat().st_size for p in work.glob(label + "-*.profraw")):
+    if not any(p.stat().st_size for p in work.glob(label + "-*.profraw") if p not in previous):
         raise ValueError(f"no Swift coverage for {label}")
 
 

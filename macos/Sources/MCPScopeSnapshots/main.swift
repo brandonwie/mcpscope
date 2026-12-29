@@ -190,8 +190,8 @@ private func render(_ scenes: [Scene], to folder: String, _ options: Options) as
         for (window, scene, name, store) in ready {
             if let reason = sceneProblem(window, scene: scene.name, store: store) {
                 missing.append("\(name): \(reason)")
-            } else if options.exerciseControls && (scene.name == "window-global" || scene.name.hasPrefix("form-global-")) {
-                do { try await checkGlobalControls(in: window, scene: scene.name) }
+            } else if options.exerciseControls && (scene.name.hasPrefix("window-global") || scene.name.hasPrefix("form-global-")) {
+                do { try await checkGlobalControls(in: window, scene: scene.name, store: store) }
                 catch { missing.append("\(name): \(error)") }
             } else if scene.name == "window-servers-none-selected" || scene.name == "window-servers-one-repository" {
                 do { try await checkServerActions(in: window, scene: scene.name, store: store) }

@@ -75,31 +75,40 @@ package struct GlobalReviewSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let staleNotice {
-                        bannerCard(
-                            glyph: .problem,
-                            title: "Preview Refreshed",
-                            detail: staleNotice
-                        )
-                    }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let staleNotice {
+                            bannerCard(
+                                glyph: .problem,
+                                title: "Preview Refreshed",
+                                detail: staleNotice
+                            )
+                        }
 
-                    if let applyError {
-                        bannerCard(
-                            glyph: .critical,
-                            title: "Could Not Apply Change",
-                            detail: applyError
-                        )
-                    }
+                        if let applyError {
+                            bannerCard(
+                                glyph: .critical,
+                                title: "Could Not Apply Change",
+                                detail: applyError
+                            )
+                        }
 
-                    if targetEnabled {
-                        agentSelectionSection
-                    }
+                        if targetEnabled {
+                            agentSelectionSection
+                        }
 
-                    previewBody
+                        previewBody
+                    }
+                    .padding(20)
+                    .id("global.review.start")
                 }
-                .padding(20)
+                .onChange(of: feedback) { _, message in
+                    guard let message else { return }
+                    // Confirm is pinned to the footer, so the user may be looking at the last file.
+                    scroll.scrollTo("global.review.start", anchor: .top)
+                    announce(message)
+                }
             }
             Divider()
             footer
@@ -118,15 +127,9 @@ package struct GlobalReviewSheet: View {
             previewTask?.cancel()
             previewTask = nil
         }
-        .onChange(of: applyError) { _, newValue in
-            guard let newValue else { return }
-            announce(newValue)
-        }
-        .onChange(of: staleNotice) { _, newValue in
-            guard let newValue else { return }
-            announce(newValue)
-        }
     }
+
+    private var feedback: String? { applyError ?? staleNotice ?? previewError }
 
     // MARK: - Header
 
@@ -543,6 +546,8 @@ package struct GlobalReviewSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.cardTitle)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("global.feedback")
                     Text(detail)
                         .font(.detail)
                         .foregroundStyle(.detail)
@@ -645,7 +650,7 @@ package struct GlobalReviewSheet: View {
                 if key.replace {
                     let reviewed = Set(approvedEntries.map { "\($0.agent)|\($0.path)" })
                     let replacing = Set(result.files.filter { $0.kind == .replace }.map { "\($0.agent)|\($0.path)" })
-                    if reviewed != replacing || approvedReview != result.reviewSHA256 {
+                    if approvedReview?.isEmpty != false || reviewed != replacing || approvedReview != result.reviewSHA256 {
                         replaceApproved = false
                         approvedEntries = []
                         staleNotice = "The personal entries changed. Check them again before replacing them."
@@ -662,6 +667,7 @@ package struct GlobalReviewSheet: View {
                 guard !Task.isCancelled, generation == previewGeneration else { return }
                 preview = nil
                 previewKey = nil
+                staleNotice = nil
                 previewError = store.describe(error).asSentence
                 isLoadingPreview = false
             }

@@ -29,14 +29,17 @@ It checks startup, recovery, restart, and shutdown without installing a login it
   usable size. Selected scenarios also check controls and behavior, including server failures, search, confirmations
   and the position of a request after a refresh. It does not compare pixels.
 
-To check the Global flow with the same temporary home and SDK, build `mcpscope-snapshots` and run its
-in-process accessibility checks. The checks open the review and cancel it, change selected agents and
-check when a replacement is allowed. They send no mouse or keyboard events to the desktop.
+The coverage run also checks Global at 900 × 560 with Increase Contrast. It presses labels and buttons
+in the sample app’s own accessibility tree. The checks cover turning Global on and off, canceling,
+changing agents, blocked files, changed accounts, and failures while previewing or applying. They use
+synthetic data and send no mouse or keyboard events to the desktop.
+
+To repeat this part with the same temporary home and SDK, run the following commands.
 
 ```sh
 cd macos
 nice -n 10 swift build -j 2 --product mcpscope-snapshots
-"$(swift build --show-bin-path)/mcpscope-snapshots" --check --controls --exact window-global form-global-conflict form-global-protected
+"$(swift build --show-bin-path)/mcpscope-snapshots" --check --controls --contrast --size 900x560 window-global panel-global form-global
 ```
 
 ## Read the results

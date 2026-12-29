@@ -67,7 +67,7 @@ struct GlobalView: View {
         return ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Theme.sectionSpacing) {
-                    GlobalHeader(active: shown.filter(\.isGlobal).count)
+                    GlobalHeader(active: all.filter(\.isGlobal).count)
                     if shown.isEmpty {
                         EmptyPage(search: search).frame(minHeight: 220)
                     } else {
@@ -189,7 +189,9 @@ private struct GlobalHeader: View {
                 Text("Global").font(.body.weight(.medium))
             }
             .frame(minWidth: 70)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(active) \(active == 1 ? "server" : "servers") on globally")
+            .accessibilityIdentifier("global.count")
         }
         .padding(.horizontal, 22).padding(.vertical, 19)
         .foregroundStyle(.white)
@@ -270,7 +272,9 @@ private struct GlobalServerCard: View {
             }
             .buttonStyle(.plain)
             .disabled(busy)
-            .accessibilityHint(reason == nil ? "Review Global settings" : "Show server details")
+            .accessibilityIdentifier("global.name.\(server.name)")
+            .accessibilityHint(server.coveredByOtherGlobal != nil ? "Show the Global server" :
+                               reason == nil ? "Review Global settings" : "Show server details")
             controls
         }
         .padding(.horizontal, 16).padding(.vertical, 14)

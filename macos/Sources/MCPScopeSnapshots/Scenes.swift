@@ -215,7 +215,7 @@ struct Scene {
 }
 
 /// No command works, so there is no state at all.
-private final class Unreadable: PartialBackend {}
+final class Unreadable: PartialBackend {}
 
 extension NSWindow {
     /// The table of the page, which has more columns than the sidebar.
