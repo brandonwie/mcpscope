@@ -137,6 +137,12 @@ service starts at login and restarts when it exits. Its file is
 `~/.config/systemd/user/dev.brandonwie.mcpscope.daemon.service` on Linux. Without an
 installed service the Mac app can run one until you quit.
 
+- **Global** lets the selected agents use a server in any folder, including folders you have never connected.
+  For a local server this lets an agent start the command there. Review the command, account and profiles first.
+  Each personal HTTP entry gets a bearer limited to one Global server. Turning Global off or changing agents
+  invalidates that bearer. The manifest stores only its digest. While Global is on, MCPScope keeps any personal
+  entry you agreed to replace in a private file in `state/global/`. That entry and the backups can include
+  unencrypted personal settings. Protect them as you would the original files.
 - Removing global copies changes the settings of Claude Code, Codex and Antigravity.
   With `--claude-local-fallback`, Claude Code uses `~/.claude.json` for the repository.
   That file then holds the access token too.

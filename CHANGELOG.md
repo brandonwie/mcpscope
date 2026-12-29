@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- **Global.** Make a server available in every folder for selected agents. Review changes first, edit
+  agents while it is on, and recover each project's original on, off or unlisted choice when it is off.
+  The command line accepts `on <server> --global`, `off <server> --global` and `open global`.
+- **Mac app.** New navigation, larger controls and clearer status labels in the window and menu bar.
+  Open Global with ⌘2. Repository rows link to Global when it controls the server.
+- **Compatibility.** The first Global change writes manifest schema 2. Older builds cannot read those settings.
+  Update the service before using Global. Existing project-only setups keep schema 1.
+
 ## 0.4.0
 
 ### New

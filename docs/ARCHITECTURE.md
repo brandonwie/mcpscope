@@ -64,6 +64,13 @@ sequenceDiagram
 - **The command** normally checks affected files before it turns a server on. After saving, `on`, `off` and `toggle` can report
   `outdated` for files (exit 1) or `problem` for the service (even on success). `disallow` can report `outdated` and
   `still_runs`. A stopped `render` can include `error` alongside actions (`switch.go`, `disallow.go`, `render.go` in `cmd/mcpscope/`).
+- **Global** keeps the repository switches intact and records the selected agents in `global.servers`.
+  Rendering omits only the covered project entries. The service suspends a fully covered repository grant
+  and serves the Global entry at `/mcp/g/<id>` or via `stdio-shim --global`. Personal HTTP entries share
+  a per-server bearer that rotates when the selected agents change. The previous grant is cancelled on reload.
+  Preview and apply share a planner. Apply checks the reviewed plan under the manifest lock and journals the
+  affected personal files, project files, ownership records and manifest. Undo reconciles the original scope
+  against the current worktrees (`internal/migrate/global_switch.go`, `internal/migrate/restore_global.go`).
 - **Pause and resume** stop or allow a server in every repository. No switch or config file changes. The command needs
   the service, which writes `state/kills.json` (`cmd/mcpscope/pause.go`, `setGlobal` in `internal/daemon/daemon.go`).
 - **An edit by hand:** every 2 seconds and at each request of an agent, the service compares the identity, time, size
@@ -104,6 +111,7 @@ state directories where possible, skipping symlinks and the user's home (`intern
 | `vault/tokens.enc`, `vault/vault.key`, `vault/vault.lock` | the sign-ins and keys, encrypted with AES-256-GCM, the key that opens them, and a lock. `vault` can be a link to another disk. While that disk is away, the service that runs goes on from memory and saves nothing, and MCPScope does not start it again | `internal/oauth/store.go`, `damage.go`, `canStart` in `cmd/mcpscope/service.go` |
 | `run/mcpscope.sock` | the socket of the service. Mode 0600. The path limit is 103 bytes on macOS and 107 on Linux | `internal/daemon/daemon.go`, `internal/manifest/socket.go` |
 | `run/local.token` | the access token of the agents | `internal/manifest/manifest.go` |
+| `state/global/<digest>.json` | Private file ownership, replaced personal entries, project order and saved Codex tool decisions for one active Global server | `internal/migrate/global_files.go` |
 | `state/kills.json` | the servers on pause | `internal/daemon/daemon.go` |
 | `state/open.json`, `state/refused.json` | which servers work without a sign-in, and the sign-ins that a server did not accept | `internal/daemon/open.go`, `accounts.go` |
 | `state/moved.json` | the proof that the settings of version 0.2 moved, if somebody deletes the backup of the move | `internal/migrate/old_settings.go` |

@@ -21,12 +21,23 @@ It checks startup, recovery, restart, and shutdown without installing a login it
 - The Go suite includes unit tests, integrations with temporary Git repositories and local servers, and command-line
   tests. The verification tests exercise the gateway, a local process, and a pause followed by a restore.
 - The Swift smoke executable checks models, store behavior and the JSON contract with the Go CLI, including a
-  repository import and restore.
+  repository import and restore. It checks Global with saved on and off choices using the actual helper,
+  plus replacement consent, stale previews and an installation with no repositories using sample data.
 - The AppKit checks build with the app's internal controllers and a separate entry point. They exercise windows,
   menus, and the service that the app starts. The real entry point stays in the coverage report.
 - The scene checker mounts the sample screens in both appearances. Every scene checks that its content has a
   usable size. Selected scenarios also check controls and behavior, including server failures, search, confirmations
   and the position of a request after a refresh. It does not compare pixels.
+
+To check the Global flow with the same temporary home and SDK, build `mcpscope-snapshots` and run its
+in-process accessibility checks. The checks open the review and cancel it, change selected agents and
+check when a replacement is allowed. They send no mouse or keyboard events to the desktop.
+
+```sh
+cd macos
+nice -n 10 swift build -j 2 --product mcpscope-snapshots
+"$(swift build --show-bin-path)/mcpscope-snapshots" --check --controls --exact window-global form-global-conflict form-global-protected
+```
 
 ## Read the results
 

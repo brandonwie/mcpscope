@@ -2,11 +2,11 @@
 
 # MCPScope
 
-Use MCPScope to choose which MCP servers your coding agents can use in each Git repository.
+Choose which MCP servers your coding agents can use in each Git repository or in every folder on this computer.
 Sign in to a remote server once for Claude Code, Codex, Antigravity and OpenCode 2. A service on your computer
 handles the requests. Change a switch in the Mac menu bar, the app window or the terminal.
 
-<p align="center"><img src="docs/images/window-repository.png" width="800" alt="The window of MCPScope with one repository: a switch for each server, the agents that get these servers, and the worktrees"></p>
+<p align="center"><img src="docs/images/window-repository.png" width="800" alt="A repository with project switches, Global links and the agents that receive these servers"></p>
 
 ## Install
 
@@ -106,6 +106,38 @@ web-app  ~/dev/web-app  all agents
   the entries it replaces, even for servers that are off. Local servers and entries with keys stay in place.
   Disconnect with `--clean` to bring back the servers MCPScope replaced.
 
+## Use a server in every folder
+
+<p align="center"><img src="docs/images/window-global.png" width="800" alt="Global shows which agents share each server and which projects will keep using it after Global ends"></p>
+
+Open **Global** (⌘2) and choose a server. Select the agents that should have it, review the files, then confirm.
+Each selected agent gets one personal entry per profile. MCPScope removes the matching entries it manages in
+connected projects and their worktrees. Start a new agent session to pick up the change.
+
+For example, suppose a server is on in `web-app`, off in `docs`, and absent from `tools`. With Global on, the
+selected agents can use it in all three and in other folders. Turn Global off and `web-app` gets it back on,
+`docs` gets it back off, and `tools` still has no entry. You can change the selected agents without first
+turning Global off. Other agents keep their project settings. If a project uses both kinds of agents,
+its row names each group. Turn Global off before editing the saved switch for that project.
+
+```sh
+mcpscope on notion --global --vendors claude,codex --dry-run
+mcpscope on notion --global --vendors claude,codex
+mcpscope off notion --global
+```
+
+- **Review the project list.** The preview separates projects that will be on, off or unlisted.
+  With `--json` these lists are `project_on`, `project_off` and `project_unlisted`.
+- **Review conflicts.** A personal entry with the same name might use another account. Replace it only if
+  you have checked it. MCPScope saves the original and restores it when Global ends. From the terminal,
+  preview with `--replace --dry-run`, then repeat with `--replace --plan-sha <reviewed-hash>`.
+  Git-tracked files and project entries MCPScope does not own stay protected.
+- **Choose supported servers.** Global works for remote servers handled by the service and local commands
+  run through the MCPScope shim. Agents sharing a live gateway must use the same scope for that server.
+  Pausing a server still stops it everywhere MCPScope handles requests.
+- **Keep the backup.** Each change has an Undo in **Backups**. The first Global change upgrades the settings
+  to schema version 2. Older builds cannot read them. Update the service and app together.
+
 ## Everyday use
 
 <p align="center">
@@ -117,6 +149,7 @@ web-app  ~/dev/web-app  all agents
 | --- | --- | --- | --- |
 | see if everything works | the first line | **Overview** | `mcpscope status` |
 | turn a server on or off in a repository | its switch | its switch, on the page of the repository | `mcpscope on linear`<br>`mcpscope off linear` |
+| use a server in every folder | **Global** on a covered row | **Global** | `mcpscope on notion --global`<br>`mcpscope off notion --global` |
 | pause a server where MCPScope handles its calls | **Pause a Server Everywhere** | **Servers** > the server > **Pause Everywhere** | `mcpscope pause notion`<br>`mcpscope resume notion` |
 | sign in again | **Sign In** | **Servers** > the server > **Sign In** | `mcpscope login notion` |
 | add a server to MCPScope, or remove it | | **Servers** > **+** > **Add Server…**<br>**Servers** > the server > **More** > **Remove Server…** | `mcpscope add playwright -- npx -y @playwright/mcp`<br>`mcpscope remove playwright` |
@@ -251,10 +284,9 @@ By default the service listens on `127.0.0.1:8787` on your computer. MCPScope ha
 If the vault is on a disconnected disk, the running service uses sign-ins in memory. Reconnect the disk before a
 restart. Check permission warnings with `mcpscope doctor` in a normal terminal and follow the repair it gives.
 
-## Not in version 0.4
+## Other computers
 
-- Each computer needs its own setup. You can sign in remotely with `login --ssh`.
-- No switch turns a server on in all repositories. You turn it on in each one.
+Global applies to this computer. Each computer needs its own setup. You can sign in remotely with `login --ssh`.
 
 ## More
 
