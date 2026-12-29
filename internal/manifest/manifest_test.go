@@ -515,6 +515,52 @@ func TestStdioApproval(t *testing.T) {
 	}
 }
 
+func TestImportB3SharedLauncher(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "tools")
+	src := filepath.Join(root, ".agent-ssot", "config", "repo-capability-manifest.json")
+	if err := os.MkdirAll(filepath.Dir(src), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"servers":{"helper":{"transport":"stdio","launcher":"direct","command":"bun",
+		"args":["--no-env-file","--config=/dev/null",".agent-ssot/bin/serve.mjs","./local.json","$HOME/bin/x"]},
+		"other":{"transport":"stdio","command":".agent-ssot/bin/serve","args":["./.agent-ssot/bin/child",".agent-ssot/../local"]}}}`
+	if err := os.WriteFile(src, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	m, err := ImportB3("tools/.agent-ssot/config/repo-capability-manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := m.Servers["helper"]
+	if got := strings.Join(s.Args, " "); got != "--no-env-file --config=/dev/null $HOME/tools/.agent-ssot/bin/serve.mjs ./local.json $HOME/bin/x" {
+		t.Fatalf("unexpected imported arguments: %s", got)
+	}
+	t.Chdir(t.TempDir()) // the agent starts the server in another repository
+	if _, args, _ := s.ExpandStdio(); args[2] != filepath.Join(root, ".agent-ssot/bin/serve.mjs") {
+		t.Fatalf("the launcher depends on the agent's working directory: %q", args)
+	}
+	// An import can name a link to the manifest, with HOME itself also a link.
+	alias := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", alias)
+	if err := os.Symlink(src, "catalog.json"); err != nil {
+		t.Fatal(err)
+	}
+	m, err = ImportB3("catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := m.Servers["other"]
+	if other.Command != "$HOME/tools/.agent-ssot/bin/serve" || strings.Join(other.Args, " ") != "$HOME/tools/.agent-ssot/bin/child .agent-ssot/../local" {
+		t.Fatalf("unexpected launcher through links: %s %q", other.Command, other.Args)
+	}
+}
+
 func TestImportB3LazyPostgresLauncher(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "b3.json")
 	if err := os.WriteFile(src, []byte(`{"servers":{

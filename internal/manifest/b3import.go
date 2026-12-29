@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,6 +95,51 @@ type b3Repo struct {
 	} `json:"mcp"`
 }
 
+// B3's shared launchers live beside its config. Keep a stable link into the
+// checkout when one was used, even if the checkout moves later.
+func b3SharedDir(path string) string {
+	dir := func(p string) string {
+		config := filepath.Dir(p)
+		parent := filepath.Dir(config)
+		if filepath.Base(config) == "config" && filepath.Base(parent) == ".agent-ssot" {
+			return parent
+		}
+		return ""
+	}
+	shared := dir(path)
+	if shared == "" { // the manifest itself may be a link
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			shared = dir(real)
+		}
+	}
+	if shared == "" {
+		return ""
+	}
+	if portable := ContractHome(shared); portable != shared {
+		return portable
+	}
+	// A resolved manifest may use the physical spelling of a linked home.
+	home, err := os.UserHomeDir()
+	if err == nil {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			if rel, err := filepath.Rel(real, shared); err == nil && filepath.IsLocal(rel) {
+				return filepath.Join("$HOME", rel)
+			}
+		}
+	}
+	return shared
+}
+
+// Agents start in the target worktree. Only rebase paths in B3's shared
+// directory, leaving flags and project-relative arguments as they are.
+func b3LaunchPath(shared, word string) string {
+	rel, ok := strings.CutPrefix(strings.TrimPrefix(word, "./"), ".agent-ssot/")
+	if shared == "" || !ok || !filepath.IsLocal(rel) {
+		return word
+	}
+	return filepath.Join(shared, rel)
+}
+
 // ImportB3 reads a B3 repo-capability-manifest.json read-only and converts it
 // into a portable mcpscope Manifest. Remote servers become "broker" servers;
 // servers declaring a static public PKCE OAuth client (clientId + callbackPort,
@@ -114,6 +160,11 @@ func ImportB3WithSkipped(path string) (*Manifest, []string, error) {
 	if err := json.Unmarshal(raw, &src); err != nil {
 		return nil, nil, fmt.Errorf("parse B3 manifest %s: %w", path, err)
 	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	shared := b3SharedDir(abs)
 	var skipped []string
 
 	out := &Manifest{
@@ -131,6 +182,12 @@ func ImportB3WithSkipped(path string) (*Manifest, []string, error) {
 		if !ok {
 			skipped = append(skipped, name)
 			continue
+		}
+		if s.Transport == "stdio" {
+			s.Command = b3LaunchPath(shared, s.Command)
+			for i, arg := range args {
+				args[i] = b3LaunchPath(shared, arg)
+			}
 		}
 		var vendors []string
 		for _, v := range s.Vendors {
