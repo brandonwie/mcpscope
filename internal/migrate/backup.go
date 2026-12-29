@@ -22,7 +22,7 @@ import (
 
 // BackedUpItem records how one file, folder or link was before a change.
 type BackedUpItem struct {
-	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "codex_trust" | "referent" | "lost_servers"
+	Kind          string        `json:"kind"` // "manifest" | "vault" | "repo_stub" | "global_config" | "global_record" | "receipt" | "exclude" | "legacy" | "source" | "destination" | "codex_trust" | "referent" | "lost_servers"
 	Vendor        string        `json:"vendor,omitempty"`
 	OriginalPath  string        `json:"original_path"`
 	EntryType     string        `json:"entry_type"` // "absent" | "file" | "symlink" | "dir"
@@ -58,6 +58,7 @@ type KeyRef struct {
 
 // BackupRecord is the durable receipt saved at ~/.mcpscope/backups/<id>/receipt.json.
 type BackupRecord struct {
+	GlobalServer  string         `json:"global_server,omitempty"` // a reversible change of one server's scope
 	SchemaVersion int            `json:"schema_version"`
 	ID            string         `json:"id"`
 	Kind          string         `json:"kind"`                 // "connect" | "read_only" | "disconnect" | "agents" | "import" | "move" | "remove" | "trust" | "restore" | "lost"
@@ -114,7 +115,7 @@ func (rec *BackupRecord) Later(all []BackupRecord) (later *BackupRecord) {
 		if !b.replaces(rec) {
 			continue // it leaves the older one alone
 		}
-		same := b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
+		same := b.GlobalServer == rec.GlobalServer && b.RepoPath == rec.RepoPath && (rec.RepoPath != "" || b.RepoSlug == rec.RepoSlug && b.Server == rec.Server)
 		undone := b.Kind == "lost" || b.RestoredAt != "" || slices.ContainsFunc(all, func(first BackupRecord) bool { return first.ID == b.RestoreOf && after(first) })
 		if same && b.Finished() && after(b) && !undone && (later == nil || b.CreatedAt < later.CreatedAt) && b.changedAnything() {
 			later = &all[i]
@@ -173,7 +174,7 @@ func (rec *BackupRecord) importServers() (names []string) {
 // cannot tell. The records of MCPScope about its files do not count.
 func (item *BackedUpItem) changed() bool {
 	switch item.Kind {
-	case "receipt":
+	case "receipt", "global_record":
 		return false
 	case "manifest":
 		return item.AfterRel != filepath.Join("objects", item.file().SHA256)
@@ -185,7 +186,7 @@ func (item *BackedUpItem) changed() bool {
 
 // isImport reports whether a change is an import from the global configs, or the restore of one.
 func (rec *BackupRecord) isImport() bool {
-	return rec.RepoPath == "" && rec.RepoSlug == "" && rec.Server == ""
+	return rec.RepoPath == "" && rec.RepoSlug == "" && rec.Server == "" && rec.GlobalServer == ""
 }
 
 // pruned returns the servers that a change took out of the global configs, each with its file.

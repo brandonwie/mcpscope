@@ -90,6 +90,11 @@ type ServerInfo struct {
 // Server is one catalog row.
 type Server struct {
 	ServerInfo
+	Global            bool       `json:"global"`
+	GlobalBy          string     `json:"global_by,omitempty"`
+	GlobalAgents      []string   `json:"global_agents"`
+	GlobalProblem     string     `json:"global_problem,omitempty"`
+	ProjectOn         []string   `json:"project_on"`
 	URL               string     `json:"url,omitempty"` // to show, without the values that can be a key
 	ToolCount         int        `json:"tool_count"`
 	ReadOnlyToolCount int        `json:"readonly_tool_count"`
@@ -112,8 +117,12 @@ type Server struct {
 // RepoServer is one server of a repo.
 type RepoServer struct {
 	ServerInfo
-	Exposure string `json:"exposure"`
-	Enabled  bool   `json:"enabled"`
+	GlobalBy        string   `json:"global_by,omitempty"`
+	PartialGlobalBy string   `json:"partial_global_by,omitempty"`
+	GlobalAgents    []string `json:"global_agents,omitempty"`
+	SavedEnabled    *bool    `json:"saved_enabled,omitempty"`
+	Exposure        string   `json:"exposure"`
+	Enabled         bool     `json:"enabled"`
 
 	agents []string // that get it from MCPScope here
 }
@@ -255,14 +264,36 @@ func (s *Snapshot) addServers(m *manifest.Manifest, live map[string]broker.Serve
 	}
 	slugs := slices.Sorted(maps.Keys(m.Repos))
 	refused := RefusedSignIns()
+	inUse := renderer.AgentsInUse(m)
 	s.Catalog = make([]Server, 0, len(m.Servers))
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
 		srv := m.Servers[name]
 		row := describe(name, srv)
+		row.Global = m.Global.Servers[name].Enabled
+		row.GlobalAgents = renderer.SuggestedGlobalAgents(m, name, inUse)
+		row.GlobalProblem = srv.GlobalProblem()
+		row.ProjectOn = []string{}
+		for _, agent := range renderer.Agents {
+			if by := m.GlobalFor(name, agent); by != "" {
+				row.GlobalBy = by
+				if name != by {
+					row.GlobalProblem = "Already available through " + by + " in Global."
+				}
+				break
+			}
+		}
 		row.direct = DirectRepos(m, name)
 		for _, slug := range slugs {
 			// In a read-only repo agents keep their own configs.
-			if r := m.Repos[slug]; r.Servers[name].Enabled && len(r.Vendors) > 0 {
+			r := m.Repos[slug]
+			on := r.Servers[name].Enabled
+			if row.Global {
+				on, _ = m.SavedProjectChoice(r, name)
+			}
+			if on && len(r.Vendors) > 0 {
+				row.ProjectOn = append(row.ProjectOn, slug)
+			}
+			if by := m.CoveredBy(r, name); len(r.Vendors) > 0 && (by == name || by == "" && (r.Servers[name].Enabled || row.Global && len(m.GlobalAgentsIn(r, name)) > 0)) {
 				row.UsedBy = append(row.UsedBy, slug)
 			}
 		}
@@ -464,16 +495,39 @@ func (s *Snapshot) addRepos(m *manifest.Manifest) {
 		if slices.ContainsFunc(s.oldKeys, func(k broker.OldKey) bool { return k.Repo == slug }) {
 			row.oldKey, row.repair = true, repairOfOldKeys(m, slug)
 		}
-		for _, name := range slices.Sorted(maps.Keys(r.Servers)) {
+		names := slices.Sorted(maps.Keys(r.Servers))
+		for name, grant := range m.Global.Servers {
+			if _, own := r.Servers[name]; !own && grant.Enabled && slices.ContainsFunc(r.Vendors, func(v string) bool { return m.GlobalFor(name, v) == name }) {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		for _, name := range names {
 			info := servers[name]
 			if info.StdioMode == "direct" && r.Servers[name].EffectiveExposure() != "gateway" {
 				info.Killed = false // the agent starts it without the service
 			}
+			choice, listed := r.Servers[name]
+			by := m.CoveredBy(r, name)
+			covered := m.GlobalAgentsIn(r, name)
+			var saved *bool
+			if len(covered) > 0 && listed {
+				saved = &choice.Enabled
+			}
+			partial := ""
+			if len(covered) > 0 && by == "" {
+				partial = m.GlobalFor(name, covered[0])
+			}
+			exposure := choice.EffectiveExposure()
+			if by != "" {
+				exposure = "native"
+			}
 			row.Servers = append(row.Servers, RepoServer{
 				ServerInfo: info,
-				Exposure:   r.Servers[name].EffectiveExposure(),
-				Enabled:    r.Servers[name].Enabled,
-				agents:     agentsWith(r, m.Servers[name]),
+				Exposure:   exposure,
+				Enabled:    by == name || by == "" && choice.Enabled,
+				GlobalBy:   by, PartialGlobalBy: partial, GlobalAgents: covered, SavedEnabled: saved,
+				agents: agentsWith(r, m.Servers[name]),
 			})
 		}
 		s.Repos = append(s.Repos, row)

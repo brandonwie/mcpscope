@@ -643,3 +643,48 @@ done`
 	go io.Copy(io.Discard, out)
 	<-ended
 }
+
+func TestGlobalOfflineGrantFollowsScopeAndPause(t *testing.T) {
+	dir := t.TempDir()
+	project := Options{ManifestPath: filepath.Join(dir, "manifest.json"), StateDir: dir, Repo: "demo", Server: "clock"}
+	global := project
+	global.Repo = manifest.GlobalScope
+	m := &manifest.Manifest{
+		SchemaVersion: 1, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"clock": {Transport: "stdio", BrokerID: "clock-id", Command: "fixture-clock"}},
+		Repos:   map[string]manifest.RepoConfig{"demo": {Path: dir, Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{"clock": {Enabled: true}}}},
+	}
+	for _, on := range []bool{false, true, false} {
+		next, err := m.WithGlobal("clock", on, []string{"claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m = next
+		if err := manifest.Save(project.ManifestPath, m); err != nil {
+			t.Fatal(err)
+		}
+		if global.offline() != on || project.offline() == on {
+			t.Fatalf("expected only one active scope, global=%v", on)
+		}
+		if !on {
+			result := global.disabled(stdio.Message{Method: "tools/call"})
+			if !strings.Contains(string(result.Result), "mcpscope on clock --global") {
+				t.Fatal("disabled Global command does not point to Global")
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "state"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		paused := filepath.Join(dir, "state", "kills.json")
+		if err := os.WriteFile(paused, []byte(`{"clock-id":true}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if global.offline() || project.offline() {
+			t.Fatal("pause bypassed by Global")
+		}
+		if err := os.Remove(paused); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

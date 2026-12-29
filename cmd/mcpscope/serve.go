@@ -105,14 +105,21 @@ func whoListens(at *net.OpError) string {
 
 func setupStdioShim(fs *flag.FlagSet) action {
 	var o stdioshim.Options
+	global := fs.Bool("global", false, "start the command from the agent’s personal settings")
 	fs.StringVar(&o.Repo, "repo", "", "`repo` that the agent works in, by name")
 	fs.StringVar(&o.Server, "server", "", "`server` that the command starts")
 	fs.StringVar(&o.ManifestPath, "manifest", manifest.DefaultManifestPath(), "manifest `file`")
 	fs.StringVar(&o.StateDir, "state-dir", manifest.DefaultStateDir(), "state `folder`")
 	fs.StringVar(&o.Socket, "socket", "", "`file` of the control socket")
 	return func(args []string) error {
+		if *global {
+			if o.Repo != "" {
+				return usagef("choose either --global or --repo")
+			}
+			o.Repo = manifest.GlobalScope
+		}
 		if o.Repo == "" || o.Server == "" {
-			return usagef("stdio-shim needs --repo and --server")
+			return usagef("stdio-shim needs --server and either --global or --repo")
 		}
 		o.Command = args
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)

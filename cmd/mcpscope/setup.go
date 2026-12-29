@@ -19,7 +19,7 @@ import (
 
 func newManifest() *manifest.Manifest {
 	return &manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
+		SchemaVersion: manifest.InitialSchema,
 		Broker:        manifest.DefaultBroker(),
 		Servers:       map[string]manifest.ServerConfig{},
 		Repos:         map[string]manifest.RepoConfig{},

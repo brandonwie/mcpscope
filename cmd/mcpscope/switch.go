@@ -78,12 +78,29 @@ func setupSwitch(enabled bool) func(*flag.FlagSet) action {
 	return func(fs *flag.FlagSet) action {
 		path := manifestFlag(fs)
 		repo := repoFlag(fs, "change this")
+		global := fs.Bool("global", false, "change this server in every folder on this computer")
+		dry := fs.Bool("dry-run", false, "with --global, preview the files and saved project choices")
+		plan := fs.String("plan-sha", "", "with --global, accept only the reviewed plan with this `hash`")
+		vendors, replace := new(string), new(bool)
+		if enabled {
+			vendors = fs.String("vendors", "", "with --global, use only these comma-separated `agents`")
+			replace = fs.Bool("replace", false, "with --global, temporarily replace reviewed personal entries, keeping a backup")
+		}
 		remove := new(bool)
 		if !enabled {
 			remove = fs.Bool("remove", false, "also take the server off the list of the repository")
 		}
 		asJSON := jsonFlag(fs)
 		return func(args []string) error {
+			if *global {
+				if *repo != "" || *remove {
+					return usagef("--global cannot be combined with --repo or --remove")
+				}
+				return globalSwitch(*path, args[0], enabled, *vendors, *dry, *replace, *plan, *asJSON)
+			}
+			if *dry || *replace || *plan != "" || *vendors != "" {
+				return usagef("these options require --global")
+			}
 			return serverSwitch{manifestPath: *path, repo: *repo, server: args[0], enabled: enabled, remove: *remove}.run(*asJSON)
 		}
 	}
@@ -262,6 +279,10 @@ func (s serverSwitch) apply() (*switchResult, error) {
 		repo, ok := m.Repos[s.repo]
 		if !ok {
 			return unknownRepo(m, s.repo)
+		}
+		if covered := m.GlobalAgentsIn(repo, s.server); len(covered) > 0 {
+			by := m.GlobalFor(s.server, covered[0])
+			return fmt.Errorf("%s is Global. Turn Global off first to change the saved switch in %s", by, s.repo)
 		}
 		res.agents = slices.DeleteFunc(slices.Clone(repo.Vendors), func(agent string) bool { return !m.Servers[s.server].AllowsVendor(agent) })
 		res.trust = audit.LoadCodexTrust().Of(repo)

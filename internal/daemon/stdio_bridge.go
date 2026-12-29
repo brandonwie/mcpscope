@@ -30,6 +30,16 @@ type stdioGrant = broker.StdioGrant
 // use broker IDs. Never drop an intervening OFF event on a slow stream.
 func (d *Daemon) publishStdioLocked() {
 	next := make(map[scope]stdioGrant)
+	for name, row := range d.manifest.Global.Servers {
+		srv := d.manifest.Servers[name]
+		if !row.Enabled || srv.EffectiveStdioMode() != "shim" {
+			continue
+		}
+		id := srv.EffectiveBrokerID(name)
+		if g, ok := d.grants[scope{manifest.GlobalScope, id}]; ok {
+			next[scope{manifest.GlobalScope, name}] = stdioGrant{Enabled: g.enabled, Killed: d.kills[id], Exposure: g.exposure, Generation: g.policyGen, Mode: "shim"}
+		}
+	}
 	for slug, repo := range d.manifest.Repos {
 		for name := range repo.Servers {
 			srv := d.manifest.Servers[name]

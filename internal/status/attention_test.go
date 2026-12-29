@@ -302,3 +302,12 @@ func TestAttentionForALocalServer(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalAttentionWithoutProjects(t *testing.T) {
+	server := remote("notes", "sign_in_required")
+	server.Global = true
+	items := attention(online([]Server{server}))
+	if len(items) != 1 || items[0].Server != "notes" || !strings.Contains(items[0].Command, "login") {
+		t.Fatalf("missing global sign-in: %+v", items)
+	}
+}

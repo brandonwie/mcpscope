@@ -323,3 +323,10 @@ func TestWordsForPeople(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockedGlobalOffersGlobalCommand(t *testing.T) {
+	result := Server{Name: "clock"}.Blocked(Off, "@global")
+	if result.Command != "mcpscope on clock --global" {
+		t.Fatalf("bad recovery command: %s", result.Command)
+	}
+}

@@ -160,7 +160,7 @@ func printRestore(rep *migrate.RestoreReport, rec migrate.BackupRecord, backups 
 	for _, note := range rep.Skipped {
 		say("  %s\n", note)
 	}
-	if !same {
+	if !same && rep.UndoBackupID != "" {
 		say("Undo with: mcpscope restore %s%s\n", rep.UndoBackupID, stateOption(stateDir))
 	}
 }

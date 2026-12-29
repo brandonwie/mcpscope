@@ -350,7 +350,7 @@ var rules = []struct {
 func attention(s *Snapshot) []Attention {
 	subjects := []subject{{service: s}}
 	for i := range s.Catalog {
-		if repos := s.missedIn(s.Catalog[i].Name); len(repos) > 0 {
+		if repos := s.missedIn(s.Catalog[i].Name); len(repos) > 0 || s.Catalog[i].Global {
 			subjects = append(subjects, subject{server: &s.Catalog[i], usedBy: repos})
 		}
 	}
@@ -482,7 +482,11 @@ func (s subject) words() *strings.Replacer {
 		}
 		why := failure.Server{Name: s.server.Name, Address: s.server.URL, Header: header, Log: s.server.log}.Explain(s.server.LastError)
 		// A request that works clears the error.
-		help := cmp.Or(why.Command, "mcpscope verify "+s.usedBy[0]+" "+s.server.Name)
+		help, affected := "mcpscope status", "all folders"
+		if len(s.usedBy) > 0 {
+			help, affected = "mcpscope verify "+s.usedBy[0]+" "+s.server.Name, list(s.usedBy)
+		}
+		help = cmp.Or(why.Command, help)
 		if why.Fix != "" {
 			why.Fix = " " + why.Fix + "."
 		}
@@ -497,7 +501,7 @@ func (s subject) words() *strings.Replacer {
 				direct = " " + note
 			}
 		}
-		return strings.NewReplacer("{scope}", scope, "{direct}", direct, "{server}", s.server.Name, "{repos}", list(s.usedBy), "{refused}", refused,
+		return strings.NewReplacer("{scope}", scope, "{direct}", direct, "{server}", s.server.Name, "{repos}", affected, "{refused}", refused,
 			"{header}", header, "{headers}", headers, "{cause}", why.Cause, "{fix}", why.Fix, "{help}", help)
 	case s.files != nil:
 		title, detail, command := s.files.filesInWords()

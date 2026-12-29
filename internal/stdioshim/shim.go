@@ -40,6 +40,11 @@ func (o Options) offline() bool {
 	}
 	srv := m.Servers[o.Server]
 	t := m.Repos[o.Repo].Servers[o.Server]
+	if o.Repo == manifest.GlobalScope {
+		t = manifest.ServerToggle{Enabled: m.Global.Servers[o.Server].Enabled}
+	} else if m.CoveredBy(m.Repos[o.Repo], o.Server) != "" {
+		return false
+	}
 	if srv.EffectiveStdioMode() != "shim" || !t.Enabled || t.EffectiveExposure() != "native" {
 		return false
 	}
@@ -218,7 +223,7 @@ func (s *session) stop(reapers *sync.WaitGroup) {
 // its original grant so a quick OFF/ON cannot release an old response.
 func Run(parent context.Context, o Options, in io.Reader, out io.Writer) error {
 	if o.Repo == "" || o.Server == "" || len(o.Command) == 0 {
-		return errors.New("usage: mcpscope stdio-shim --repo REPO --server SERVER -- COMMAND [ARGS...]")
+		return errors.New("usage: mcpscope stdio-shim (--global | --repo REPO) --server SERVER -- COMMAND [ARGS...]")
 	}
 	if o.ManifestPath == "" {
 		o.ManifestPath = manifest.DefaultManifestPath()

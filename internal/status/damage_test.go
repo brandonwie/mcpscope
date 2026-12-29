@@ -27,7 +27,7 @@ func TestDamagedSettings(t *testing.T) {
 		"empty":         {"", 0o600, "MCPScope's settings file ~/manifest.json is damaged: the file ends too early, so a } or ] is missing"},
 		"a list":        {"[]", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 1: the file must start with {"},
 		"a wrong kind":  {"{\n  \"schema_version\": \"one\"\n}\n", 0o600, "MCPScope's settings file ~/manifest.json is damaged in line 2: schema_version must not be a text"},
-		"a wrong value": {`{"schema_version": 0}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1, got 0"},
+		"a wrong value": {`{"schema_version": 0}`, 0o600, "MCPScope's settings file ~/manifest.json is damaged: schema_version must be 1 or 2, got 0"},
 		"not for us":    {"{}", 0, "MCPScope is not allowed to read its settings file ~/manifest.json"},
 		"the key of a header": {`{"schema_version": 1, "servers": {"figma": {"transport": "http", "url": "https://mcp.example.com/figma"},
 			"linear": {"transport": "http", "url": "https://mcp.example.com/linear", "headers": {"X-Api-Key": "hunter2hunter2"}}}}`, 0o600,

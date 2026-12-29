@@ -133,6 +133,7 @@ func sameConfig(a, b *manifest.Manifest) bool {
 func shownConfig(m *manifest.Manifest) manifest.Manifest {
 	shown := manifest.Manifest{
 		Broker:  m.Broker,
+		Global:  m.Global,
 		Servers: make(map[string]manifest.ServerConfig, len(m.Servers)),
 		Repos:   make(map[string]manifest.RepoConfig, len(m.Repos)),
 	}

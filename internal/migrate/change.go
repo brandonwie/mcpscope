@@ -82,6 +82,8 @@ var atStep = func(n int) error { return nil }
 // idName is the part of the id that people can read.
 func (rec *BackupRecord) idName() string {
 	switch {
+	case rec.GlobalServer != "":
+		return "global-" + rec.GlobalServer
 	case rec.Kind == "restore":
 		return "undo-restore"
 	case rec.Kind == "import":
@@ -132,7 +134,7 @@ func (c *change) save(kind, vendor, path string) error {
 }
 
 // locked are the kinds of files in which nobody writes without a lock.
-var locked = []string{"manifest", "vault", "receipt"}
+var locked = []string{"manifest", "vault", "receipt", "global_record"}
 
 // savePlaces saves all that MCPScope may change for the config of some agents of a repository. With folders, those are
 // the only ones of the repository in which it changes something.
@@ -294,7 +296,7 @@ func (rec *BackupRecord) manifests(bundle string) (before, after *manifest.Manif
 
 func emptyManifest(broker manifest.BrokerConfig) *manifest.Manifest {
 	return &manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion, Broker: broker,
+		SchemaVersion: manifest.InitialSchema, Broker: broker,
 		Servers: map[string]manifest.ServerConfig{}, Repos: map[string]manifest.RepoConfig{},
 	}
 }
@@ -486,6 +488,9 @@ func (c *change) goBack(item *BackedUpItem) error {
 
 // rollbackGuard checks Git tracking and lock state for a repository item before rollback writes or removes it.
 func (c *change) rollbackGuard(item *BackedUpItem, retry bool) (func() error, error) {
+	if c.GlobalServer != "" && item.Kind == "global_config" {
+		return (personalEntry{Path: item.OriginalPath, Target: item.place()}).guard()
+	}
 	if item.Kind != "repo_stub" && item.Kind != "legacy" {
 		return nil, nil
 	}

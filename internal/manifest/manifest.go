@@ -25,7 +25,12 @@ const VaultedHeaderPrefix = "secret:/mcpscope/headers/"
 // because it does not know it, but it keeps every record of the key store. No header has a name with a dot.
 func BeforeKeyRef(server string) string { return VaultedHeaderPrefix + server + "/before.key" }
 
-const SchemaVersion = 1
+// Existing files keep version 1 until their first Global switch. Older helpers
+// must reject a file with Global grants instead of silently dropping them.
+const SchemaVersion = 2
+
+// InitialSchema keeps an ordinary per-project setup readable by pre-Global builds.
+const InitialSchema = 1
 
 // ErrNewer says that a newer MCPScope wrote the settings. They are not damaged, so nobody has to
 // repair them or start over: this version only does not know everything that is in them.
@@ -113,6 +118,7 @@ type Manifest struct {
 	Cache         CacheConfig             `json:"cache,omitempty"`
 	Servers       map[string]ServerConfig `json:"servers"`
 	Repos         map[string]RepoConfig   `json:"repos"`
+	Global        GlobalConfig            `json:"global,omitzero"`
 }
 
 // BrokerConfig points to the built-in standalone `mcpscope serve` daemon.
@@ -594,9 +600,10 @@ func Save(path string, m *Manifest) error {
 // look for a second server or header go in sorted order.
 func (m *Manifest) Validate() error {
 	var errs []string
-	if m.SchemaVersion != SchemaVersion {
-		errs = append(errs, fmt.Sprintf("schema_version must be %d, got %d", SchemaVersion, m.SchemaVersion))
+	if m.SchemaVersion != InitialSchema && m.SchemaVersion != SchemaVersion {
+		errs = append(errs, fmt.Sprintf("schema_version must be 1 or %d, got %d", SchemaVersion, m.SchemaVersion))
 	}
+	errs = append(errs, m.globalErrors()...)
 	if err := ValidateURL(m.Broker.BaseURL, true); err != nil {
 		errs = append(errs, fmt.Sprintf("broker.base_url: %v", err))
 	}
@@ -855,10 +862,12 @@ func ParseGatewayPath(path string) (slug string, ok bool) {
 	return parts[3], true
 }
 
-// ParseBrokerPath accepts scoped and legacy endpoints. URL.Path is already unescaped.
+// ParseBrokerPath accepts scoped, Global and legacy endpoints. URL.Path is already unescaped.
 func ParseBrokerPath(path string) (slug, id string, ok bool) {
 	parts := strings.Split(path, "/")
 	switch {
+	case len(parts) == 4 && parts[0] == "" && parts[1] == "mcp" && parts[2] == "g":
+		slug, id = GlobalScope, parts[3]
 	case len(parts) == 4 && parts[0] == "" && parts[1] == "mcp" && parts[2] == "s":
 		id = parts[3]
 	case len(parts) == 6 && parts[0] == "" && parts[1] == "mcp" && parts[2] == "r" && validIDRe.MatchString(parts[3]) && parts[4] == "s":

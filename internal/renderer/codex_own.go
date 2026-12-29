@@ -174,7 +174,7 @@ func onInCodex(m *manifest.Manifest, slug string) map[string]bool {
 	tables, _ := enabledServersForVendor(m, repo, "codex")
 	for name, toggle := range repo.Servers {
 		switch {
-		case !toggle.Enabled:
+		case !toggle.Enabled || m.GlobalFor(name, "codex") != "":
 		case slices.Contains(tables, name):
 			on[name] = true
 		case toggle.EffectiveExposure() == "gateway" && repo.GatewayEnabled() && m.Servers[name].AllowsVendor("codex"):

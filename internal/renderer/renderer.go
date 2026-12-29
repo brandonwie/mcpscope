@@ -23,6 +23,8 @@ const (
 
 // Options controls rendering behavior.
 type Options struct {
+	RestoreOrder    map[string][]string          // previous project entry order during a Global handback
+	RestoreAnswers  map[string]map[string]string // Codex tool choices, by project file and server
 	BinaryPath      string
 	DryRun          bool
 	CheckOnly       bool
@@ -263,7 +265,7 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 	var names []string
 	for name, toggle := range repo.Servers {
 		srv, ok := m.Servers[name]
-		if !ok || !srv.AllowsVendor(vendor) || toggle.EffectiveExposure() == "gateway" {
+		if !ok || !srv.AllowsVendor(vendor) || toggle.EffectiveExposure() == "gateway" || m.GlobalFor(name, vendor) != "" {
 			continue
 		}
 		if srv.Transport == "http" {
@@ -283,7 +285,19 @@ func enabledServersForVendor(m *manifest.Manifest, repo manifest.RepoConfig, ven
 func (r *reconciler) stdio(name string, srv manifest.ServerConfig) (string, []string, map[string]string) {
 	cmd, args, env := srv.ExpandStdio()
 	if srv.EffectiveStdioMode() == "shim" {
-		args = append([]string{"stdio-shim", "--repo", r.slug, "--server", name, "--", cmd}, args...)
+		scope := []string{"stdio-shim", "--repo", r.slug}
+		if r.slug == manifest.GlobalScope {
+			scope = []string{"stdio-shim", "--global"}
+			home, _ := os.UserHomeDir()
+			usual := filepath.Join(home, ".mcpscope")
+			if r.StateDir != "" && r.StateDir != usual {
+				scope = append(scope, "--state-dir", r.StateDir)
+			}
+			if r.personalManifest != "" && r.personalManifest != filepath.Join(usual, "manifest.json") {
+				scope = append(scope, "--manifest", r.personalManifest)
+			}
+		}
+		args = append(append(scope, "--server", name, "--", cmd), args...)
 		cmd = r.BinaryPath
 	}
 	return cmd, args, env

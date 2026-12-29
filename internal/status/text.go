@@ -34,6 +34,15 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 			p.Printf("    %s\n", p.Cyan(a.Command))
 		}
 	}
+	var global []string
+	for _, server := range s.Catalog {
+		if server.Global {
+			global = append(global, server.Name)
+		}
+	}
+	if len(global) > 0 {
+		p.Printf("\n%s %s\n", p.Bold("Global"), strings.Join(global, ", "))
+	}
 	tables := s.tables(p, items)
 	for i, r := range s.Repos {
 		r.writeTitle(p)
@@ -45,7 +54,7 @@ func WriteText(p *term.Printer, s *Snapshot, repo string) {
 			r.writeWorktrees(p)
 		}
 	}
-	if len(s.Repos) == 0 {
+	if len(s.Repos) == 0 && len(global) == 0 {
 		p.Printf("\nNo repository is connected yet. Connect one:\n  %s\n", p.Cyan("mcpscope adopt <folder>"))
 	}
 	if repo == "" {
@@ -163,6 +172,17 @@ func (s *Snapshot) tables(p *term.Printer, items []Attention) [][][]string {
 			case n > 1:
 				row[3] = fmt.Sprintf("%*d tools", digits, n)
 			}
+			if sv.GlobalBy != "" {
+				if sv.GlobalBy != sv.Name {
+					row[2] = "via " + sv.GlobalBy
+				}
+				if problem != "server_paused" {
+					row[0] = p.Cyan("global")
+				}
+			}
+			if sv.PartialGlobalBy != "" {
+				row[2] += " · Global for " + strings.Join(sv.GlobalAgents, ", ")
+			}
 			tables[i] = append(tables[i], row)
 		}
 	}
@@ -229,7 +249,7 @@ func (s *Snapshot) writeUnused(p *term.Printer) {
 	}
 	var names []string
 	for _, row := range s.Catalog {
-		if !used[row.Name] {
+		if !used[row.Name] && !row.Global && row.GlobalBy == "" {
 			names = append(names, row.Name)
 		}
 	}

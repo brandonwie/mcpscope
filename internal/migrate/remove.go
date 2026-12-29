@@ -111,7 +111,11 @@ func (r *removal) plan() (err error) {
 	if !known {
 		return r.planStopped()
 	}
+	if r.before.Global.Servers[r.Server].Enabled {
+		return fmt.Errorf("turn off Global for %s before removing it, so MCPScope can restore the settings of your agents", r.Server)
+	}
 	r.after = cloneManifest(r.before)
+	delete(r.after.Global.Servers, r.Server)
 	delete(r.after.Servers, r.Server)
 	for _, slug := range usersOf(r.before, r.Server) {
 		repo := r.after.Repos[slug]

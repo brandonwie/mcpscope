@@ -102,7 +102,9 @@ func (r *reconciler) editShared(t sharedJSON, desired map[string]any) error {
 		doc.Drop(t.object, name)
 	}
 	for _, name := range plan.set {
-		made, err := doc.Set(t.object, name, desired[name])
+		// Reinsert a returning project entry in its former position, even
+		// when other entries were added while this one was Global.
+		made, err := doc.Set(t.object, name, desired[name], r.RestoreOrder[t.key]...)
 		if err != nil {
 			return err
 		}
@@ -447,6 +449,8 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 		return doc.table(name)
 	} else if name == manifest.GatewayServerName {
 		entry = r.httpEntry(v, r.m.BrokerGatewayEndpointURL(r.slug), wt)
+	} else if r.slug == manifest.GlobalScope && srv.UsesDaemonProxy() {
+		entry = r.httpEntry(v, r.m.GlobalEndpoint(name), "")
 	} else if srv.UsesDaemonStdio() {
 		entry = r.httpEntry(v, r.m.BrokerRepoEndpointURL(r.slug, name, srv), wt)
 	} else if srv.Transport == "http" {
@@ -459,7 +463,7 @@ func (r *reconciler) entry(wt, v, name string, srv manifest.ServerConfig) map[st
 		if len(env) > 0 {
 			entry["env"] = env
 		}
-		if v == "agy" { // else Antigravity starts the command in the folder of the plugin
+		if v == "agy" && r.slug != manifest.GlobalScope { // else Antigravity starts the command in the folder of the plugin
 			entry["cwd"] = wt
 		}
 	}

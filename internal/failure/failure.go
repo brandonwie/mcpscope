@@ -209,6 +209,10 @@ func (s Server) Blocked(why, repo string) Words {
 		return Words{Cause: s.Name + " is paused everywhere", Fix: "Allow it again",
 			Command: "mcpscope resume " + s.Name, App: "choose Resume for " + s.Name}
 	case Off:
+		if repo == manifest.GlobalScope {
+			return Words{Cause: "Global is off for " + s.Name, Fix: "Turn Global on",
+				Command: "mcpscope on " + s.Name + " --global", App: "turn on " + s.Name + " in Global"}
+		}
 		return Words{Cause: s.Name + " is off in " + repo, Fix: "Turn it on",
 			Command: "mcpscope on " + s.Name + " --repo " + repo, App: "turn it on for " + repo}
 	case KeyMissing:

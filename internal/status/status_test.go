@@ -190,9 +190,9 @@ func TestSnapshotJSON(t *testing.T) {
 		want string
 	}{
 		{"document", all, "attention broker_reachable broker_transport broker_url cache catalog cli_version daemon_commit daemon_outdated daemon_version has_legacy_home home_dir instance_id manifest_path repos revision socket_path version"},
-		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected env_names key_headers killed last_error name oauth_status readonly_tool_count token_expires_at tool_count transport url used_by"},
-		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected env_names key_headers killed name readonly_tool_count tool_count transport url used_by"},
-		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive broker_id command connected env_names key_headers killed name readonly_tool_count stdio_mode tool_count transport used_by"},
+		{"remote server", doc.Catalog[0], "account_status auth_tier broker_alive broker_id connected env_names global global_agents key_headers killed last_error name oauth_status project_on readonly_tool_count token_expires_at tool_count transport url used_by"},
+		{"server without the daemon", doc.Catalog[1], "auth_tier broker_alive connected env_names global global_agents global_problem key_headers killed name project_on readonly_tool_count tool_count transport url used_by"},
+		{"local server", doc.Catalog[2], "allow_daemon_stdio args auth_tier broker_alive broker_id command connected env_names global global_agents key_headers killed name project_on readonly_tool_count stdio_mode tool_count transport used_by"},
 		{"repo", top.Repos[1], "abs_path gateway_enabled path path_exists servers slug track_only vendors worktrees"},
 		{"remote server of a repo", doc.Repos[1].Servers[0], "auth_tier broker_alive broker_id enabled exposure killed name oauth_status transport"},
 		{"local server of a repo", doc.Repos[1].Servers[1], "allow_daemon_stdio args auth_tier broker_alive broker_id command enabled exposure killed name stdio_mode transport"},
@@ -741,5 +741,27 @@ func TestLastRequestToTheRealDaemon(t *testing.T) {
 	}
 	if s := collect(t, path); len(s.Attention) > 0 {
 		t.Errorf("verify reached the server, but the item is still there: %+v", s.Attention)
+	}
+}
+
+func TestGlobalPartialCoveragePreservesProjectStatus(t *testing.T) {
+	m := &manifest.Manifest{SchemaVersion: manifest.SchemaVersion, Broker: manifest.DefaultBroker(),
+		Servers: map[string]manifest.ServerConfig{"clock": {Transport: "stdio", Command: "fixture-clock", AllowDaemonStdio: true}},
+		Global:  manifest.GlobalConfig{Servers: map[string]manifest.GlobalToggle{"clock": {Enabled: true, Agents: []string{"claude"}}}},
+		Repos: map[string]manifest.RepoConfig{
+			"both": {Path: "$HOME/both", Vendors: []string{"claude", "codex"}, Servers: map[string]manifest.ServerToggle{"clock": {Enabled: false, Exposure: "gateway"}}},
+			"one":  {Path: "$HOME/one", Vendors: []string{"claude"}, Servers: map[string]manifest.ServerToggle{}},
+		},
+	}
+	fixture(t, m)
+	var s Snapshot
+	s.addServers(m, nil)
+	s.addRepos(m)
+	both, one := s.Repos[0].Servers[0], s.Repos[1].Servers[0]
+	if both.GlobalBy != "" || both.PartialGlobalBy != "clock" || both.Enabled || both.Exposure != "gateway" || both.SavedEnabled == nil || *both.SavedEnabled || !slices.Equal(both.GlobalAgents, []string{"claude"}) {
+		t.Errorf("incorrect partial coverage: %+v", both)
+	}
+	if one.GlobalBy != "clock" || !one.Enabled || one.SavedEnabled != nil {
+		t.Errorf("incorrect full coverage: %+v", one)
 	}
 }

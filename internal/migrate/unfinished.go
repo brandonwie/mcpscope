@@ -37,6 +37,10 @@ func openChanges(stateDir, manifestPath string) (list []Unfinished) {
 		if _, err := os.Stat(rec.RepoPath); rec.RepoPath != "" && err != nil {
 			continue // with the whole folder, all its files are gone
 		}
+		if rec.GlobalServer != "" {
+			list = append(list, Unfinished{Note: "The Global change for " + rec.GlobalServer + " was interrupted.", Repair: "Take it back with: mcpscope restore " + rec.ID})
+			continue
+		}
 		s, err := lookAt(stateDir, rec, all)
 		u := Unfinished{RepoSlug: rec.RepoSlug, RepoPath: rec.RepoPath, Repair: "Take it back with: mcpscope restore " + rec.ID}
 		switch {
@@ -67,7 +71,7 @@ func openChanges(stateDir, manifestPath string) (list []Unfinished) {
 
 // canTell reports whether lookAt knows what the change was about: a folder, a server, or the global configs.
 func (rec *BackupRecord) canTell() bool {
-	return rec.item("manifest") != nil && (rec.RepoPath != "" || rec.Server != "" || rec.isImport())
+	return rec.item("manifest") != nil && (rec.RepoPath != "" || rec.Server != "" || rec.GlobalServer != "" || rec.isImport())
 }
 
 // words name a change for somebody who does not work in its folder at the moment.

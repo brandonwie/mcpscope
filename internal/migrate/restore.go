@@ -141,7 +141,9 @@ func Restore(stateDir, backupID string, look ...func(all []BackupRecord) error) 
 	}
 	// The manifest lock comes first, as in an import, so that the two cannot wait for each other.
 	err = r.locked(func() (err error) {
-		if vault := r.rec.item("vault"); vault != nil {
+		if r.rec.GlobalServer != "" {
+			return r.restoreGlobal()
+		} else if vault := r.rec.item("vault"); vault != nil {
 			err = r.withKeyStore(vault)
 		} else {
 			err = r.run()
@@ -961,7 +963,7 @@ func (r *restoration) finish(undo string, whole bool) {
 func (rec *BackupRecord) changedAnything() bool {
 	return slices.ContainsFunc(rec.Items, func(item BackedUpItem) bool {
 		switch item.Kind {
-		case "receipt":
+		case "receipt", "global_record":
 			return false
 		case "manifest", "vault": // nobody notes what a change writes there: see change
 			now, _, err := describe(realPath(item.OriginalPath))

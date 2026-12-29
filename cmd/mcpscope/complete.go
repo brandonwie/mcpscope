@@ -156,7 +156,7 @@ func (l *commandLine) flagValues(f *flag.Flag, word string) []candidate {
 func (l *commandLine) values(kind string, choices []string, word string) []candidate {
 	if kind == "name" { // of what the section before it shows
 		switch l.args[0] {
-		case "servers", "activity":
+		case "global", "servers", "activity":
 			kind = "server"
 		case "repos":
 			kind = "repo"

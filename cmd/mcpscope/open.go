@@ -13,7 +13,7 @@ import (
 const appBundleID = "dev.brandonwie.mcpscope"
 
 // appSections are the places in the desktop app that a link can show.
-var appSections = []string{"overview", "repos", "servers", "activity", "connect", "health", "backups", "settings"}
+var appSections = []string{"overview", "global", "repos", "servers", "activity", "connect", "health", "backups", "settings"}
 
 // errNoApp is the answer on every other system than macOS.
 var errNoApp = errors.New("the desktop app is only for macOS. Here, see the state of everything with: mcpscope status")
@@ -54,7 +54,7 @@ func setupOpen(*flag.FlagSet) action {
 // that it knows no such server or repository.
 func appName(section, name string) (string, error) {
 	switch section {
-	case "servers", "activity": // the activity of one server
+	case "global", "servers", "activity":
 		_, err := loadServer(manifest.DefaultManifestPath(), name)
 		return name, err
 	case "repos":

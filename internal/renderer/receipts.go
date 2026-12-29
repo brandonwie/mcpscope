@@ -119,6 +119,7 @@ func oldForm(doc *JSONDoc) map[string]json.RawMessage {
 }
 
 type reconciler struct {
+	personalManifest string // global commands must find custom settings even in a new shell
 	Options
 	noReceipts bool   // nothing tells what MCPScope wrote for the repository
 	traces     bool   // a file in the folder at hand shows that MCPScope wrote it

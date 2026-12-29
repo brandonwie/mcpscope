@@ -270,6 +270,9 @@ var changeWords = map[string]string{
 // changeOf names the change that a restore of a backup takes back. all are the backups that there
 // are: the backup of a restore only names the one that it restored.
 func changeOf(b migrate.BackupRecord, all []migrate.BackupRecord) string {
+	if b.GlobalServer != "" && b.Kind != "restore" {
+		return "changed Global for " + b.GlobalServer
+	}
 	words := changeWords[b.Kind]
 	if words == "" {
 		words = b.Kind

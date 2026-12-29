@@ -580,6 +580,18 @@ func (d *Daemon) reloadManifest() error {
 		if tokenErr == nil {
 			d.localToken = token
 		}
+		// Changing the set of global agents rotates the bearer. End any
+		// open sessions on the previous grant, even if the server is still on.
+		for name, row := range d.manifest.Global.Servers {
+			if row.Enabled && !reflect.DeepEqual(row, m.Global.Servers[name]) {
+				key := scope{manifest.GlobalScope, d.manifest.Servers[name].EffectiveBrokerID(name)}
+				if g, exists := d.grants[key]; exists {
+					g.cancel()
+					delete(d.grants, key)
+					d.hub.closeScope(key)
+				}
+			}
+		}
 		for key, g := range d.grants {
 			if st := d.states[key.server]; st != nil && st.srv.Transport == "stdio" && d.manifest.Repos[key.repo].Path != m.Repos[key.repo].Path {
 				g.cancel()
@@ -678,6 +690,9 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		gateways[slug] = repo.GatewayEnabled()
 		for name, t := range repo.Servers {
 			srv := m.Servers[name]
+			if m.CoveredBy(repo, name) != "" {
+				continue // suspend even an existing gateway or a still-running project session
+			}
 			if srv.UsesDaemonProxy() || srv.Transport == "stdio" {
 				id := srv.EffectiveBrokerID(name)
 				desired[scope{slug, id}] = t
@@ -695,6 +710,9 @@ func (d *Daemon) syncStatesLocked(m *manifest.Manifest) {
 		}
 		id := srv.EffectiveBrokerID(name)
 		liveServers[id] = true
+		if m.Global.Servers[name].Enabled {
+			desired[scope{repo: manifest.GlobalScope, server: id}] = manifest.ServerToggle{Enabled: true}
+		}
 		if srv.UsesDaemonProxy() && allowGlobal && (len(m.Repos) == 0 || hasNativeRepo[id] || !hasGatewayRepo[id]) {
 			desired[scope{server: id}] = manifest.ServerToggle{Enabled: true}
 		}
@@ -810,10 +828,14 @@ func (d *Daemon) secureProxy(w http.ResponseWriter, r *http.Request) {
 	if refuseWebPage(w, r) {
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/mcp/g/") {
+		d.maybeReloadManifest()
+	}
 	d.mu.RLock()
 	token := d.localToken
+	global := d.manifest != nil && d.manifest.AcceptsGlobal(r.URL.Path, r.Header.Get("Authorization"))
 	d.mu.RUnlock()
-	right := len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+	right := len(r.Header.Values("Authorization")) == 1 && (global || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1)
 	d.noteKey(r, right)
 	if !right {
 		http.Error(w, "unauthorized", 401)
@@ -870,6 +892,7 @@ func (d *Daemon) health(admin bool) map[string]any {
 	}
 	if admin {
 		reply["pid"] = os.Getpid()
+		reply["supports_global"] = true
 		d.mu.RLock()
 		reply["unwritten"], reply["old_keys"] = append([]broker.Unwritten{}, d.unwritten...), d.oldKeysLocked()
 		reply["config_files"] = append([]broker.ConfigFile{}, d.configFiles...)

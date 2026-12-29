@@ -309,6 +309,16 @@ func (d tomlDoc) noted(id string) bool {
 	})
 }
 
+// CodexAnswers returns just the tool decisions that Codex added to a managed
+// project entry. Keep those choices with that worktree, never in the global file.
+func CodexAnswers(raw []byte, id string) string {
+	doc, err := parseCodex(string(raw))
+	if err != nil {
+		return ""
+	}
+	return doc.answers(id)
+}
+
 // answers returns what Codex saved about the tools of a server.
 func (d tomlDoc) answers(id string) string {
 	var b strings.Builder
@@ -387,6 +397,9 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 		}
 		if id == manifest.GatewayServerName || srv.Transport == "http" || srv.UsesDaemonStdio() {
 			endpoint := m.BrokerRepoEndpointURL(slug, id, srv)
+			if slug == manifest.GlobalScope {
+				endpoint = m.GlobalEndpoint(id)
+			}
 			if id == manifest.GatewayServerName {
 				endpoint = m.BrokerGatewayEndpointURL(slug)
 			}
@@ -434,7 +447,11 @@ func (d tomlDoc) render(r *reconciler, wt string, activeNames []string, srvs map
 				b.WriteString(fmt.Sprintf("startup_timeout_sec = %d\n", srv.StartupTimeout))
 			}
 		}
-		b.WriteString(d.answers(id))
+		answers := d.answers(id)
+		if answers == "" && wt != "" && r.RestoreAnswers != nil {
+			answers = r.RestoreAnswers[ConfigFile(wt, "codex")][id]
+		}
+		b.WriteString(answers)
 	}
 
 	return b.String()

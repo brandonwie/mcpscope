@@ -36,10 +36,11 @@ type Event struct {
 
 // DaemonInfo is the reply of GET /healthz.
 type DaemonInfo struct {
-	Version    string `json:"version"`
-	Commit     string `json:"commit,omitempty"`
-	InstanceID string `json:"instance_id"`
-	Revision   uint64 `json:"revision,omitempty"`
+	SupportsGlobal bool   `json:"supports_global,omitempty"`
+	Version        string `json:"version"`
+	Commit         string `json:"commit,omitempty"`
+	InstanceID     string `json:"instance_id"`
+	Revision       uint64 `json:"revision,omitempty"`
 
 	Unwritten   []Unwritten  `json:"unwritten,omitempty"`
 	ConfigFiles []ConfigFile `json:"config_files,omitempty"`

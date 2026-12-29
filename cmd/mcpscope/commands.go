@@ -79,14 +79,14 @@ func everydayCommands() []command {
 		},
 		{
 			name: "on", args: "<server>", aka: "enable", setup: setupSwitch(true),
-			summary: "Turn a server on in a repository",
-			about:   "Without --repo it changes the repository around the current folder, worktrees included.",
+			summary: "Turn a server on in a repository or globally",
+			about:   "Without --repo it changes the repository around the current folder, worktrees included. With --global it updates personal settings and remembers each repository’s choice. Preview with --global --dry-run.",
 			example: "mcpscope on notion --repo web-app",
 		},
 		{
 			name: "off", args: "<server>", aka: "disable", setup: setupSwitch(false),
-			summary: "Turn a server off in a repository",
-			about:   "Without --repo it changes the repository around the current folder, worktrees included.",
+			summary: "Turn a server off in a repository or restore project choices",
+			about:   "Without --repo it changes the repository around the current folder, worktrees included. With --global it removes the personal entry and restores each repository’s saved choice.",
 			example: "mcpscope off notion --repo web-app",
 		},
 		{
@@ -116,8 +116,8 @@ account there. To remove a stored key, use mcpscope vault clear-headers <server>
 		{
 			name: "open", args: "[section] [name]", aka: "app", setup: setupOpen, app: true,
 			summary: "Open the desktop app, also at one server or repository",
-			about: `The sections are overview, repos, servers, activity, connect, health, backups and settings. A name
-works with repos, servers, activity (of a server) and backups (the ID of a backup).`,
+			about: `The sections are overview, global, repos, servers, activity, connect, health, backups and settings. A name
+works with global, repos, servers, activity (of a server) and backups (the ID of a backup).`,
 			example: "mcpscope open servers notion",
 		},
 		{
@@ -373,7 +373,7 @@ repositories go away, and mcpscope restore brings those back.`,
 		{
 			name: "stdio-shim", args: "-- <command>...", setup: setupStdioShim, wraps: true,
 			summary: "Start a local server for an agent from its config file",
-			about:   "It needs --repo and --server.",
+			about:   "It needs --server and either --repo or --global.",
 			example: "mcpscope stdio-shim --repo web-app --server playwright -- npx -y @playwright/mcp",
 		},
 	}

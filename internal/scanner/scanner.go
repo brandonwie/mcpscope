@@ -249,7 +249,7 @@ func withoutLocalToken(text string, entry any) string {
 // ParseStdioShimArgs parses a rendered `mcpscope stdio-shim ... -- <cmd>` command line.
 func ParseStdioShimArgs(cmd string, args []string) (repo, server string, ok bool) {
 	base := strings.TrimSuffix(filepath.Base(cmd), ".exe")
-	if base != "mcpscope" || len(args) < 7 || args[0] != "stdio-shim" {
+	if base != "mcpscope" || len(args) < 6 || args[0] != "stdio-shim" {
 		return "", "", false
 	}
 	for i := 1; i < len(args); i++ {
@@ -267,6 +267,11 @@ func ParseStdioShimArgs(cmd string, args []string) (repo, server string, ok bool
 			flagName, val, hasEq = k, v, true
 		}
 		switch flagName {
+		case "global":
+			if hasEq || repo != "" {
+				return "", "", false
+			}
+			repo = manifest.GlobalScope
 		case "repo", "server", "manifest", "state-dir", "socket":
 			if !hasEq {
 				if i+1 >= len(args) {
@@ -276,6 +281,9 @@ func ParseStdioShimArgs(cmd string, args []string) (repo, server string, ok bool
 				val = args[i]
 			}
 			if flagName == "repo" {
+				if repo == manifest.GlobalScope {
+					return "", "", false
+				}
 				repo = val
 			} else if flagName == "server" {
 				server = val

@@ -241,7 +241,9 @@ func (r *restoration) serversBack() {
 			continue
 		}
 		reason := ""
-		if users := usersOf(r.next, name); len(users) > 0 {
+		if r.next.Global.Servers[name].Enabled {
+			reason = "it is on in Global"
+		} else if users := usersOf(r.next, name); len(users) > 0 {
 			reason = strings.Join(users, ", ") + map[bool]string{true: " uses it", false: " use it"}[len(users) == 1]
 		} else if !sameJSON(srv, r.after.Servers[name]) {
 			reason = "its settings changed since then"
@@ -254,6 +256,7 @@ func (r *restoration) serversBack() {
 			continue
 		}
 		delete(r.next.Servers, name)
+		delete(r.next.Global.Servers, name)
 		r.gone[name] = srv
 	}
 	for _, name := range sortedKeys(r.before.Servers) {
@@ -280,7 +283,10 @@ func (r *restoration) agentsBack(name string, old, after manifest.ServerConfig) 
 		if old.AllowsVendor(agent) || !after.AllowsVendor(agent) {
 			continue
 		}
-		if users := r.agentUsers(name, agent); len(users) > 0 {
+		if row := r.next.Global.Servers[name]; row.Enabled && slices.Contains(row.Agents, agent) {
+			agents = append(agents, agent)
+			r.skip("%s stays open to %s because it is on in Global.", name, agentNames[agent])
+		} else if users := r.agentUsers(name, agent); len(users) > 0 {
 			agents = append(agents, agent)
 			r.skip("%s stays open to %s, because %s began to use it there after this change.", name, agentNames[agent], inWords(users))
 		}
@@ -480,6 +486,7 @@ func (r *restoration) savedKeys(item *BackedUpItem) (map[KeyRef]string, error) {
 func cloneManifest(m *manifest.Manifest) *manifest.Manifest {
 	c := *m
 	c.Servers, c.Repos = maps.Clone(m.Servers), maps.Clone(m.Repos)
+	c.Global.Servers = maps.Clone(m.Global.Servers)
 	return &c
 }
 
